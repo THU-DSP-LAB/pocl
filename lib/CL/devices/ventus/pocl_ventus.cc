@@ -1003,6 +1003,15 @@ step5 make a writefile for chisel
         abuf_args_p += al->size;
       }
   }
+  /* Pointer arguments have forced all persistent cl_mem objects onto the
+     device. End restore allocation replay before allocating per-kernel
+     argument and metadata buffers, which intentionally need fresh addresses. */
+  if (getenv ("VENTUS_RTL_STATE_RESUME") != NULL)
+    {
+      err = vt_finish_all_kernel (d->vt_device, NULL);
+      assert (0 == err);
+    }
+
   POCL_MSG_PRINT_VENTUS("Allocating kernel arg buffer entry:\n");
   auto kernel_arg_upload_scope = make_pocl_event(d, "kernel_arg_upload");
   if (kernel_arg_upload_scope) {
