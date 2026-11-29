@@ -141,6 +141,9 @@ void pocl_flush_printf_buffer (char *buffer, uint32_t buffer_size);
 POCL_EXPORT
 void pocl_write_printf_buffer (char *printf_buffer, uint32_t bytes);
 
+POCL_EXPORT
+int pocl_write_device_printf_buffer (char *printf_buffer, uint32_t bytes);
+
 #ifdef __cplusplus
 }
 #endif

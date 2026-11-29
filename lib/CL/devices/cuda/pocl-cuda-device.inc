@@ -303,7 +303,7 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
 
     }
 
-  dev->device_side_printf = 0;
+  dev->device_side_printf = GPIDL_CUDA_FUNCTIONAL_MODEL;
 
   /* Create context */
   if (ret != CL_INVALID_DEVICE)
@@ -443,8 +443,9 @@ pocl_cuda_build_hash (cl_device_id device)
       ? "-integer-dot-product-copy-fence-subgroups-ifp-extended-types-arithmetic-generic-extended-copy-subgroup-shuffle-rotate-vote-ballot"
       : "-integer-dot-product-copy-fence-subgroups-ifp-extended-types-arithmetic-extended-copy-subgroup-shuffle-rotate-vote-ballot";
 #endif
-  snprintf (res, 1000, "CUDA-%s-v%s%s", device->llvm_cpu,
-            CUDA_BINARY_FORMAT_VERSION, dot_suffix);
+  snprintf (res, 1000, "CUDA-%s-v%s%s%s", device->llvm_cpu,
+            CUDA_BINARY_FORMAT_VERSION, dot_suffix,
+            device->device_side_printf ? "-buffered-printf" : "");
   return res;
 }
 

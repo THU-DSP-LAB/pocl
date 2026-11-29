@@ -60,6 +60,47 @@ pocl_cuda_launch_has_work (const _cl_command_run *run)
 }
 
 static void
+pocl_cuda_read_printf (const pocl_cuda_argument_context *context)
+{
+  const pocl_cuda_program_data_t *program = context->target.program;
+  pocl_cuda_printf_header header;
+  CUDA_CHECK_ABORT (cuStreamSynchronize (context->stream), "cuStreamSynchronize printf");
+  CUDA_CHECK_ABORT (cuMemcpyDtoH (&header, program->printf_buffer, sizeof (header)),
+                    "cuMemcpyDtoH printf header");
+  if (header.cutoff > program->printf_buffer_size - sizeof (header))
+    POCL_ABORT ("[CUDA] buffered printf cutoff exceeds the module buffer\n");
+  uint32_t bytes = header.cursor < header.cutoff ? (uint32_t)header.cursor : header.cutoff;
+  if (bytes == 0)
+    return;
+  char *buffer = malloc (bytes);
+  if (buffer == NULL)
+    POCL_ABORT ("[CUDA] could not allocate the host printf buffer\n");
+  CUDA_CHECK_ABORT (cuMemcpyDtoH (buffer, program->printf_buffer + sizeof (header), bytes),
+                    "cuMemcpyDtoH printf data");
+  int result = pocl_write_device_printf_buffer (buffer, bytes);
+  free (buffer);
+  if (result != 0)
+    POCL_ABORT ("[CUDA] invalid buffered printf data\n");
+}
+
+static void
+pocl_cuda_launch_with_printf (const pocl_cuda_argument_context *context,
+                              pocl_cuda_launch_arguments *frame)
+{
+  pocl_cuda_program_data_t *program = context->target.program;
+  POCL_LOCK (program->printf_lock);
+  CUDA_CHECK_ABORT (cuMemsetD32Async (program->printf_buffer, 0, 2, context->stream),
+                    "cuMemsetD32Async printf cursor");
+  CUDA_CHECK_ABORT (cuMemsetD32Async (
+      program->printf_buffer + offsetof (pocl_cuda_printf_header, cutoff),
+      (unsigned)(program->printf_buffer_size - sizeof (pocl_cuda_printf_header)),
+      1, context->stream), "cuMemsetD32Async printf cutoff");
+  pocl_cuda_launch_regions (context, frame);
+  pocl_cuda_read_printf (context);
+  POCL_UNLOCK (program->printf_lock);
+}
+
+static void
 pocl_cuda_launch (const pocl_cuda_launch_inputs *input)
 {
   const _cl_command_run *run = &input->command->command.run;
@@ -83,7 +124,10 @@ pocl_cuda_launch (const pocl_cuda_launch_inputs *input)
     .abi_count = count
   };
   pocl_cuda_require_launch_arguments (&context, &layout, &frame);
-  pocl_cuda_launch_regions (&context, &frame);
+  if (target.program && target.program->printf_buffer)
+    pocl_cuda_launch_with_printf (&context, &frame);
+  else
+    pocl_cuda_launch_regions (&context, &frame);
 }
 
 /* Existing CUDA submit ABI remains a four-argument thin adapter. */

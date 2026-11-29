@@ -5,6 +5,7 @@
 #include "pocl-cuda-gpidl-profile.h"
 #include "pocl-ptx-gen-internal.h"
 #include "pocl-ptx-gen.h"
+#include "pocl-cuda-printf-buffer.h"
 #include "pocl-ptx-printf.h"
 #include "pocl-ptx-rotate.h"
 #include "pocl-ptx-scalarize.h"
@@ -45,6 +46,7 @@ struct PtxTransformOptions {
   const char *LibDevicePath;
   bool VerifyModule;
   bool FlushDenorms;
+  size_t PrintfCapacity;
 };
 
 bool verifyAtStep(llvm::Module *Module, const char *Step, bool Enabled) {
@@ -116,6 +118,7 @@ int preparePtxModule(llvm::Module *Module, const PtxTransformOptions &Options,
 
   pocl::cuda::createAlignmentMap(Module, AlignmentMap.get());
   if (!verifyAtStep(Module, "getAlignmentMap", Options.VerifyModule) ||
+      (Options.PrintfCapacity && !pocl_cuda_define_printf_buffer(Module, Options.PrintfCapacity)) ||
       applyCoreTransforms(Module, Options.VerifyModule) != CL_SUCCESS ||
       applyBackendTransforms(Module, Options) != CL_SUCCESS)
     return CL_BUILD_PROGRAM_FAILURE;
@@ -142,6 +145,7 @@ int pocl_ptx_gen(const pocl_ptx_gen_options_t *Options) {
   }
 
   auto *Module = static_cast<llvm::Module *>(Options->llvm_module);
+  const auto Device = static_cast<cl_device_id>(Options->device);
   cl_program Program = static_cast<cl_program>(Options->program);
   auto *ContextData =
       static_cast<PoclLLVMContextData *>(Program->context->llvm_context_data);
@@ -149,13 +153,13 @@ int pocl_ptx_gen(const pocl_ptx_gen_options_t *Options) {
       Options->libdevice_path,
       pocl_get_bool_option("POCL_LLVM_VERIFY", LLVM_VERIFY_MODULE_DEFAULT) != 0,
       Program->flush_denorms != 0,
+      Device->device_side_printf ? Device->printf_buffer_size : 0,
   };
   {
     PoclCompilerMutexGuard LockHolder(&ContextData->Lock);
     if (preparePtxModule(Module, TransformOptions, Options->alignment_map) !=
         CL_SUCCESS)
       return CL_BUILD_PROGRAM_FAILURE;
-    const auto Device = static_cast<cl_device_id>(Options->device);
     if (std::strcmp(Device->kernellib_name,
                     GPIDL_CUDA_GENERIC_KERNEL_LIBRARY) == 0) {
       pocl::cuda::normalizeGpidlNullCasts(*Module);

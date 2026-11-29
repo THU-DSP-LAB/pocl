@@ -43,6 +43,7 @@ set(CUDA_PTX_SOURCES
   pocl-ptx-kernel-abi.cc
   pocl-ptx-libdevice.cc
   pocl-ptx-printf.cc
+  pocl-ptx-printf-buffer.cc
   pocl-ptx-printf.h
   pocl-ptx-rotate.cc
   pocl-ptx-rotate.h

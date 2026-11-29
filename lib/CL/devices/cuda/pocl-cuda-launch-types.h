@@ -22,6 +22,7 @@ typedef struct
   const pocl_cuda_kernel_data_t *kernel_data;
   CUdeviceptr constant_base;
   size_t constant_size;
+  struct pocl_cuda_program_data_s *program;
 } pocl_cuda_launch_target;
 
 typedef struct

@@ -259,7 +259,11 @@ callBufferedPrintfStart(IRBuilder<> &Builder, SmallVector<llvm::Value *> &Args,
     // First 8 bytes of MD5 hash
     BufSize += 8;
   else {
-    LenWithNull = getStrlenWithNull(Builder, Fmt, NativeIntBits);
+    StringRef ConstantFormat;
+    bool IsConstant = getConstantStringInfo(Fmt, ConstantFormat);
+    LenWithNull = IsConstant
+                      ? Builder.getIntN(NativeIntBits, ConstantFormat.size() + 1)
+                      : getStrlenWithNull(Builder, Fmt, NativeIntBits);
 
     if (DontAlign) {
       NonConstStrLen = LenWithNull;
@@ -272,7 +276,7 @@ callBufferedPrintfStart(IRBuilder<> &Builder, SmallVector<llvm::Value *> &Args,
     }
 
     StringContents.push_back(
-        StringData(StringRef(), LenWithNull, NonConstStrLen, false));
+        StringData(ConstantFormat, LenWithNull, NonConstStrLen, IsConstant));
     if (NativeIntBits > 32)
       FmtStrLen = Builder.CreateTrunc(NonConstStrLen, Builder.getInt32Ty());
     else
@@ -419,7 +423,14 @@ static void processConstantStringArg(StringData *SD, IRBuilder<> &Builder,
       ReadBytes = Extractor.getU16(Offset);
       break;
     case 3:
-      ReadBytes = Extractor.getU24(Offset);
+      if (!DontAlign) {
+        ReadBytes = Extractor.getU24(Offset);
+        break;
+      }
+      // LLVM rounds the storage of i24 on some targets. Use two exact stores.
+      WhatToStore.push_back(Builder.getInt16(Extractor.getU16(Offset)));
+      ReadNow = 1;
+      ReadBytes = Extractor.getU8(Offset);
       break;
     case 4:
       ReadBytes = Extractor.getU32(Offset);
@@ -499,7 +510,7 @@ callBufferedPrintfArgPush(IRBuilder<> &Builder,
   for (; i < Args.size(); i++) {
     SmallVector<Value *, 8> WhatToStore;
     if ((i == 0) || SpecIsCString.test(i)) {
-      if (StrIt->IsConst && !DontAlign) {
+      if (StrIt->IsConst) {
         processConstantStringArg(StrIt, Builder, DontAlign, NativeIntBits, WhatToStore);
         StrIt++;
       } else {
@@ -529,8 +540,7 @@ callBufferedPrintfArgPush(IRBuilder<> &Builder,
     }
 
     for (Value *toStore : WhatToStore) {
-      TypeSize AllocSize =
-          M->getDataLayout().getTypeAllocSize(toStore->getType());
+      TypeSize AllocSize = DL.getTypeAllocSize(toStore->getType());
       StoreInst *StBuff = nullptr;
       llvm::AllocaInst *AI = dyn_cast<AllocaInst>(toStore);
       if (AI) {

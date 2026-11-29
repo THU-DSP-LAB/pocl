@@ -1,4 +1,5 @@
 #include "pocl_cl.h"
+#include "pocl-cuda-printf-buffer.h"
 #include "pocl-ptx-gen.h"
 
 #include <limits>
@@ -16,7 +17,7 @@ pocl_cuda_measure_global_storage (void *module, const void *opaque_device, size_
   for (const auto &global : ir.globals ())
     {
       if (global.getAddressSpace () != device->global_as_id
-          || global.isDeclaration ())
+          || global.isDeclaration () || global.getName () == POCL_CUDA_PRINTF_BUFFER)
         continue;
       const auto size = ir.getDataLayout ().getTypeAllocSize (global.getValueType ());
       if (size.isScalable () || size.getFixedValue () > device->global_var_max_size

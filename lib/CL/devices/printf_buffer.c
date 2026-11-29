@@ -152,14 +152,17 @@ DEFINE_PRINT_FLOATS (double)
 
 /**************************************************************************/
 
-#define FORWARD_BUFFER(SIZE)                                                  \
-  buffer += (SIZE);                                                           \
+#define REQUIRE_BUFFER(SIZE)                                                  \
   if (buffer_size < (SIZE))                                                   \
     {                                                                         \
       POCL_MSG_ERR (                                                          \
         "printf error: exhausted arguments before format string end\n");      \
       return -1;                                                              \
-    }                                                                         \
+    }
+
+#define FORWARD_BUFFER(SIZE)                                                  \
+  REQUIRE_BUFFER (SIZE)                                                       \
+  buffer += (SIZE);                                                           \
   buffer_size -= (SIZE);
 
 uint32_t
@@ -169,6 +172,7 @@ __pocl_printf_format_full (param_t *p, char *buffer, uint32_t buffer_size)
 
   /* fetch & decode the control dword */
   uint32_t ctr_dword;
+  REQUIRE_BUFFER (sizeof (uint32_t));
   memcpy (&ctr_dword, buffer, sizeof (uint32_t));
   FORWARD_BUFFER (sizeof (uint32_t));
   /* if this flag is set, the fmt str is a constant stored as pointer
@@ -193,6 +197,7 @@ __pocl_printf_format_full (param_t *p, char *buffer, uint32_t buffer_size)
     {
       /* pointer to format string
        * 8 bytes are always reserved for the address */
+      REQUIRE_BUFFER (sizeof (uint64_t));
       memcpy (&format, buffer, sizeof (const char *));
       FORWARD_BUFFER (sizeof (uint64_t));
       DEBUG_PRINTF (("[printf:SKIP START:buffer=%p buffer_size=%u]\n", buffer,
@@ -210,24 +215,15 @@ __pocl_printf_format_full (param_t *p, char *buffer, uint32_t buffer_size)
       /* format string stored directly */
       format = buffer;
       /* strlen */
-      while (*buffer && (buffer - format < buffer_size))
-        ++buffer;
-      if (*buffer)
+      const char *end = memchr (format, 0, buffer_size);
+      if (end == NULL)
         {
           POCL_MSG_ERR ("printf error: unterminated format string ?\n");
           return -1;
         }
-      else
-        {
-          /* skip NULL */
-          ++buffer;
-        }
-      uint32_t fmt_str_len = buffer - format;
-      buffer_size -= fmt_str_len;
+      FORWARD_BUFFER (end - format + 1);
       DEBUG_PRINTF (("[printf:FULL START:buffer=%p buffer_size=%u]\n", buffer,
                      buffer_size));
-      if (fmt_str_len == 0)
-        return 0;
     }
 
   DEBUG_PRINTF (("[printf:format=%s]\n", format));
@@ -492,6 +488,7 @@ __pocl_printf_format_full (param_t *p, char *buffer, uint32_t buffer_size)
                     if (element_size == 0)
                       element_size = 4;
                     alloca_length *= element_size;
+                    REQUIRE_BUFFER (alloca_length);
                     switch (element_size)
                       {
                       default:
@@ -559,6 +556,11 @@ __pocl_printf_format_full (param_t *p, char *buffer, uint32_t buffer_size)
                     if (element_size == 0)
                       element_size = 4;
                     alloca_length *= element_size;
+                    REQUIRE_BUFFER (alloca_length);
+                    if (float_promotion && vector_length == 1)
+                      {
+                        REQUIRE_BUFFER (sizeof (double));
+                      }
                     switch (element_size)
                       {
                       default:
@@ -650,6 +652,7 @@ __pocl_printf_format_full (param_t *p, char *buffer, uint32_t buffer_size)
                         return -1;
                       }
                     DEBUG_PRINTF (("[printf:char4]\n"));
+                    REQUIRE_BUFFER (pointer_size_bytes);
                     p->bf[0] = (char)*buffer;
                     p->bf[1] = 0;
                     /* char is always promoted to native int */
@@ -688,22 +691,14 @@ __pocl_printf_format_full (param_t *p, char *buffer, uint32_t buffer_size)
 
                     const char *val = buffer;
                     // strings are stored directly
-                    const char *tmp = buffer;
-                    // strlen
-                    while (*tmp && (tmp - val < buffer_size))
-                      ++tmp;
-                    if (*tmp)
+                    const char *end = memchr (buffer, 0, buffer_size);
+                    if (end == NULL)
                       {
                         POCL_MSG_ERR ("printf error: string not terminated by "
                                       "NULL for '%%s' conversion\n");
                         return -1;
                       }
-                    else
-                      {
-                        // skip NULL
-                        ++tmp;
-                      }
-                    uint32_t str_len = tmp - val;
+                    uint32_t str_len = end - val + 1;
                     DEBUG_PRINTF (("[printf:string:%s:%u]\n", val, str_len));
                     FORWARD_BUFFER (str_len);
                     DEBUG_PRINTF (("[printf:START:buffer=%p buffer_size=%u]\n",
@@ -750,7 +745,8 @@ __pocl_printf_format_full (param_t *p, char *buffer, uint32_t buffer_size)
                         return -1;
                       }
 
-                    const void *val;
+                    const void *val = NULL;
+                    REQUIRE_BUFFER (pointer_size_bytes);
                     memcpy (&val, buffer, pointer_size_bytes);
                     FORWARD_BUFFER (pointer_size_bytes);
                     DEBUG_PRINTF (("[printf:ptr:%p]\n", val));
@@ -787,8 +783,8 @@ __pocl_printf_format_full (param_t *p, char *buffer, uint32_t buffer_size)
 
 #define IMM_FLUSH_BUFFER_SIZE 65536
 
-void
-pocl_flush_printf_buffer (char *buffer, uint32_t buffer_size)
+static int
+decode_printf_entry (char *buffer, uint32_t buffer_size)
 {
   param_t p = { 0 };
   char bf[BUFSIZE];
@@ -800,7 +796,7 @@ pocl_flush_printf_buffer (char *buffer, uint32_t buffer_size)
   p.printf_buffer_capacity = IMM_FLUSH_BUFFER_SIZE;
   p.printf_buffer_index = 0;
 
-  __pocl_printf_format_full (&p, buffer, buffer_size);
+  int status = __pocl_printf_format_full (&p, buffer, buffer_size);
 
   if (p.printf_buffer_index > 0)
     {
@@ -810,24 +806,32 @@ pocl_flush_printf_buffer (char *buffer, uint32_t buffer_size)
       write (STDOUT_FILENO, p.printf_buffer, p.printf_buffer_index);
 #endif
     }
+  return status;
+}
+
+void
+pocl_flush_printf_buffer (char *buffer, uint32_t buffer_size)
+{
+  decode_printf_entry (buffer, buffer_size);
 }
 
 /**************************************************************************/
 
-void
-pocl_write_printf_buffer (char *printf_buffer, uint32_t bytes)
+static int
+decode_printf_buffer (char *printf_buffer, uint32_t bytes,
+                      int allow_host_format_pointer)
 {
   uint32_t control_dword, single_entry_bytes;
 
   if (bytes == 0)
-    return;
+    return 0;
 
   do
     {
       if (bytes < sizeof (uint32_t))
         {
           POCL_MSG_ERR ("printf buffer entry size < sizeof(control word)\n");
-          return;
+          return -1;
         }
 
       memcpy (&control_dword, printf_buffer, sizeof (uint32_t));
@@ -837,18 +841,39 @@ pocl_write_printf_buffer (char *printf_buffer, uint32_t bytes)
         {
           POCL_MSG_ERR ("Error: less bytes stored in printf_buffer "
                         "than control word suggests\n");
-          return;
+          return -1;
         }
       /* at minimum, an empty format string must exist */
       if (single_entry_bytes < 5)
         {
           POCL_MSG_ERR ("Error: malformed entry in printf_buffer\n");
-          return;
+          return -1;
         }
 
-      pocl_flush_printf_buffer (printf_buffer, single_entry_bytes);
+      if (!allow_host_format_pointer
+          && (control_dword & PRINTF_BUFFER_CTWORD_SKIP_FMT_STR))
+        {
+          POCL_MSG_ERR ("Device printf entry contains a host format pointer\n");
+          return -1;
+        }
+      if (decode_printf_entry (printf_buffer, single_entry_bytes) != 0
+          && !allow_host_format_pointer)
+        return -1;
       printf_buffer += single_entry_bytes;
       bytes -= single_entry_bytes;
     }
   while (bytes > 0);
+  return 0;
+}
+
+void
+pocl_write_printf_buffer (char *printf_buffer, uint32_t bytes)
+{
+  decode_printf_buffer (printf_buffer, bytes, 1);
+}
+
+int
+pocl_write_device_printf_buffer (char *printf_buffer, uint32_t bytes)
+{
+  return decode_printf_buffer (printf_buffer, bytes, 0);
 }

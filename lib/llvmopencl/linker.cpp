@@ -818,10 +818,12 @@ static void handleDeviceSidePrintf(
   Function *CalledPrintf = Program->getFunction("printf");
   if (CalledPrintf) {
 
-    Function *PrintfAlloc = Lib->getFunction("pocl_printf_alloc_stub");
-    assert(PrintfAlloc != nullptr);
-    CopyFuncCallgraph("pocl_printf_alloc_stub", Lib, Program, vvm);
-    CopyFuncCallgraph("pocl_printf_alloc", Lib, Program, vvm);
+    // The CUDA buffered allocator is defined during PTX generation.
+    if (!modIsNvptx(Program)) {
+      assert(Lib->getFunction("pocl_printf_alloc_stub") != nullptr);
+      CopyFuncCallgraph("pocl_printf_alloc_stub", Lib, Program, vvm);
+      CopyFuncCallgraph("pocl_printf_alloc", Lib, Program, vvm);
+    }
     if (DeviceSupportsImmediateFlush)
       CopyFuncCallgraph("pocl_flush_printf_buffer", Lib, Program, vvm);
 

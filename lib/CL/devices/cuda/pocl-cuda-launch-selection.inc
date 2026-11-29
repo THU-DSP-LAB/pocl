@@ -20,7 +20,7 @@ pocl_cuda_select_builtin_target (const pocl_cuda_launch_inputs *input,
           data->cuda_builtin_kernels_data[i].kernel,
           &data->cuda_builtin_kernels_data[i],
           data->cuda_builtin_kernels_program.constant_mem_base,
-          data->cuda_builtin_kernels_program.constant_mem_size
+          data->cuda_builtin_kernels_program.constant_mem_size, NULL
         };
         found = POCL_CUDA_TARGET_READY;
         break;
@@ -51,11 +51,11 @@ pocl_cuda_select_compiled_target (const pocl_cuda_launch_inputs *input,
       }
   unsigned index = input->command->program_device_i;
   const pocl_cuda_kernel_data_t *data = kernel->meta->data[index];
-  const pocl_cuda_program_data_t *program = kernel->program->data[index];
+  pocl_cuda_program_data_t *program = kernel->program->data[index];
   assert (data);
   *target = (pocl_cuda_launch_target) {
     data->kernel_offsets, data, program->constant_mem_base_offsets,
-    program->constant_mem_size_offsets
+    program->constant_mem_size_offsets, program
   };
   if (saved_name)
     pocl_restore_builtin_kernel_name (kernel, saved_name);

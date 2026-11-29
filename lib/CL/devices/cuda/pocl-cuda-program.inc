@@ -254,6 +254,8 @@ pocl_cuda_publish_program_data (cl_program program, unsigned device_i,
       return result;
     }
   *pdata = *candidate;
+  if (pdata->printf_buffer)
+    POCL_INIT_LOCK (pdata->printf_lock);
   program->data[device_i] = pdata;
   return CL_SUCCESS;
 }
@@ -296,12 +298,32 @@ pocl_cuda_post_build_locked (cl_program program, unsigned device_i,
                                             device, &global_storage_bytes);
   if (result != CL_SUCCESS)
     goto ERROR_CLEANUP;
-  const pocl_cuda_program_data_t candidate = {
+  pocl_cuda_program_data_t candidate = {
     .module_offsets = ofs_module,
     .constant_mem_base_offsets = constant_mem_base,
     .constant_mem_size_offsets = constant_mem_size,
     .align_map_offsets = align_map
   };
+  if (device->device_side_printf)
+    {
+      CUresult status = cuModuleGetGlobal (&candidate.printf_buffer,
+          &candidate.printf_buffer_size, ofs_module, POCL_CUDA_PRINTF_BUFFER);
+      if (status != CUDA_SUCCESS && status != CUDA_ERROR_NOT_FOUND)
+        {
+          CUDA_CHECK_ERROR (status, "cuModuleGetGlobal printf buffer");
+          result = CL_BUILD_PROGRAM_FAILURE;
+          goto ERROR_CLEANUP;
+        }
+      if (status == CUDA_ERROR_NOT_FOUND)
+        candidate.printf_buffer = 0;
+      else if (candidate.printf_buffer_size
+               != device->printf_buffer_size + sizeof (pocl_cuda_printf_header))
+        {
+          POCL_MSG_ERR ("[CUDA] buffered printf symbol has an unexpected size\n");
+          result = CL_BUILD_PROGRAM_FAILURE;
+          goto ERROR_CLEANUP;
+        }
+    }
   result = pocl_cuda_publish_program_data (program, device_i, &candidate);
   if (result != CL_SUCCESS)
     goto ERROR_CLEANUP;
@@ -364,6 +386,8 @@ pocl_cuda_free_program (cl_device_id device, cl_program program,
                                     pdata->align_map_offsets);
       pdata->align_map_offsets = NULL;
     }
+  if (pdata->printf_buffer)
+    POCL_DESTROY_LOCK (pdata->printf_lock);
   POCL_MEM_FREE (program->data[device_i]);
   return CL_SUCCESS;
 }

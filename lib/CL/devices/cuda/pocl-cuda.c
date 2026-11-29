@@ -30,6 +30,7 @@
 #include "common_driver.h"
 #include "devices.h"
 #include "pocl-cuda-queue.h"
+#include "pocl-cuda-printf-buffer.h"
 #include "pocl-cuda.h"
 #include "pocl-ptx-gen.h"
 #include "pocl.h"
@@ -150,6 +151,9 @@ typedef struct pocl_cuda_program_data_s
   size_t constant_mem_size_offsets;
   void *align_map;
   void *align_map_offsets;
+  CUdeviceptr printf_buffer;
+  size_t printf_buffer_size;
+  pocl_lock_t printf_lock;
 } pocl_cuda_program_data_t;
 
 typedef struct pocl_cuda_event_data_s
