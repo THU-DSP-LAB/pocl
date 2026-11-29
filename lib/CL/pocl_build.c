@@ -694,7 +694,8 @@ compile_and_link_program(int compile_program,
 
   /* TODO this should be somehow utilized at linking */
   POCL_MEM_FREE (program->compiler_options);
-  program->requires_uniform_work_group_size = CL_FALSE;
+  if (program->source || program->program_il || !compile_program)
+    program->requires_uniform_work_group_size = CL_FALSE;
   for (cl_uint input_index = 0; input_index < num_input_programs;
        ++input_index)
     if (input_programs[input_index]->requires_uniform_work_group_size)
@@ -730,6 +731,10 @@ compile_and_link_program(int compile_program,
           goto ERROR;
         }
     }
+
+  /* Source defaults to an OpenCL C 1.x standard without -cl-std. */
+  if (program->source && cl_c_version < CL_MAKE_VERSION (2, 0, 0))
+    program->requires_uniform_work_group_size = CL_TRUE;
 
   /* The build option -x spir is only needed for the old SPIR format.
      When creating a SPIR-V program via clCreateProgramWithIL, it's not
@@ -973,6 +978,11 @@ compile_and_link_program(int compile_program,
           errcode = device->ops->post_build_program (program, device_i);
           if (errcode != CL_SUCCESS)
             {
+              if (!compile_program && errcode == CL_BUILD_PROGRAM_FAILURE)
+                APPEND_TO_BUILD_LOG_GOTO (
+                    CL_LINK_PROGRAM_FAILURE,
+                    "Device %s could not finalize the linked executable\n",
+                    device->long_name);
               POCL_MSG_ERR ("Program build: post-build-program failed\n");
               goto ERROR;
             }

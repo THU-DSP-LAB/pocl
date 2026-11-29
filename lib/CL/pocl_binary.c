@@ -150,6 +150,7 @@ typedef struct pocl_binary_s
 /* pocl_binary flags  */
 #define POCL_BINARY_FLAG_FLUSH_DENORMS (1 << 0)
 #define POCL_BINARY_HAS_PROG_SCOPE_VARS (1 << 1)
+#define POCL_BINARY_REQUIRES_UNIFORM_WORK_GROUPS (1 << 2)
 
 #define TO_LE(x)                                \
   ((sizeof(x) == 8) ? htole64((uint64_t)x) :    \
@@ -724,6 +725,8 @@ pocl_binary_serialize(cl_program program, unsigned device_i, size_t *size)
   uint64_t flags = POCL_BINARY_HAS_PROG_SCOPE_VARS;
   if (program->flush_denorms)
     flags |= POCL_BINARY_FLAG_FLUSH_DENORMS;
+  if (program->requires_uniform_work_group_size)
+    flags |= POCL_BINARY_REQUIRES_UNIFORM_WORK_GROUPS;
   flags |= ((uint64_t)program->binary_type << 32);
   BUFFER_STORE (flags, uint64_t);
 
@@ -790,6 +793,8 @@ pocl_binary_deserialize(cl_program program, unsigned device_i)
   pocl_binary b;
   buffer = read_header(&b, buffer);
   program->flush_denorms = (b.flags & POCL_BINARY_FLAG_FLUSH_DENORMS);
+  if (b.flags & POCL_BINARY_REQUIRES_UNIFORM_WORK_GROUPS)
+    program->requires_uniform_work_group_size = CL_TRUE;
   program->binary_type = (b.flags >> 32);
   program->global_var_total_size[device_i] = b.program_scope_var_bytes;
 

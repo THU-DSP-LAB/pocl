@@ -460,21 +460,10 @@ int pocl_llvm_build_program(cl_program program,
   size_t ClStdPos = user_options.find("-cl-std=CL");
 
   if (ClStdPos == std::string::npos) {
-    // use device defaults
-#if LLVM_MAJOR < 23
-    // limit -cl-std to CL3.0 when using LLVM < 23
-    if (device->version_as_int > 300) {
-      ss << "-cl-std=CL3.0 ";
-      UserClStd = 300;
-    } else
-#endif
-    {
-      ss << "-cl-std=" << device->opencl_c_version_as_opt << " ";
-      UserClStd = device->version_as_int;
-    }
-    // doesn't use UserClStd here; we're passing 310 here even if -cl-std=CL3.0,
-    // because some of the 3.1 features in include/CL headers are behind this macro
-    ss << "-U__OPENCL_C_VERSION__ -D__OPENCL_C_VERSION__=" << device->version_as_int << " ";
+    constexpr unsigned LatestOpenCLC1 = 120;
+    UserClStd = std::min(device->version_as_int, LatestOpenCLC1);
+    ss << "-cl-std=CL1." << (UserClStd - 100) / 10 << " ";
+    ss << "-U__OPENCL_C_VERSION__ -D__OPENCL_C_VERSION__=" << UserClStd << " ";
   } else {
     // use what the user options requested
     ClStdPos += 10; // skip until "=CL"
