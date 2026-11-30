@@ -52,17 +52,30 @@ pocl_alloc_memobject_on_eager_devices (cl_context context, cl_mem mem,
   return CL_SUCCESS;
 }
 
-cl_mem
-pocl_create_memobject (cl_context context,
-                       cl_mem_flags flags,
-                       size_t size,
-                       cl_mem_object_type type,
-                       const pocl_image_metadata_t *image_metadata,
-                       int **device_image_support,
-                       void *host_ptr,
-                       int host_ptr_is_svm,
-                       cl_int *errcode_ret)
+typedef struct
 {
+  cl_context context;
+  cl_mem_flags flags;
+  size_t size;
+  cl_mem_object_type type;
+  const pocl_image_metadata_t *image_metadata;
+  int **device_image_support;
+  void *host_ptr;
+  int host_ptr_is_svm;
+  cl_bool private_address;
+} memobject_create_info;
+
+static cl_mem
+create_memobject (const memobject_create_info *info, cl_int *errcode_ret)
+{
+  cl_context context = info->context;
+  cl_mem_flags flags = info->flags;
+  size_t size = info->size;
+  cl_mem_object_type type = info->type;
+  const pocl_image_metadata_t *image_metadata = info->image_metadata;
+  int **device_image_support = info->device_image_support;
+  void *host_ptr = info->host_ptr;
+  int host_ptr_is_svm = info->host_ptr_is_svm;
   cl_mem mem = NULL;
   int errcode = CL_SUCCESS;
   unsigned i;
@@ -75,7 +88,7 @@ pocl_create_memobject (cl_context context,
     flags = CL_MEM_READ_WRITE;
 
   /* validate presence of extension on all devices */
-  if (flags & CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT)
+  if (info->private_address)
     {
       POCL_GOTO_ERROR_ON (
         context->no_devices_support_bda, CL_INVALID_DEVICE,
@@ -83,7 +96,7 @@ pocl_create_memobject (cl_context context,
         "in the context supports the 'cl_ext_buffer_device_address' "
         "extension.");
     }
-  if ((flags & CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT) && context->num_devices > 1)
+  if ((info->private_address) && context->num_devices > 1)
     for (unsigned dev = 0; dev < context->num_devices; ++dev)
       POCL_GOTO_ERROR_COND (context->devices[dev]->bda_single_device, CL_INVALID_DEVICE);
 
@@ -100,9 +113,8 @@ pocl_create_memobject (cl_context context,
                   "cl_ext_immutable_memory_objects") == NULL,
           CL_INVALID_VALUE, "Device does not support immutable memory\n");
     }
-  cl_mem_flags other_flags = flags & ~CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT;
   POCL_GOTO_ERROR_ON (
-    (other_flags > (1 << 10) - 1), CL_INVALID_VALUE,
+    (flags > (1 << 10) - 1), CL_INVALID_VALUE,
     "Unknown flag - PoCL only recognizes 10 non-SVM flags\n");
 
   POCL_GOTO_ERROR_ON (
@@ -187,7 +199,7 @@ pocl_create_memobject (cl_context context,
   if (image_metadata != NULL)
     pocl_fill_memobj_image_metadata (mem, image_metadata);
 
-  if (flags & CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT)
+  if (info->private_address)
     {
       mem->has_device_address = 1;
     }
@@ -236,7 +248,7 @@ pocl_create_memobject (cl_context context,
      memory so it gets the fixed address range assigned, even if the buffer was
      never used. The address can be queried via clGetMemobjInfo() and used
      inside data structures. */
-  if (flags & CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT)
+  if (info->private_address)
     {
       POCL_MSG_PRINT_MEMORY (
         "Trying driver allocation for cl_ext_buffer_device_address\n");
@@ -352,10 +364,32 @@ SUCCESS:
 
 
 
-CL_API_ENTRY cl_mem CL_API_CALL POname (clCreateBuffer) (
-    cl_context context, cl_mem_flags flags, size_t size, void *host_ptr,
-    cl_int *errcode_ret) CL_API_SUFFIX__VERSION_1_0
+cl_mem
+pocl_create_memobject (cl_context context,
+                       cl_mem_flags flags,
+                       size_t size,
+                       cl_mem_object_type type,
+                       const pocl_image_metadata_t *image_metadata,
+                       int **device_image_support,
+                       void *host_ptr,
+                       int host_ptr_is_svm,
+                       cl_int *errcode_ret)
 {
+  const memobject_create_info info = {
+    .context = context, .flags = flags, .size = size, .type = type,
+    .image_metadata = image_metadata, .device_image_support = device_image_support,
+    .host_ptr = host_ptr, .host_ptr_is_svm = host_ptr_is_svm,
+  };
+  return create_memobject (&info, errcode_ret);
+}
+
+static cl_mem
+create_buffer (const memobject_create_info *description, cl_int *errcode_ret)
+{
+  cl_context context = description->context;
+  cl_mem_flags flags = description->flags;
+  size_t size = description->size;
+  void *host_ptr = description->host_ptr;
   cl_mem mem = NULL;
   int errcode = CL_SUCCESS;
   int host_ptr_is_svm = CL_FALSE;
@@ -384,9 +418,9 @@ CL_API_ENTRY cl_mem CL_API_CALL POname (clCreateBuffer) (
         goto ERROR;
     }
 
-  mem
-    = pocl_create_memobject (context, flags, size, CL_MEM_OBJECT_BUFFER, NULL,
-                             NULL, host_ptr, host_ptr_is_svm, &errcode);
+  memobject_create_info info = *description;
+  info.host_ptr_is_svm = host_ptr_is_svm;
+  mem = create_memobject (&info, &errcode);
   if (mem == NULL)
     goto ERROR;
 
@@ -410,124 +444,17 @@ ERROR:
 
   return mem;
 }
+
+CL_API_ENTRY cl_mem CL_API_CALL POname (clCreateBuffer) (
+    cl_context context, cl_mem_flags flags, size_t size, void *host_ptr,
+    cl_int *errcode_ret) CL_API_SUFFIX__VERSION_1_0
+{
+  const memobject_create_info info = {
+    .context = context, .flags = flags, .size = size,
+    .type = CL_MEM_OBJECT_BUFFER, .host_ptr = host_ptr,
+  };
+  return create_buffer (&info, errcode_ret);
+}
 POsym (clCreateBuffer);
 
-static cl_int
-pocl_parse_cl_mem_properties (const cl_mem_properties *properties,
-                              const cl_tensor_desc_exp **tdesc,
-                              cl_mem_properties *device_address_ext)
-{
-  const cl_mem_properties *prop_ptr = properties;
-  *device_address_ext = 0;
-  int has_bda = 0;
-
-  if (!prop_ptr)
-    {
-      return CL_SUCCESS;
-    }
-
-  if (*prop_ptr == 0)
-    {
-      return CL_SUCCESS;
-    }
-
-  while (*prop_ptr)
-    {
-      switch (*prop_ptr)
-        {
-        case CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT:
-          POCL_RETURN_ERROR_COND (has_bda || (prop_ptr[1] != CL_TRUE && prop_ptr[1] != CL_FALSE),
-                                  CL_INVALID_PROPERTY);
-          has_bda = 1;
-          if (prop_ptr[1] == CL_TRUE)
-            {
-              *device_address_ext = CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT;
-            }
-          prop_ptr += 2;
-          break;
-        case CL_MEM_TENSOR_EXP:
-          {
-            *tdesc = (const cl_tensor_desc_exp *)prop_ptr[1];
-            prop_ptr += 2; /* = CL_MEM_TENSOR and its value. */
-
-            POCL_RETURN_ERROR_ON ((pocl_check_tensor_desc (*tdesc)),
-                                  CL_INVALID_PROPERTY,
-                                  "invalid tensor description.");
-            break;
-          }
-        default:
-          POCL_RETURN_ERROR (CL_INVALID_PROPERTY,
-                             "Unknown cl_mem property %zu", *prop_ptr);
-        }
-    }
-
-  POCL_RETURN_ERROR_COND (has_bda && (size_t)(prop_ptr + 1 - properties)
-                            > sizeof (((struct _cl_mem *)0)->properties) / sizeof (*prop_ptr),
-                          CL_INVALID_PROPERTY);
-  return CL_SUCCESS;
-}
-
-CL_API_ENTRY cl_mem CL_API_CALL POname (clCreateBufferWithProperties)(
-                               cl_context                context,
-                               const cl_mem_properties * properties,
-                               cl_mem_flags              flags,
-                               size_t                    size,
-                               void *                    host_ptr,
-                               cl_int *                  errcode_ret)
-CL_API_SUFFIX__VERSION_3_0
-{
-  int errcode;
-  const cl_tensor_desc_exp *tdesc = NULL;
-  cl_mem_properties bda_props = 0;
-  errcode = pocl_parse_cl_mem_properties (properties, &tdesc, &bda_props);
-  if (errcode != CL_SUCCESS)
-    {
-      goto ERROR;
-    }
-
-  cl_mem mem = POname (clCreateBuffer) (
-    context, flags | (cl_mem_flags)bda_props, size, host_ptr, errcode_ret);
-  if (mem == NULL)
-    return NULL;
-
-  /* this is checked by CTS tests */
-  if (properties && properties[0] == 0)
-  {
-    mem->num_properties = 1;
-    mem->properties[0] = 0;
-  }
-  else if (properties && (properties[0] == CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT
-                          || bda_props != 0))
-    {
-      size_t count = 0;
-      while (properties[count] != 0)
-        count += 2;
-      mem->num_properties = count + 1;
-      memcpy (mem->properties, properties, mem->num_properties * sizeof (*properties));
-    }
-  if (tdesc)
-    {
-      if (mem->num_properties == 0)
-        {
-          mem->num_properties = 1;
-          mem->properties[0] = CL_MEM_TENSOR_EXP;
-        }
-      if (pocl_copy_tensor_desc2mem (mem, tdesc))
-        {
-          POname (clReleaseMemObject) (mem);
-          errcode = CL_OUT_OF_HOST_MEMORY;
-          goto ERROR;
-        }
-    }
-
-  return mem;
-
-ERROR:
-  if (errcode_ret)
-    {
-      *errcode_ret = errcode;
-    }
-
-  return NULL;
-}
-POsym (clCreateBufferWithProperties)
+#include "clCreateBufferWithProperties.inc"

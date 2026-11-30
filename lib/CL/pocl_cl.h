@@ -1801,6 +1801,7 @@ struct _cl_mem {
   uint mem_host_ptr_refcount;
   int mem_host_ptr_is_svm;
   cl_bool owns_svm_host_ptr;
+  cl_bool raw_ptr_retiring;
   cl_mem svm_host_backing;
 
   /* Array of device-specific memory allocation bookkeeping structs.

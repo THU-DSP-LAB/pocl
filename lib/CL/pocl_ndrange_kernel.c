@@ -23,6 +23,7 @@
 */
 
 #include "pocl_cl.h"
+#include "pocl_buffer_aliases.h"
 #include "pocl_cmdbuf.h"
 #include "pocl_local_size.h"
 #include "pocl_mem_management.h"
@@ -275,41 +276,86 @@ SKIP_WG_SIZE_CALCULATION:
   return CL_SUCCESS;
 }
 
-static cl_mem
-find_raw_ptr (const pocl_argument *argument, cl_context context, cl_device_id dev)
-{
-  void *value = *(void **)argument->value;
-  pocl_raw_ptr *raw_ptr = NULL;
-  if (argument->is_raw_ptr != POCL_KERNEL_ARGUMENT_BDA_POINTER)
-    raw_ptr = pocl_find_raw_ptr_with_vm_ptr (context, value);
-  if (raw_ptr == NULL)
-    raw_ptr = pocl_find_raw_ptr_with_dev_ptr (context, dev, value);
-  return raw_ptr == NULL ? NULL : raw_ptr->shadow_cl_mem;
-}
-
 typedef struct
 {
   cl_context context;
   cl_device_id device;
 } pointer_resolution;
 
-static pocl_buffer_migration_info *
-add_pointer_snapshot (pocl_buffer_migration_info *migrations,
+typedef struct
+{
+  pocl_buffer_migration_info *migrations;
+  cl_mem_list_item_t *backings;
+} kernel_memory_use;
+
+static cl_mem
+retain_raw_backing (pointer_resolution resolution, const void *address)
+{
+  cl_context context = resolution.context;
+  POCL_LOCK_OBJ (context);
+  cl_mem backing = pocl_raw_ptr_set_retain_buffer (
+      context->raw_ptrs, resolution.device, address);
+  POCL_UNLOCK_OBJ (context);
+  return backing;
+}
+
+static cl_mem
+find_raw_ptr (const pocl_argument *argument, cl_context context, cl_device_id dev)
+{
+  void *value = *(void **)argument->value;
+  cl_mem backing = NULL;
+  if (argument->is_raw_ptr != POCL_KERNEL_ARGUMENT_BDA_POINTER)
+    backing = retain_raw_backing ((pointer_resolution){ context, NULL }, value);
+  if (backing == NULL)
+    backing = retain_raw_backing ((pointer_resolution){ context, dev }, value);
+  return backing;
+}
+
+static cl_int
+keep_raw_backing (kernel_memory_use *use, cl_mem backing)
+{
+  if (backing == NULL)
+    return CL_SUCCESS;
+  cl_mem_list_item_t *item = malloc (sizeof (*item));
+  if (item == NULL)
+    {
+      POname (clReleaseMemObject) (backing);
+      return CL_OUT_OF_HOST_MEMORY;
+    }
+  item->mem = backing;
+  LL_PREPEND (use->backings, item);
+  return CL_SUCCESS;
+}
+
+static void
+release_raw_backings (cl_mem_list_item_t *backings)
+{
+  cl_mem_list_item_t *item, *next;
+  LL_FOREACH_SAFE (backings, item, next)
+    {
+      POname (clReleaseMemObject) (item->mem);
+      free (item);
+    }
+}
+
+static cl_int
+add_pointer_snapshot (kernel_memory_use *use,
                       const pocl_kernel_pointer_list *snapshot,
                       pointer_resolution resolution)
 {
   if (snapshot == NULL)
-    return migrations;
+    return CL_SUCCESS;
   for (size_t i = 0; i < snapshot->count; ++i)
     {
-      void *value = snapshot->pointers[i];
-      pocl_raw_ptr *ptr = resolution.device == NULL
-          ? pocl_find_raw_ptr_with_vm_ptr (resolution.context, value)
-          : pocl_find_raw_ptr_with_dev_ptr (resolution.context, resolution.device, value);
-      if (ptr != NULL)
-        migrations = pocl_append_unique_migration_info (migrations, ptr->shadow_cl_mem, 0);
+      cl_mem backing = retain_raw_backing (resolution, snapshot->pointers[i]);
+      if (backing == NULL)
+        continue;
+      cl_int status = keep_raw_backing (use, backing);
+      if (status != CL_SUCCESS)
+        return status;
+      use->migrations = pocl_append_unique_migration_info (use->migrations, backing, 0);
     }
-  return migrations;
+  return CL_SUCCESS;
 }
 
 /**
@@ -321,7 +367,7 @@ pocl_kernel_collect_mem_objs (
   cl_context context,
   cl_kernel kernel,
   struct pocl_argument *src_arguments,
-  pocl_buffer_migration_info **dst_migr_infos)
+  kernel_memory_use *use)
 {
   pocl_buffer_migration_info *migr_infos = NULL;
   cl_mem *bufs = NULL;
@@ -344,7 +390,12 @@ pocl_kernel_collect_mem_objs (
               && al->value != NULL))
         {
           if (al->is_raw_ptr)
-            bufs[i] = buf = find_raw_ptr (al, context, realdev);
+            {
+              bufs[i] = buf = find_raw_ptr (al, context, realdev);
+              cl_int status = keep_raw_backing (use, buf);
+              if (status != CL_SUCCESS)
+                return status;
+            }
           else
             bufs[i] = buf = *(cl_mem *)(al->value);
 
@@ -430,12 +481,13 @@ pocl_kernel_collect_mem_objs (
           migr_infos, svm_ptr->shadow_cl_mem, 0);
       }
     }
-  migr_infos = add_pointer_snapshot (migr_infos, kernel->svm_exec_info,
-                                      (pointer_resolution){ context, NULL });
-  migr_infos = add_pointer_snapshot (migr_infos, kernel->bda_exec_info,
-                                      (pointer_resolution){ context, realdev });
-  *dst_migr_infos = migr_infos;
-  return CL_SUCCESS;
+  use->migrations = migr_infos;
+  cl_int status = add_pointer_snapshot (use, kernel->svm_exec_info,
+                                        (pointer_resolution){ context, NULL });
+  if (status != CL_SUCCESS)
+    return status;
+  return add_pointer_snapshot (use, kernel->bda_exec_info,
+                               (pointer_resolution){ context, realdev });
 }
 
 cl_int
@@ -614,7 +666,7 @@ pocl_ndrange_kernel_common (cl_command_buffer_khr command_buffer,
   int errcode = 0;
 
   /* A linked list of memobjects implicit migration data. */
-  pocl_buffer_migration_info *buf_migrations = NULL;
+  kernel_memory_use memory_use = { 0 };
 
   assert (command_buffer == NULL
           || (event_wait_list == NULL && event_p == NULL));
@@ -660,25 +712,33 @@ pocl_ndrange_kernel_common (cl_command_buffer_khr command_buffer,
                         "Error calculating wg size\n");
 
   errcode = pocl_kernel_collect_mem_objs (realdev,
-      command_queue->context, kernel, src_arguments, &buf_migrations);
-  POCL_RETURN_ERROR_ON (errcode != CL_SUCCESS, errcode,
-                        "Error collecting mem objects for kernel arguments\n");
+      command_queue->context, kernel, src_arguments, &memory_use);
+  if (errcode != CL_SUCCESS)
+    {
+      release_raw_backings (memory_use.backings);
+      pocl_discard_alias_migrations (memory_use.migrations);
+      return errcode;
+    }
 
   if (command_buffer == NULL)
     {
       errcode = pocl_create_command (
         cmd_ptr, command_queue, CL_COMMAND_NDRANGE_KERNEL, event_p,
-        num_items_in_wait_list, event_wait_list, buf_migrations);
+        num_items_in_wait_list, event_wait_list, memory_use.migrations);
     }
   else
     {
       errcode = pocl_cmdbuf_create_command (
         cmd_ptr, command_buffer, command_queue, CL_COMMAND_NDRANGE_KERNEL,
-        num_items_in_wait_list, sync_point_wait_list, buf_migrations);
+        num_items_in_wait_list, sync_point_wait_list, memory_use.migrations);
     }
 
-  POCL_RETURN_ERROR_ON (errcode != CL_SUCCESS, errcode,
-                        "Error constructing command struct\n");
+  release_raw_backings (memory_use.backings);
+  if (errcode != CL_SUCCESS)
+    {
+      pocl_discard_alias_migrations (memory_use.migrations);
+      return errcode;
+    }
 
   _cl_command_node *c = *cmd_ptr;
   c->program_device_i = program_dev_i;

@@ -61,6 +61,11 @@ pocl_svm_memcpy_common (cl_command_buffer_khr command_buffer,
   POCL_RETURN_ERROR_COND((dst_ptr == NULL), CL_INVALID_VALUE);
 
   POCL_RETURN_ERROR_COND((size == 0), CL_INVALID_VALUE);
+  const uintptr_t src_address = (uintptr_t)src_ptr;
+  const uintptr_t dst_address = (uintptr_t)dst_ptr;
+  const uintptr_t distance = src_address >= dst_address
+      ? src_address - dst_address : dst_address - src_address;
+  POCL_RETURN_ERROR_COND (distance < size, CL_MEM_COPY_OVERLAP);
 
   /* Utilize shadow buffers internally to share code with cl_mem buffer
      copies. */

@@ -32,8 +32,14 @@ ptr_aliases_any_bda (cl_context context, const void *dev_ptr)
   for (unsigned i = 0; i < context->num_devices; i++)
     {
       cl_device_id dev = context->devices[i];
-      if (pocl_find_raw_ptr_with_dev_ptr (context, dev, dev_ptr))
-        return 1;
+      POCL_LOCK_OBJ (context);
+      cl_mem backing = pocl_raw_ptr_set_retain_buffer (context->raw_ptrs, dev, dev_ptr);
+      POCL_UNLOCK_OBJ (context);
+      if (backing != NULL)
+        {
+          POname (clReleaseMemObject) (backing);
+          return 1;
+        }
     }
   return 0;
 }

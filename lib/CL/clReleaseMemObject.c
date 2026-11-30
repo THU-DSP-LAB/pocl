@@ -218,6 +218,7 @@ POname(clReleaseMemObject)(cl_mem memobj) CL_API_SUFFIX__VERSION_1_0
       return CL_SUCCESS;
     }
 
+  memobj->raw_ptr_retiring = CL_TRUE;
   if (memobj->destructor_callbacks != NULL)
     {
       pocl_mem_cb_push (memobj);

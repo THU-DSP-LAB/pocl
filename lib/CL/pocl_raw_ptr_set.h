@@ -69,6 +69,10 @@ pocl_raw_ptr *pocl_raw_ptr_set_lookup_with_dev_ptr (pocl_raw_ptr_set *set,
                                                     cl_device_id dev,
                                                     const void *dev_ptr);
 
+/* The context registry lock protects the record until its live buffer is retained. */
+cl_mem pocl_raw_ptr_set_retain_buffer (pocl_raw_ptr_set *set,
+                                       cl_device_id device, const void *address);
+
 /** Return the head of the set iterable with utlist's DL_FOREACH macro.
  *
  * Behavior is undefined if the items are modified.

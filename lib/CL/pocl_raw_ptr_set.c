@@ -22,6 +22,7 @@
 */
 
 #include "pocl_raw_ptr_set.h"
+#include "pocl_cl.h"
 
 typedef struct
 {
@@ -163,28 +164,66 @@ pocl_raw_ptr_set_lookup_with_vm_ptr (pocl_raw_ptr_set *set, const void *vm_ptr)
   return it.ref ? it.ref->second : NULL;
 }
 
+static pocl_raw_ptr *
+find_device_pointer (pocl_raw_ptr_set *set, bda_range_t key,
+                     int (*accept) (pocl_raw_ptr *))
+{
+  bda_ptr_map_t_iter it = bda_ptr_map_t_find (&set->bda_ptr_map, key);
+  if (it.ref != NULL && (accept == NULL || accept (it.ref->second)))
+    return it.ref->second;
+
+  /* BDA views of one SVM allocation may overlap without owning GPU storage. */
+  const uintptr_t address = (uintptr_t)key.addr_range.base;
+  pocl_raw_ptr *item;
+  DL_FOREACH (set->head, item)
+    {
+      const uintptr_t base = (uintptr_t)item->dev_ptr;
+      if (item->bda_svm_alias && item->device == key.dev
+          && address >= base && address - base < item->size
+          && (accept == NULL || accept (item)))
+        return item;
+    }
+  return NULL;
+}
+
 POCL_EXPORT pocl_raw_ptr *
 pocl_raw_ptr_set_lookup_with_dev_ptr (pocl_raw_ptr_set *set,
                                       cl_device_id dev,
                                       const void *dev_ptr)
 {
   assert (set && "Invalid pocl_raw_ptr_set argument!");
-  bda_range_t key = { { dev_ptr, 1 }, dev };
-  bda_ptr_map_t_iter it = bda_ptr_map_t_find (&set->bda_ptr_map, key);
-  if (it.ref != NULL)
-    return it.ref->second;
+  return find_device_pointer (set, (bda_range_t){ { dev_ptr, 1 }, dev }, NULL);
+}
 
-  /* BDA views of one SVM allocation may overlap without owning GPU storage. */
-  const uintptr_t address = (uintptr_t)dev_ptr;
-  pocl_raw_ptr *item;
-  DL_FOREACH (set->head, item)
+static int
+retain_live_buffer (pocl_raw_ptr *record)
+{
+  cl_mem backing = record->shadow_cl_mem;
+  if (backing == NULL)
+    return 0;
+  POCL_LOCK_OBJ (backing);
+  int live = backing->pocl_refcount > 0 && !backing->raw_ptr_retiring;
+  if (live)
+    POCL_RETAIN_OBJECT_UNLOCKED (backing);
+  POCL_UNLOCK_OBJ (backing);
+  return live;
+}
+
+cl_mem
+pocl_raw_ptr_set_retain_buffer (pocl_raw_ptr_set *set, cl_device_id device,
+                                const void *address)
+{
+  pocl_raw_ptr *record;
+  if (device != NULL)
+    record = find_device_pointer (set, (bda_range_t){ { address, 1 }, device },
+                                  retain_live_buffer);
+  else
     {
-      const uintptr_t base = (uintptr_t)item->dev_ptr;
-      if (item->bda_svm_alias && item->device == dev
-          && address >= base && address - base < item->size)
-        return item;
+      record = pocl_raw_ptr_set_lookup_with_vm_ptr (set, address);
+      if (record != NULL && !retain_live_buffer (record))
+        record = NULL;
     }
-  return NULL;
+  return record == NULL ? NULL : record->shadow_cl_mem;
 }
 
 POCL_EXPORT pocl_raw_ptr *

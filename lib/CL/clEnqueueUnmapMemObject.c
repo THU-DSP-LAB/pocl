@@ -96,6 +96,12 @@ POname(clEnqueueUnmapMemObject)(cl_command_queue command_queue,
     num_events_in_wait_list, event_wait_list,
     pocl_append_unique_migration_info (NULL, memobj, rdonly));
 
+  if (errcode != CL_SUCCESS && memobj->mem_host_ptr_is_svm)
+    {
+      pocl_cancel_svm_unmap (memobj, mapping);
+      return errcode;
+    }
+
   /* Release the "mapping reference" which keeps the buffer alive until the
      mapping is on. The command execution should also retain/release. */
   POCL_UNUSED

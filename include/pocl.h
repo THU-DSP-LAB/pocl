@@ -120,6 +120,7 @@ typedef struct mem_mapping
      will find the same mapping (the first one in mappings LL), which will lead
      to memory double-free corruption later. */
   int unmap_requested;
+  cl_bool map_failed;
 
   cl_map_flags map_flags;
   /* image mapping data */

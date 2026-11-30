@@ -934,6 +934,44 @@ pocl_command_push (_cl_command_node *node,
 }
 
 static void
+remove_failed_svm_map_locked (cl_mem mem, mem_mapping_t *map)
+{
+  DL_DELETE (mem->mappings, map);
+  --mem->map_count;
+  free (map);
+}
+
+void
+pocl_cancel_svm_unmap (cl_mem mem, mem_mapping_t *map)
+{
+  POCL_LOCK_OBJ (mem);
+  map->unmap_requested = 0;
+  const int discard = map->map_failed;
+  if (discard)
+    remove_failed_svm_map_locked (mem, map);
+  POCL_UNLOCK_OBJ (mem);
+  if (discard)
+    POname (clReleaseMemObject) (mem);
+}
+
+static void
+pocl_rollback_svm_map (const _cl_command_map *command)
+{
+  cl_mem mem = command->buffer;
+  if (!mem->mem_host_ptr_is_svm)
+    return;
+  mem_mapping_t *map = command->mapping;
+  POCL_LOCK_OBJ (mem);
+  map->map_failed = CL_TRUE;
+  const int unmap_owns_record = map->unmap_requested;
+  if (!unmap_owns_record)
+    remove_failed_svm_map_locked (mem, map);
+  POCL_UNLOCK_OBJ (mem);
+  if (!unmap_owns_record)
+    POname (clReleaseMemObject) (mem);
+}
+
+static void
 pocl_unmap_command_finished (cl_device_id dev, _cl_command_t *cmd)
 {
   pocl_mem_identifier *mem_id = NULL;
@@ -1621,7 +1659,7 @@ pocl_update_event_running (cl_event event)
 }
 
 /* Note: this must be kept in sync with pocl_copy_command_node */
-static void pocl_free_event_node (_cl_command_node *node)
+static void pocl_free_event_node (_cl_command_node *node, cl_int status)
 {
   switch (node->type)
     {
@@ -1644,6 +1682,11 @@ static void pocl_free_event_node (_cl_command_node *node)
 
     case CL_COMMAND_NATIVE_KERNEL:
       POCL_MEM_FREE (node->command.native.args);
+      break;
+
+    case CL_COMMAND_MAP_BUFFER:
+      if (status < CL_COMPLETE)
+        pocl_rollback_svm_map (&node->command.map);
       break;
 
     case CL_COMMAND_UNMAP_MEM_OBJECT:
@@ -1822,7 +1865,7 @@ pocl_cleanup_finished_command (cl_event event,
                                const pocl_event_finish_state *state)
 {
   if (state->node != NULL)
-    pocl_free_event_node (state->node);
+    pocl_free_event_node (state->node, event->status);
   if (!event->reset_command_buffer)
     return;
 

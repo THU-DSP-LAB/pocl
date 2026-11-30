@@ -126,20 +126,20 @@ POname(clSVMAlloc)(cl_context context,
 
   /* The remote allocator uses the address flag to provision server storage.
      Local SVM already has a backing and is independent of BDA support. */
-  cl_mem_flags shadow_flags = CL_MEM_USE_HOST_PTR | CL_MEM_READ_WRITE;
-  if (strcmp (context->svm_allocdev->ops->device_name, "remote") == 0)
-    shadow_flags |= CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT;
-
+  const cl_mem_properties private_address[] = {
+    CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT, CL_TRUE, 0
+  };
+  const int remote = strcmp (context->svm_allocdev->ops->device_name, "remote") == 0;
   cl_int errcode = CL_SUCCESS;
-  cl_mem clmem_shadow = POname (clCreateBuffer) (
-      context, shadow_flags, size, ptr, &errcode);
+  cl_mem clmem_shadow = POname (clCreateBufferWithProperties) (
+      context, remote ? private_address : NULL,
+      CL_MEM_USE_HOST_PTR | CL_MEM_READ_WRITE, size, ptr, &errcode);
 
   if (clmem_shadow == NULL)
     {
       POCL_LOCK_OBJ (context);
       pocl_raw_ptr_set_erase (context->raw_ptrs, item);
       POCL_UNLOCK_OBJ (context);
-      POCL_MEM_FREE (item);
       context->svm_allocdev->ops->svm_free (context->svm_allocdev, ptr);
       POCL_MSG_ERR ("Failed to allocate memory a shadow cl_mem object.\n");
       return NULL;

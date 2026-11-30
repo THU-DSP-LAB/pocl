@@ -251,7 +251,7 @@ configure_subbuffer_description (cl_mem mem,
   mem->size = description->region.size;
   mem->origin = description->region.origin;
   pocl_cl_mem_inherit_flags (mem, parent, description->flags);
-  mem->flags |= parent->flags & (CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT | CL_MEM_IMMUTABLE_EXT);
+  mem->flags |= parent->flags & CL_MEM_IMMUTABLE_EXT;
   mem->has_device_address = parent->has_device_address;
   mem->mem_host_ptr_is_svm = parent->mem_host_ptr_is_svm;
   /* All other struct members are NULL (not valid). */
