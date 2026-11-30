@@ -130,6 +130,7 @@ static cl_int start_queue_threads(pocl_cuda_queue_data_t *queue_data) {
   PTHREAD_CHECK(pthread_mutex_init(&queue_data->lock, NULL));
   PTHREAD_CHECK(pthread_cond_init(&queue_data->pending_cond, NULL));
   PTHREAD_CHECK(pthread_cond_init(&queue_data->running_cond, NULL));
+  PTHREAD_CHECK(pthread_cond_init(&queue_data->drained_cond, NULL));
 
   int error = pthread_create(&queue_data->submit_thread, NULL, submit_thread,
                              queue_data);
@@ -171,6 +172,7 @@ static void destroy_queue_data(pocl_cuda_queue_data_t *queue_data) {
   abort_on_cuda_error(cuCtxSetCurrent(queue_data->context), "cuCtxSetCurrent");
   abort_on_cuda_error(cuStreamDestroy(queue_data->stream), "cuStreamDestroy");
   if (queue_data->use_threads) {
+    PTHREAD_CHECK(pthread_cond_destroy(&queue_data->drained_cond));
     PTHREAD_CHECK(pthread_cond_destroy(&queue_data->running_cond));
     PTHREAD_CHECK(pthread_cond_destroy(&queue_data->pending_cond));
     PTHREAD_CHECK(pthread_mutex_destroy(&queue_data->lock));
@@ -280,13 +282,7 @@ static pocl_cuda_queue_data_t *take_queue_for_release(
 
 static void destroy_claimed_queue(pocl_cuda_queue_data_t *queue_data) {
   cl_command_queue queue = queue_data->queue;
-  POCL_LOCK_OBJ(queue);
-  cl_event event = queue->last_event.event;
-  if (event)
-    POname(clRetainEvent)(event);
-  POCL_UNLOCK_OBJ(queue);
-  if (event)
-    pocl_cuda_wait_event(queue->device, event);
+  pocl_cuda_join(queue->device, queue);
 
   stop_queue_threads(queue_data);
   PTHREAD_CHECK(pthread_mutex_lock(&active_queues_lock));
@@ -295,8 +291,6 @@ static void destroy_claimed_queue(pocl_cuda_queue_data_t *queue_data) {
   PTHREAD_CHECK(pthread_cond_broadcast(&active_queues_cond));
   PTHREAD_CHECK(pthread_mutex_unlock(&active_queues_lock));
   destroy_queue_data(queue_data);
-  if (event)
-    POname(clReleaseEvent)(event);
 }
 
 int pocl_cuda_free_queue(cl_device_id device, cl_command_queue queue) {
@@ -316,6 +310,15 @@ int pocl_cuda_free_queue(cl_device_id device, cl_command_queue queue) {
 
 void pocl_cuda_join(cl_device_id device, cl_command_queue queue) {
   POCL_LOCK_OBJ(queue);
+  pocl_cuda_queue_data_t *data = queue->data;
+  if (data->use_threads) {
+    ++queue->notification_waiting_threads;
+    while (queue->command_count)
+      PTHREAD_CHECK(pthread_cond_wait(&data->drained_cond, &queue->pocl_lock));
+    --queue->notification_waiting_threads;
+    POCL_UNLOCK_OBJ(queue);
+    return;
+  }
   cl_event event = queue->last_event.event;
   if (!event) {
     POCL_UNLOCK_OBJ(queue);
@@ -325,6 +328,12 @@ void pocl_cuda_join(cl_device_id device, cl_command_queue queue) {
   POCL_UNLOCK_OBJ(queue);
   pocl_cuda_wait_event(device, event);
   POname(clReleaseEvent)(event);
+}
+
+void pocl_cuda_notify_cmdq_finished(cl_command_queue queue) {
+  pocl_cuda_queue_data_t *data = queue->data;
+  if (data && data->use_threads)
+    PTHREAD_CHECK(pthread_cond_broadcast(&data->drained_cond));
 }
 
 static void *submit_thread(void *data) {

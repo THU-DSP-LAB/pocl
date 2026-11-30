@@ -162,9 +162,7 @@ typedef struct pocl_cuda_event_data_s
   CUevent end;
   int events_ready;
   pthread_cond_t event_cond;
-  unsigned num_ext_events;
-  unsigned host_wait_slots;
-  cl_event *host_wait_events;
+  int scheduled;
   int use_threads;
 } pocl_cuda_event_data_t;
 
@@ -249,6 +247,7 @@ pocl_cuda_init_device_ops (struct pocl_device_ops *ops)
   ops->get_synchronized_timestamps = pocl_driver_get_synchronized_timestamps;
   ops->free_event_data = pocl_cuda_free_event_data;
   ops->join = pocl_cuda_join;
+  ops->notify_cmdq_finished = pocl_cuda_notify_cmdq_finished;
   ops->flush = pocl_cuda_flush;
   ops->init_build = pocl_cuda_init_build;
   // TODO

@@ -793,16 +793,10 @@ void pocl_command_enqueue (cl_command_queue command_queue,
         }
     }
 
+  if (command_queue->barrier)
+    pocl_create_event_sync (command_queue->barrier, node->sync.event.event);
   if (node->type == CL_COMMAND_BARRIER)
     command_queue->barrier = node->sync.event.event;
-  else
-    {
-      if (command_queue->barrier)
-        {
-          pocl_create_event_sync (command_queue->barrier,
-                                  node->sync.event.event);
-        }
-    }
   DL_APPEND (command_queue->events, node->sync.event.event);
 
   POCL_MSG_PRINT_EVENTS ("Pushed Event %" PRIu64 " to CQ %" PRIu64 ".\n",

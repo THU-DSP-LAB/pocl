@@ -1,3 +1,20 @@
+/* Called with the event lock held. The worker releases the queue lock
+ * before entering the event or CUDA driver. */
+static void
+pocl_cuda_schedule_ready (cl_event event)
+{
+  pocl_cuda_event_data_t *data = event->data;
+  if (!data || !data->use_threads || data->scheduled
+      || (event->wait_list && !event->failed_dependency))
+    return;
+  data->scheduled = 1;
+  pocl_cuda_queue_data_t *queue_data = event->queue->data;
+  PTHREAD_CHECK (pthread_mutex_lock (&queue_data->lock));
+  DL_APPEND (queue_data->pending_queue, event->command);
+  PTHREAD_CHECK (pthread_cond_signal (&queue_data->pending_cond));
+  PTHREAD_CHECK (pthread_mutex_unlock (&queue_data->lock));
+}
+
 void
 pocl_cuda_submit (_cl_command_node *node, cl_command_queue cq)
 {
@@ -12,12 +29,8 @@ pocl_cuda_submit (_cl_command_node *node, cl_command_queue cq)
     {
 
       PTHREAD_CHECK (pthread_cond_init (&p->event_cond, NULL));
-      /* Add command to work queue */
+      pocl_cuda_schedule_ready (node->sync.event.event);
       POCL_UNLOCK_OBJ (node->sync.event.event);
-      PTHREAD_CHECK (pthread_mutex_lock (&queue_data->lock));
-      DL_APPEND (queue_data->pending_queue, node);
-      PTHREAD_CHECK (pthread_cond_signal (&queue_data->pending_cond));
-      PTHREAD_CHECK (pthread_mutex_unlock (&queue_data->lock));
     }
   else
     {
@@ -30,21 +43,9 @@ pocl_cuda_submit (_cl_command_node *node, cl_command_queue cq)
 void
 pocl_cuda_notify (cl_device_id device, cl_event event, cl_event finished)
 {
-  pocl_cuda_event_data_t *data = (pocl_cuda_event_data_t *)event->data;
-  if (data == NULL || data->host_wait_events == NULL)
-    return;
-  /* Called with event locked. The submit thread's dependency snapshot stays
-   * live until all registered notifications have arrived, including failures. */
-  for (unsigned i = 0; i < data->host_wait_slots; ++i)
-    {
-      if (data->host_wait_events[i] != finished)
-        continue;
-      data->host_wait_events[i] = NULL;
-      assert (data->num_ext_events > 0);
-      if (--data->num_ext_events == 0)
-        PTHREAD_CHECK (pthread_cond_broadcast (&data->event_cond));
-      break;
-    }
+  (void)device;
+  (void)finished;
+  pocl_cuda_schedule_ready (event);
 }
 
 void
