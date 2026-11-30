@@ -48,7 +48,7 @@ pocl_validate_write_buffer (cl_command_queue command_queue,
     }
 
   POCL_RETURN_ERROR_ON (
-      (buffer->flags & (CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_NO_ACCESS)),
+      (buffer->flags & (CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_NO_ACCESS | CL_MEM_IMMUTABLE_EXT)),
       CL_INVALID_OPERATION,
       "buffer has been created with CL_MEM_HOST_READ_ONLY "
       "or CL_MEM_HOST_NO_ACCESS\n");

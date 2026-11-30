@@ -120,47 +120,31 @@ POname(clCreateCommandQueueWithProperties)(cl_context context,
                               (unsigned long)properties[i]);
         }
 
-  if (queue_props_set)
+  POCL_GOTO_ERROR_ON ((queue_props & ~valid_prop_flags), CL_INVALID_VALUE,
+                      "CL_QUEUE_PROPERTIES contain invalid entries");
+  if (queue_props & CL_QUEUE_ON_DEVICE)
     {
-      if (queue_props & CL_QUEUE_ON_DEVICE)
-        {
-          if (queue_size == 0)
-            queue_size = device->dev_queue_pref_size;
-
-          POCL_GOTO_ERROR_COND((queue_size > device->dev_queue_max_size),
-                               CL_INVALID_QUEUE_PROPERTIES);
-          POCL_GOTO_ERROR_COND((queue_priority_set), CL_INVALID_QUEUE_PROPERTIES);
-          POCL_GOTO_ERROR_COND((queue_throttle_set), CL_INVALID_QUEUE_PROPERTIES);
-
-         // create a device side queue
-          POCL_GOTO_ERROR_ON ((device->on_dev_queue_props == 0),
-                              CL_INVALID_QUEUE_PROPERTIES,
-                              "Device-side enqueue is not supported "
-                              "by any device\n");
-        }
-      else
-        {
-          POCL_GOTO_ERROR_ON (
-            (queue_size > 0), CL_INVALID_QUEUE_PROPERTIES,
-            "Queue size can only be specified for on-device queues\n");
-          POCL_GOTO_ERROR_ON (
-            (queue_priority_set
-             && (strstr (device->extensions, "cl_khr_priority_hints")
-                 == NULL)),
-            CL_INVALID_QUEUE_PROPERTIES,
-            "device does not support cl_khr_priority_hints\n");
-          POCL_GOTO_ERROR_ON (
-            (queue_throttle_set
-             && (strstr (device->extensions, "cl_khr_throttle_hints")
-                 == NULL)),
-            CL_INVALID_QUEUE_PROPERTIES,
-            "device does not support cl_khr_throttle_hints\n");
-        }
-
-      /* validate flags */
-      POCL_GOTO_ERROR_ON ((queue_props & (~valid_prop_flags)),
-                          CL_INVALID_VALUE,
-                          "CL_QUEUE_PROPERTIES contain invalid entries");
+      if (queue_size == 0)
+        queue_size = device->dev_queue_pref_size;
+      POCL_GOTO_ERROR_COND ((queue_size > device->dev_queue_max_size
+                            || queue_priority_set || queue_throttle_set),
+                           CL_INVALID_QUEUE_PROPERTIES);
+      POCL_GOTO_ERROR_ON ((device->on_dev_queue_props == 0),
+                          CL_INVALID_QUEUE_PROPERTIES,
+                          "Device-side enqueue is not supported\n");
+    }
+  else
+    {
+      POCL_GOTO_ERROR_ON (queue_size_set, CL_INVALID_QUEUE_PROPERTIES,
+                          "Queue size can only be specified for on-device queues\n");
+      POCL_GOTO_ERROR_ON (
+          (queue_priority_set
+           && strstr (device->extensions, "cl_khr_priority_hints") == NULL),
+          CL_INVALID_QUEUE_PROPERTIES, "Device does not support priority hints\n");
+      POCL_GOTO_ERROR_ON (
+          (queue_throttle_set
+           && strstr (device->extensions, "cl_khr_throttle_hints") == NULL),
+          CL_INVALID_QUEUE_PROPERTIES, "Device does not support throttle hints\n");
     }
 
   // currently thhere's only support for host side queues.
@@ -198,8 +182,30 @@ POsym (clCreateCommandQueueWithProperties)
     cl_command_queue_properties *old_properties)
     CL_API_SUFFIX__VERSION_1_0_DEPRECATED
 {
-  /* CL_INVALID_OPERATION if no devices in the context associated with
-   * command_queue support modifying the properties of a command-queue */
-  return CL_INVALID_OPERATION;
+  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (command_queue)),
+                          CL_INVALID_COMMAND_QUEUE);
+  cl_device_id device = command_queue->device;
+  POCL_RETURN_ERROR_COND ((!device->mutable_host_queue_properties),
+                          CL_INVALID_OPERATION);
+  const cl_command_queue_properties mutable
+      = CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE | CL_QUEUE_PROFILING_ENABLE;
+  POCL_RETURN_ERROR_COND ((properties & ~mutable), CL_INVALID_VALUE);
+  POCL_RETURN_ERROR_COND ((properties & ~device->on_host_queue_props),
+                          CL_INVALID_QUEUE_PROPERTIES);
+
+  POCL_LOCK_OBJ (command_queue);
+  const cl_command_queue_properties previous = command_queue->properties;
+  const cl_command_queue_properties current
+      = enable ? previous | properties : previous & ~properties;
+  if ((previous & CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE)
+      && !(current & CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE))
+    command_queue->join_on_next_enqueue = CL_TRUE;
+  if (current & CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE)
+    command_queue->join_on_next_enqueue = CL_FALSE;
+  POCL_ATOMIC_STORE (command_queue->properties, current);
+  POCL_UNLOCK_OBJ (command_queue);
+  if (old_properties)
+    *old_properties = previous;
+  return CL_SUCCESS;
 }
 POsym (clSetCommandQueueProperty)

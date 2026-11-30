@@ -83,6 +83,19 @@ pocl_create_memobject (cl_context context,
         "in the context supports the 'cl_ext_buffer_device_address' "
         "extension.");
     }
+  if (flags & CL_MEM_IMMUTABLE_EXT)
+    {
+      POCL_GOTO_ERROR_ON (
+        !(flags & (CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR))
+          || (flags & (CL_MEM_READ_WRITE | CL_MEM_WRITE_ONLY
+                       | CL_MEM_HOST_WRITE_ONLY)),
+        CL_INVALID_VALUE, "Invalid immutable memory flags\n");
+      for (i = 0; i < context->num_devices; ++i)
+        POCL_GOTO_ERROR_ON (
+          strstr (context->devices[i]->extensions,
+                  "cl_ext_immutable_memory_objects") == NULL,
+          CL_INVALID_VALUE, "Device does not support immutable memory\n");
+    }
   cl_mem_flags other_flags = flags & ~CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT;
   POCL_GOTO_ERROR_ON (
     (other_flags > (1 << 10) - 1), CL_INVALID_VALUE,

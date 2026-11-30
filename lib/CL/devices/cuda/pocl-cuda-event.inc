@@ -5,7 +5,7 @@ pocl_cuda_schedule_ready (cl_event event)
 {
   pocl_cuda_event_data_t *data = event->data;
   if (!data || !data->use_threads || data->scheduled
-      || (event->wait_list && !event->failed_dependency))
+      || event->wait_list)
     return;
   data->scheduled = 1;
   pocl_cuda_queue_data_t *queue_data = event->queue->data;
@@ -84,7 +84,7 @@ void
 pocl_cuda_update_event (cl_device_id device, cl_event event)
 {
   if ((event->status == CL_COMPLETE)
-      && (event->queue->properties & CL_QUEUE_PROFILING_ENABLE))
+      && event->profiling_available)
     {
       /* Update timing info with CUDA event timers if profiling enabled */
       /* CUDA doesn't provide a way to get event timestamps directly,
@@ -177,7 +177,7 @@ pocl_cuda_free_event_data (cl_event event)
           = (pocl_cuda_event_data_t *)event->data;
       if (event_data->use_threads)
         PTHREAD_CHECK (pthread_cond_destroy (&event_data->event_cond));
-      if (event->queue->properties & CL_QUEUE_PROFILING_ENABLE)
+      if (event->profiling_available)
         cuEventDestroy (event_data->start);
       cuEventDestroy (event_data->end);
       free (event->data);

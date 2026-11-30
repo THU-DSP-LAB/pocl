@@ -424,6 +424,7 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
       pocl_set_device_uuid (dev->device_uuid, j, "GPIDL CUDA simulator");
       pocl_set_driver_uuid (dev->driver_uuid, POCL_VERSION_FULL);
       dev->luid_is_valid = CL_FALSE;
+      dev->mutable_host_queue_properties = CL_TRUE;
       if (!pocl_get_bool_option ("POCL_CUDA_DISABLE_QUEUE_THREADS", 0)
           && !pocl_get_bool_option ("POCL_CUDA_WAVE1_OUT_OF_ORDER_DISABLED", 0))
         dev->on_host_queue_props |= CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE;

@@ -87,7 +87,11 @@ cudnnHandle_t cudnn;
 #else
 #define CUDA_LATEST_CONFORMANCE_VERSION "v2026-07-17-00"
 #endif
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+#define CUDA_BINARY_FORMAT_VERSION "10"
+#else
 #define CUDA_BINARY_FORMAT_VERSION "9"
+#endif
 static const char *cuda_builtin_kernels[CUDA_BUILTIN_KERNELS]
     = { "pocl.mul.i32",
         "pocl.add.i32",

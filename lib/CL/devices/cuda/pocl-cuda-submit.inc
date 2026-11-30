@@ -60,7 +60,7 @@ pocl_cuda_submit_node (_cl_command_node *node, cl_command_queue cq, int locked)
     pocl_cuda_wait_dependencies (node, cq);
 
   /* Create and record event for command start if profiling enabled */
-  if (cq->properties & CL_QUEUE_PROFILING_ENABLE)
+  if (node->sync.event.event->profiling_available)
     {
       result = cuEventCreate (&event_data->start, CU_EVENT_DEFAULT);
       CUDA_CHECK_ABORT (result, "cuEventCreate");
@@ -257,7 +257,7 @@ pocl_cuda_submit_node (_cl_command_node *node, cl_command_queue cq, int locked)
     }
 
   /* Create and record event for command end */
-  if (cq->properties & CL_QUEUE_PROFILING_ENABLE)
+  if (node->sync.event.event->profiling_available)
     result = cuEventCreate (&event_data->end, CU_EVENT_DEFAULT);
   else
     result = cuEventCreate (&event_data->end, CU_EVENT_DISABLE_TIMING);

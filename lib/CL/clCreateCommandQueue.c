@@ -62,7 +62,8 @@ POname(clCreateCommandQueue)(cl_context context,
                       "not supported by the device (%zu)\n",
                       (size_t)properties, (size_t)supported_device_props);
 
-  if (POCL_DEBUGGING_ON || pocl_cq_profiling_enabled)
+  if (!device->mutable_host_queue_properties
+      && (POCL_DEBUGGING_ON || pocl_cq_profiling_enabled))
     properties |= CL_QUEUE_PROFILING_ENABLE;
 
   for (i=0; i<context->num_devices; i++)

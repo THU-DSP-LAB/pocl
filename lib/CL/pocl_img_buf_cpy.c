@@ -233,6 +233,9 @@ pocl_rect_copy (cl_command_buffer_khr command_buffer,
   if (errcode != CL_SUCCESS)
     return errcode;
 
+  POCL_RETURN_ERROR_ON ((dst->flags & CL_MEM_IMMUTABLE_EXT),
+                        CL_INVALID_OPERATION, "Cannot modify immutable buffer\n");
+
   if (IS_IMAGE1D_BUFFER (src) && IS_IMAGE1D_BUFFER (dst))
     {
       src = src->buffer;

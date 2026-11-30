@@ -49,7 +49,7 @@ POname(clGetCommandQueueInfo)(cl_command_queue      command_queue ,
       break;
     case CL_QUEUE_PROPERTIES:
       POCL_RETURN_GETINFO( cl_command_queue_properties, 
-                              command_queue->properties );
+                              POCL_ATOMIC_LOAD (command_queue->properties) );
       break;
     case CL_QUEUE_PROPERTIES_ARRAY:
       POCL_RETURN_GETINFO_ARRAY (cl_queue_properties,

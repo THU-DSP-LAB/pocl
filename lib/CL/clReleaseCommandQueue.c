@@ -66,7 +66,7 @@ releaseCommandQueue (cl_command_queue command_queue, int user_ref)
       POCL_ATOMIC_DEC (queue_c);
 
       /* hidden queues don't retain the context. */
-      if ((command_queue->properties & CL_QUEUE_HIDDEN) == 0)
+      if ((POCL_ATOMIC_LOAD (command_queue->properties) & CL_QUEUE_HIDDEN) == 0)
         {
           POCL_LOCK_OBJ (context);
           DL_DELETE (context->command_queues, command_queue);
