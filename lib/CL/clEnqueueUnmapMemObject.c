@@ -51,7 +51,8 @@ POname(clEnqueueUnmapMemObject)(cl_command_queue command_queue,
   POCL_RETURN_ERROR_COND ((*(command_queue->device->available) == CL_FALSE),
                           CL_DEVICE_NOT_AVAILABLE);
 
-  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (memobj)),
+  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (memobj)
+                           || memobj->type == CL_MEM_OBJECT_PIPE),
                           CL_INVALID_MEM_OBJECT);
 
   POCL_RETURN_ERROR_ON((command_queue->context != memobj->context),
