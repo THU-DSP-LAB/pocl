@@ -58,7 +58,7 @@ if(CUDA_DEVICE_FEATURES_30 MATCHES "__opencl_c_work_group_collective_functions")
   list(APPEND KERNEL_SOURCES work_group.cl)
 endif()
 
-if(CUDA_DEVICE_EXTENSIONS MATCHES "cl_khr_fp16")
+if(GPIDL_CUDA_FUNCTIONAL_MODEL OR CUDA_DEVICE_EXTENSIONS MATCHES "cl_khr_fp16")
   foreach(FILE IN ITEMS
       acosf16.cl        atan2f16.cl      exp10f16.cl      hypotf16.cl
       log2p1f16.cl      sinhf16.cl       tgammaf16.cl     acoshf16.cl
@@ -66,13 +66,19 @@ if(CUDA_DEVICE_EXTENSIONS MATCHES "cl_khr_fp16")
       logf16.cl         sinpif16.cl      acospif16.cl     atanf16.cl
       coshf16.cl        exp2f16.cl       log10f16.cl      powf16.cl
       asinf16.cl        atanhf16.cl      cospif16.cl      exp2m1f16.cl
-      log10p1f16.cl     tanf16.cl        asinhf16.cl      atanpif16.cl
-      erfcf16.cl        expf16.cl        log1pf16.cl      sincosf16.cl
-      tanhf16.cl        asinpif16.cl     cbrtf16.cl       erff16.cl
-      expm1f16.cl       log2f16.cl       sinf16.cl        tanpif16.cl
+      log10p1f16.cl     asinhf16.cl      atanpif16.cl
+      erfcf16.cl        expf16.cl        log1pf16.cl
+      tanhf16.cl        asinpif16.cl     erff16.cl
+      expm1f16.cl       log2f16.cl       sinf16.cl
       rsqrtf16.cl       additionalf16.cl  promotedf16.cl)
     list(APPEND KERNEL_SOURCES "core-math/${FILE}")
   endforeach()
+  if(GPIDL_CUDA_FUNCTIONAL_MODEL)
+    list(APPEND KERNEL_SOURCES "cuda/gpidl-promoted-fp16.cl")
+  else()
+    list(APPEND KERNEL_SOURCES "core-math/tanf16.cl" "core-math/tanpif16.cl"
+      "core-math/cbrtf16.cl" "core-math/sincosf16.cl")
+  endif()
 endif()
 
 foreach(FILE
@@ -121,6 +127,10 @@ set(LLC_FLAGS "")
 set(DEVICE_CL_FLAGS
   "-D__OPENCL_VERSION__=${CUDA_DEVICE_CL_VERSION} -Dcl_khr_int64 \
   -DPOCL_CORE_MATH_FP16")
+if(GPIDL_CUDA_FUNCTIONAL_MODEL)
+  string(APPEND DEVICE_CL_FLAGS
+    " -Dcl_khr_fp16 -D__opencl_c_fp16 -DGPIDL_CUDA_FUNCTIONAL_MODEL=1")
+endif()
 separate_arguments(CUDA_DEVICE_EXTENSIONS)
 foreach(EXT ${CUDA_DEVICE_EXTENSIONS})
   set(DEVICE_CL_FLAGS "${DEVICE_CL_FLAGS} -D${EXT}")

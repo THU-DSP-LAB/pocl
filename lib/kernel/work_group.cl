@@ -65,6 +65,9 @@ WORK_GROUP_SHUFFLE_T (uint)
 WORK_GROUP_SHUFFLE_T (long)
 WORK_GROUP_SHUFFLE_T (ulong)
 WORK_GROUP_SHUFFLE_T (float)
+#if defined(GPIDL_CUDA_FUNCTIONAL_MODEL) && defined(cl_khr_fp16)
+WORK_GROUP_SHUFFLE_T (half)
+#endif
 #ifdef cl_khr_fp64
 WORK_GROUP_SHUFFLE_T (double)
 #endif
@@ -93,6 +96,9 @@ WORK_GROUP_BROADCAST_T (uint)
 WORK_GROUP_BROADCAST_T (long)
 WORK_GROUP_BROADCAST_T (ulong)
 WORK_GROUP_BROADCAST_T (float)
+#if defined(GPIDL_CUDA_FUNCTIONAL_MODEL) && defined(cl_khr_fp16)
+WORK_GROUP_BROADCAST_T (half)
+#endif
 #ifdef cl_khr_fp64
 WORK_GROUP_BROADCAST_T (double)
 #endif
@@ -140,6 +146,12 @@ WORK_GROUP_REDUCE_T (add, a + b)
 WORK_GROUP_REDUCE_T (min, a > b ? b : a)
 WORK_GROUP_REDUCE_T (max, a > b ? a : b)
 
+#if defined(GPIDL_CUDA_FUNCTIONAL_MODEL) && defined(cl_khr_fp16)
+WORK_GROUP_REDUCE_OT (add, a + b, half)
+WORK_GROUP_REDUCE_OT (min, fmin (a, b), half)
+WORK_GROUP_REDUCE_OT (max, fmax (a, b), half)
+#endif
+
 #define WORK_GROUP_SCAN_INCLUSIVE_OT(OPNAME, OPERATION, TYPE)                 \
   __attribute__ ((always_inline))                                             \
   TYPE _CL_OVERLOADABLE work_group_scan_inclusive_##OPNAME (TYPE val)         \
@@ -182,6 +194,12 @@ WORK_GROUP_REDUCE_T (max, a > b ? a : b)
 WORK_GROUP_SCAN_INCLUSIVE_T (add, a + b)
 WORK_GROUP_SCAN_INCLUSIVE_T (min, a > b ? b : a)
 WORK_GROUP_SCAN_INCLUSIVE_T (max, a > b ? a : b)
+
+#if defined(GPIDL_CUDA_FUNCTIONAL_MODEL) && defined(cl_khr_fp16)
+WORK_GROUP_SCAN_INCLUSIVE_OT (add, a + b, half)
+WORK_GROUP_SCAN_INCLUSIVE_OT (min, fmin (a, b), half)
+WORK_GROUP_SCAN_INCLUSIVE_OT (max, fmax (a, b), half)
+#endif
 
 #define WORK_GROUP_SCAN_EXCLUSIVE_OT(OPNAME, OPERATION, TYPE, ID)             \
   __attribute__ ((always_inline))                                             \
@@ -229,6 +247,12 @@ WORK_GROUP_SCAN_EXCLUSIVE_OT (max, a > b ? a : b, float, -INFINITY)
 WORK_GROUP_SCAN_EXCLUSIVE_OT (add, a + b, double, 0.0)
 WORK_GROUP_SCAN_EXCLUSIVE_OT (min, a > b ? b : a, double, +INFINITY)
 WORK_GROUP_SCAN_EXCLUSIVE_OT (max, a > b ? a : b, double, -INFINITY)
+#endif
+
+#if defined(GPIDL_CUDA_FUNCTIONAL_MODEL) && defined(cl_khr_fp16)
+WORK_GROUP_SCAN_EXCLUSIVE_OT (add, a + b, half, (half)0)
+WORK_GROUP_SCAN_EXCLUSIVE_OT (min, fmin (a, b), half, (half)INFINITY)
+WORK_GROUP_SCAN_EXCLUSIVE_OT (max, fmax (a, b), half, (half)-INFINITY)
 #endif
 
 __attribute__ ((always_inline)) int _CL_OVERLOADABLE

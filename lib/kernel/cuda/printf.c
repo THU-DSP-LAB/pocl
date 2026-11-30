@@ -207,12 +207,8 @@ static int
 pocl_cuda_emit_scalar (const pocl_cuda_printf_conversion *conversion,
                        const char *raw)
 {
-  if (pocl_cuda_is_float_conversion (conversion->conversion)
-      && conversion->length == POCL_CUDA_PRINTF_LENGTH_H)
-    {
-      vprintf ("<unsupported half format>", (char *)raw);
-      return -1;
-    }
+  /* NVPTX printf lowering promotes scalar floating arguments to double.
+     The parser has already removed the h length from scalar_format. */
   if (pocl_cuda_is_integer_conversion (conversion->conversion)
       && (conversion->length == POCL_CUDA_PRINTF_LENGTH_HH
           || conversion->length == POCL_CUDA_PRINTF_LENGTH_H))
