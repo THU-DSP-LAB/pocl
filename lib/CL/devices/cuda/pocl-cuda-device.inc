@@ -31,15 +31,21 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
   dev->features = GPIDL_SBT_C_FEATURES;
   if (!pocl_get_bool_option ("POCL_CUDA_WAVE1_OPTIONAL_FEATURES_DISABLED", 0))
     {
+      data->kernel_clock = true;
+      dev->kernel_clock_caps = CL_DEVICE_KERNEL_CLOCK_SCOPE_DEVICE_KHR
+                               | CL_DEVICE_KERNEL_CLOCK_SCOPE_WORK_GROUP_KHR
+                               | CL_DEVICE_KERNEL_CLOCK_SCOPE_SUB_GROUP_KHR;
+#define GPIDL_CLOCK_FEATURES " " CUDA_CLOCK_DEVICE_FEATURE " " CUDA_CLOCK_GROUP_FEATURE \
+  " " CUDA_CLOCK_SUBGROUP_FEATURE
       dev->extensions
-        = GPIDL_SBT_EXTENSIONS " cl_khr_subgroup_extended_types cl_khr_subgroups"
+        = GPIDL_SBT_EXTENSIONS " cl_khr_kernel_clock" " cl_khr_subgroup_extended_types cl_khr_subgroups"
           " cl_khr_subgroup_clustered_reduce cl_khr_subgroup_non_uniform_arithmetic"
           " cl_khr_subgroup_shuffle cl_khr_subgroup_shuffle_relative"
           " cl_khr_subgroup_rotate cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_ballot";
-      dev->features = GPIDL_SBT_C_FEATURES " __opencl_c_subgroups";
+      dev->features = GPIDL_SBT_C_FEATURES GPIDL_CLOCK_FEATURES " __opencl_c_subgroups";
       if (sizeof (void *) == 8)
         {
-          dev->features = GPIDL_SBT_C_FEATURES
+          dev->features = GPIDL_SBT_C_FEATURES GPIDL_CLOCK_FEATURES
             " __opencl_c_subgroups __opencl_c_program_scope_global_variables"
             " __opencl_c_generic_address_space";
           dev->generic_as_support = CL_TRUE;
@@ -47,6 +53,7 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
           dev->kernellib_name = GPIDL_CUDA_GENERIC_KERNEL_LIBRARY;
           dev->kernellib_fallback_name = NULL;
         }
+#undef GPIDL_CLOCK_FEATURES
       /* GPIDL yields to other warps in this CTA at taken loop back edges. */
       dev->sub_group_independent_forward_progress = CL_TRUE;
       dev->max_num_sub_groups
@@ -454,16 +461,19 @@ pocl_cuda_build_hash (cl_device_id device)
 {
   char *res = calloc (1000, sizeof (char));
   const char *dot_suffix = "";
+  const char *clock_suffix = "";
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
   /* Separate the source cache and PoCL program binaries by DOT support. */
   const pocl_cuda_device_data_t *data = device->data;
+  if (data->kernel_clock)
+    clock_suffix = "-kernel-clock";
   if (data->integer_dot_product)
     dot_suffix = device->generic_as_support
       ? "-integer-dot-product-copy-fence-subgroups-ifp-extended-types-arithmetic-generic-extended-copy-subgroup-shuffle-rotate-vote-ballot"
       : "-integer-dot-product-copy-fence-subgroups-ifp-extended-types-arithmetic-extended-copy-subgroup-shuffle-rotate-vote-ballot";
 #endif
-  snprintf (res, 1000, "CUDA-%s-v%s%s%s", device->llvm_cpu,
-            CUDA_BINARY_FORMAT_VERSION, dot_suffix,
+  snprintf (res, 1000, "CUDA-%s-v%s%s%s%s", device->llvm_cpu,
+            CUDA_BINARY_FORMAT_VERSION, dot_suffix, clock_suffix,
             device->device_side_printf ? "-buffered-printf" : "");
   return res;
 }

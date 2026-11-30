@@ -169,6 +169,10 @@ typedef struct pocl_cuda_event_data_s
 } pocl_cuda_event_data_t;
 
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+#define CUDA_CLOCK_DEVICE_FEATURE "__opencl_c_kernel_clock_scope_device"
+#define CUDA_CLOCK_GROUP_FEATURE "__opencl_c_kernel_clock_scope_work_group"
+#define CUDA_CLOCK_SUBGROUP_FEATURE "__opencl_c_kernel_clock_scope_sub_group"
+
 #define CUDA_DOT_VECTOR_FEATURE "__opencl_c_integer_dot_product_input_4x8bit"
 #define CUDA_DOT_PACKED_FEATURE "__opencl_c_integer_dot_product_input_4x8bit_packed"
 #endif
@@ -189,6 +193,7 @@ typedef struct pocl_cuda_device_data_s
   cl_bool available;
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
   bool integer_dot_product;
+  bool kernel_clock;
 #endif
 
   pocl_cuda_kernel_data_t cuda_builtin_kernels_data[CUDA_BUILTIN_KERNELS];

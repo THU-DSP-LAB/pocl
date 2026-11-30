@@ -189,6 +189,12 @@ char* pocl_cuda_init_build(void *data)
     const pocl_cuda_device_data_t *device_data = data;
     /* The shared compiler adds device features only in CL3.0 and later.
        DOT also needs these macros to expose its overloads under CL1.2. */
+    if (device_data->kernel_clock)
+      return strdup ("-mllvm --nvptx-short-ptr -D" CUDA_DOT_VECTOR_FEATURE
+                     "=1 -D" CUDA_DOT_PACKED_FEATURE "=1 -D"
+                     CUDA_CLOCK_DEVICE_FEATURE "=1 -D"
+                     CUDA_CLOCK_GROUP_FEATURE "=1 -D"
+                     CUDA_CLOCK_SUBGROUP_FEATURE "=1");
     if (device_data->integer_dot_product)
       return strdup ("-mllvm --nvptx-short-ptr -D" CUDA_DOT_VECTOR_FEATURE
                      "=1 -D" CUDA_DOT_PACKED_FEATURE "=1");
