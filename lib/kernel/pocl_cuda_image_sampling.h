@@ -51,10 +51,14 @@ pocl_cuda_read_linear (pocl_cuda_sample sample, float4 position, int4 limits)
   global dev_image_t *image = sample.image;
   const float4 shifted = position - (float4)(0.5f);
   const float4 lower = floor (shifted);
-  const int4 first = convert_int4_sat (lower);
-  const float4 fraction = shifted - lower;
   const int y_axis = image->_height != 0;
   const int z_axis = image->_depth != 0;
+  /* Half-pixel centering yields -1 on a missing axis. Such an axis must
+     contribute zero to the storage address, regardless of address mode.
+     The array layer is set separately after spatial addressing. */
+  const int4 active = -(int4)(1, y_axis, z_axis, 0);
+  const int4 first = select ((int4)(0), convert_int4_sat (lower), active);
+  const float4 fraction = shifted - lower;
   const uint taps = 2U << (y_axis + z_axis);
   const float4 rest = 1.0f - fraction;
   float4 sum = (float4)(0.0f);
