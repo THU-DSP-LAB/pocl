@@ -1064,6 +1064,8 @@ struct pocl_device_ops {
 
   /****** cl_khr_command_buffer extension APIs (all optional). */
 
+  cl_int (*validate_recorded_kernel) (cl_kernel kernel, unsigned device_i);
+
   cl_int (*create_finalized_command_buffer) (
       cl_device_id device, cl_command_buffer_khr command_buffer);
 
@@ -2186,6 +2188,9 @@ struct _cl_event {
   /* pocl_buffer_migration_info *migrated_bufs; */
 
   /* Profiling data: time stamps of the different phases of execution. */
+  struct pocl_replay_profile *replay_profile;
+  unsigned char replay_profile_role;
+
   cl_ulong time_queue;  /* the enqueue time */
   cl_ulong time_submit; /* the time the command was submitted to the device */
   cl_ulong time_start;  /* the time the command actually started executing */

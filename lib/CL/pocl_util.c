@@ -72,6 +72,7 @@
 #include "pocl_semaphore.h"
 #include "pocl_timing.h"
 #include "pocl_util.h"
+#include "pocl_cmdbuf_profiling.h"
 #include "utlist.h"
 #include "utlist_addon.h"
 
@@ -306,6 +307,7 @@ pocl_create_event (cl_event *event,
   /* Events may be recycled from the mem-manager free list without a memset,
      so explicitly clear this flag here. */
   (*event)->failed_dependency = 0;
+  (*event)->replay_profile = NULL;
 
   if (command_type == CL_COMMAND_USER)
     POCL_ATOMIC_INC (uevent_c);
@@ -1738,6 +1740,7 @@ pocl_update_event_running (cl_event event)
 /* Note: this must be kept in sync with pocl_copy_command_node */
 static void pocl_free_event_node (_cl_command_node *node, cl_int status)
 {
+  pocl_release_replay_profiling (node->sync.event.event);
   if (node->type == CL_COMMAND_MIGRATE_MEM_OBJECTS
       && node->command.migrate.replay_owns_host_ptr)
     {
@@ -1930,6 +1933,7 @@ pocl_prepare_event_finish (cl_event event, cl_int status)
     event->status = status;
   if (state.ops->update_event != NULL)
     state.ops->update_event (state.queue->device, event);
+  pocl_record_replay_profiling (event);
   const char *outcome = status == CL_COMPLETE ? "complete" : "FAILED";
   POCL_MSG_PRINT_EVENTS ("%s: Command %s, event %" PRIu64 "\n",
                          state.queue->device->short_name, outcome, event->id);

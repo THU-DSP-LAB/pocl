@@ -1,6 +1,58 @@
 /* SPDX-License-Identifier: MIT */
 
 #if GPIDL_CUDA_FUNCTIONAL_MODEL
+typedef struct
+{
+  const char *name;
+  cl_command_queue_properties required;
+  cl_command_queue_properties unsupported;
+  cl_device_command_buffer_capabilities_khr disabled;
+} command_buffer_profile;
+
+static cl_int
+pocl_cuda_set_command_buffer_profile (cl_device_id device)
+{
+  static const command_buffer_profile profiles[] = {
+    { "default", 0, 0, 0 },
+    { "required-profiling", CL_QUEUE_PROFILING_ENABLE, 0, 0 },
+    { "no-OOO-replay", 0, CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE, 0 },
+    { "no-command-buffer-printf", 0, 0,
+      CL_COMMAND_BUFFER_CAPABILITY_KERNEL_PRINTF_KHR },
+  };
+  const char *name = pocl_get_string_option ("POCL_CUDA_COMMAND_BUFFER_PROFILE",
+                                             "default");
+  for (size_t i = 0; i < sizeof (profiles) / sizeof (profiles[0]); ++i)
+    {
+      const command_buffer_profile *profile = &profiles[i];
+      if (strcmp (profile->name, name) != 0)
+        continue;
+      device->cmdbuf_required_properties = profile->required;
+      device->cmdbuf_supported_properties
+          = device->on_host_queue_props & ~profile->unsupported;
+      device->cmdbuf_capabilities
+          = CL_COMMAND_BUFFER_CAPABILITY_KERNEL_PRINTF_KHR & ~profile->disabled;
+      return CL_SUCCESS;
+    }
+  POCL_RETURN_ERROR (CL_INVALID_VALUE,
+                     "Unknown POCL_CUDA_COMMAND_BUFFER_PROFILE '%s'\n", name);
+}
+
+static cl_int
+pocl_cuda_validate_recorded_kernel (cl_kernel kernel, unsigned device_i)
+{
+  cl_device_id device = kernel->program->devices[device_i];
+  if (device->cmdbuf_capabilities & CL_COMMAND_BUFFER_CAPABILITY_KERNEL_PRINTF_KHR)
+    return CL_SUCCESS;
+
+  cl_bool uses_printf = CL_FALSE;
+  cl_int status = pocl_llvm_kernel_calls_printf (kernel, device_i, &uses_printf);
+  if (status != CL_SUCCESS)
+    return status;
+  POCL_RETURN_ERROR_ON (uses_printf, CL_INVALID_OPERATION,
+                        "printf is disabled for recorded kernels\n");
+  return CL_SUCCESS;
+}
+
 static cl_int
 pocl_cuda_setup_optional_extensions (cl_device_id device,
                                      pocl_cuda_device_data_t *data)
@@ -11,12 +63,13 @@ pocl_cuda_setup_optional_extensions (cl_device_id device,
         && !pocl_get_bool_option ("POCL_CUDA_DISABLE_BUFFER_DEVICE_ADDRESS", 0);
   const char *arch = pocl_get_string_option ("YANG_CUDA_ARCH", "");
   device->cmdbuf_khr_1_0 = data->use_queue_threads && strcmp (arch, "gpidl") == 0;
-  device->cmdbuf_capabilities = 0;
   device->cmdbuf_mutable_dispatch_capabilities = 0;
-  device->cmdbuf_supported_properties
-      = device->on_host_queue_props
-        & (CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE | CL_QUEUE_PROFILING_ENABLE);
-  device->cmdbuf_required_properties = 0;
+  if (device->cmdbuf_khr_1_0)
+    {
+      cl_int status = pocl_cuda_set_command_buffer_profile (device);
+      if (status != CL_SUCCESS)
+        return status;
+    }
 
   const char *extensions[] = {
     device->extensions,

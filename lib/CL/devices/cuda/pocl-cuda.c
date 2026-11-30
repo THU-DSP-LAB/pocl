@@ -248,6 +248,9 @@ pocl_cuda_init_device_ops (struct pocl_device_ops *ops)
   ops->alloc_mem_obj_at_create = 1;
   ops->free = pocl_cuda_free;
 
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+  ops->validate_recorded_kernel = pocl_cuda_validate_recorded_kernel;
+#endif
   ops->prepare_event = pocl_cuda_prepare_event;
   ops->submit = pocl_cuda_submit;
   ops->notify = pocl_cuda_notify;

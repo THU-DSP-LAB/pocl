@@ -713,7 +713,14 @@ pocl_ndrange_kernel_common (cl_command_buffer_khr command_buffer,
       if (kernel->program->devices[i] == realdev)
         program_dev_i = i;
     }
-  assert (program_dev_i < CL_UINT_MAX);
+  POCL_RETURN_ERROR_COND (program_dev_i == CL_UINT_MAX, CL_INVALID_PROGRAM_EXECUTABLE);
+  if (command_buffer != NULL && realdev->cmdbuf_khr_1_0
+      && realdev->ops->validate_recorded_kernel != NULL)
+    {
+      errcode = realdev->ops->validate_recorded_kernel (kernel, program_dev_i);
+      if (errcode != CL_SUCCESS)
+        return errcode;
+    }
 
   cl_mutable_dispatch_fields_khr dev_mut_supp
     = realdev->cmdbuf_mutable_dispatch_capabilities;

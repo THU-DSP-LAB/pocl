@@ -104,6 +104,10 @@ extern "C" {
   POCL_EXPORT
   int pocl_llvm_run_passes_on_program (cl_program Program, unsigned DeviceI);
 
+  POCL_EXPORT
+  cl_int pocl_llvm_kernel_calls_printf (cl_kernel kernel, unsigned device_i,
+                                        cl_bool *uses_printf);
+
   /* Parse program file and populate program's llvm_irs */
   POCL_EXPORT
   int pocl_llvm_read_program_llvm_irs (cl_program program,

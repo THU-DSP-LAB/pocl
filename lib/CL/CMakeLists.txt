@@ -213,6 +213,7 @@ set(POCL_LIB_SOURCES  "clCreateContextFromType.c"
                    "pocl_cmdbuf_replay.h" "pocl_cmdbuf_replay.c"
                    "pocl_cmdbuf_migrate.h" "pocl_cmdbuf_migrate.c"
                    "pocl_cmdbuf_queue.h" "pocl_cmdbuf_queue.c"
+                   "pocl_cmdbuf_profiling.h" "pocl_cmdbuf_profiling.c"
                    # platform dep
                    "pocl_timing.h" "pocl_threads.h" "pocl_file_util.h"
                    # dbks
@@ -289,6 +290,7 @@ if (ENABLE_LLVM)
     list(APPEND EXTRA_LLVM_SOURCES "pocl_llvm_spirv.cc")
   endif()
   set(LLVM_API_SOURCES "pocl_llvm_address_spaces.cc" "pocl_llvm_build.cc"
+      "pocl_llvm_kernel_calls.cc"
       "pocl_llvm_metadata.cc" "pocl_llvm_utils.cc" "pocl_llvm_wg.cc"
       ${EXTRA_LLVM_SOURCES})
 

@@ -4,6 +4,7 @@
 
 #include "pocl_buffer_aliases.h"
 #include "pocl_cmdbuf_migrate.h"
+#include "pocl_cmdbuf_profiling.h"
 #include "pocl_mem_management.h"
 #include "utlist.h"
 
@@ -346,6 +347,9 @@ stage_replay (replay_instance *instance, pocl_replay_queues *queues,
     status = pocl_stage_replay_migrations (&instance->memory, graph, queues);
   if (status == CL_SUCCESS)
     status = prepare_graph_events (graph);
+
+  if (status == CL_SUCCESS)
+    status = pocl_prepare_replay_profiling (graph);
   return status;
 }
 
