@@ -524,6 +524,7 @@ typedef union
   _cl_command_svm_migrate svm_migrate;
 
   _cl_command_svm_memadvise mem_advise;
+  struct pocl_semaphore_command *semaphore;
 } _cl_command_t;
 
 typedef struct _pocl_buffer_migration_info

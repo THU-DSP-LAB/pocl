@@ -5,7 +5,11 @@ pocl_cuda_schedule_ready (cl_event event)
 {
   pocl_cuda_event_data_t *data = event->data;
   if (!data || !data->use_threads || data->scheduled
-      || event->wait_list)
+      || event->wait_list || event->command == NULL)
+    return;
+  if (pocl_is_semaphore_command (event->command_type)
+      && !event->failed_dependency
+      && !pocl_semaphore_command_ready (event->command->command.semaphore))
     return;
   data->scheduled = 1;
   pocl_cuda_queue_data_t *queue_data = event->queue->data;
@@ -54,6 +58,14 @@ pocl_cuda_flush (cl_device_id device, cl_command_queue cq)
   /* TODO: Something here? */
 }
 
+static void
+pocl_cuda_wake_semaphore_command (cl_event event)
+{
+  POCL_LOCK_OBJ (event);
+  pocl_cuda_schedule_ready (event);
+  POCL_UNLOCK_OBJ (event);
+}
+
 void
 pocl_cuda_finalize_command (cl_device_id device, cl_event event)
 {
@@ -71,10 +83,13 @@ pocl_cuda_finalize_command (cl_device_id device, cl_event event)
    * transitions the event to CL_RUNNING and so would mask a status that
    * pocl_cuda_notify set to a negative value. A failed dependency means the
    * command was not issued (see pocl_cuda_submit_node) and must be terminated. */
-  int failed_dependency = event->failed_dependency;
+  int success = event->status >= CL_COMPLETE && !event->failed_dependency;
 
   pocl_update_event_running (event);
-  if (event->status < 0 || failed_dependency)
+  if (pocl_is_semaphore_command (event->command_type))
+    success = pocl_finish_semaphore_command (event->command->command.semaphore,
+                                             success, pocl_cuda_wake_semaphore_command);
+  if (!success)
     POCL_UPDATE_EVENT_FAILED_MSG (CL_FAILED, event, "CUDA event failed");
   else
     POCL_UPDATE_EVENT_COMPLETE_MSG (event, "CUDA event");

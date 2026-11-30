@@ -2163,7 +2163,7 @@ clReImportSemaphoreSyncFdKHR(
     "cl_khr_semaphore"
 
 
-#define CL_KHR_SEMAPHORE_EXTENSION_VERSION CL_MAKE_VERSION(1, 0, 0)
+#define CL_KHR_SEMAPHORE_EXTENSION_VERSION CL_MAKE_VERSION(1, 0, 1)
 
 /* type cl_semaphore_khr */
 typedef cl_properties       cl_semaphore_properties_khr;

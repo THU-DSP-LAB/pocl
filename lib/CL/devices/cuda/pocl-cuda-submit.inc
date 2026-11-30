@@ -197,6 +197,8 @@ pocl_cuda_submit_node (_cl_command_node *node, cl_command_queue cq, int locked)
         }
       break;
 
+    case CL_COMMAND_SEMAPHORE_SIGNAL_KHR:
+    case CL_COMMAND_SEMAPHORE_WAIT_KHR:
     case CL_COMMAND_MARKER:
     case CL_COMMAND_BARRIER:
       break;

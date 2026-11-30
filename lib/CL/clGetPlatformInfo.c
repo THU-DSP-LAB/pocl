@@ -22,6 +22,7 @@
 */
 
 #include "pocl_util.h"
+#include "devices.h"
 #include "pocl_version.h"
 
 #ifdef ENABLE_RDMA
@@ -155,6 +156,17 @@ static const cl_version pocl_numeric_version
                        POCL_PLATFORM_VERSION_MINOR,
                        POCL_PLATFORM_VERSION_PATCH);
 
+static int
+platform_binary_semaphores (cl_platform_id platform)
+{
+  if (pocl_init_devices (platform) != CL_SUCCESS)
+    return 0;
+  for (uint64_t i = 0; i < POCL_ATOMIC_LOAD (pocl_num_devices); ++i)
+    if (pocl_devices[i].binary_semaphores)
+      return 1;
+  return 0;
+}
+
 static void
 pocl_cl_name_version_to_str (char *output, size_t limit)
 {
@@ -227,14 +239,30 @@ POname(clGetPlatformInfo)(cl_platform_id   platform,
     case CL_PLATFORM_EXTENSIONS:
       {
         char result[2048];
-        pocl_cl_name_version_to_str (result, 2048);
+        pocl_cl_name_version_to_str (result, sizeof (result));
+        if (platform_binary_semaphores (platform))
+          strncat (result, " " CL_KHR_SEMAPHORE_EXTENSION_NAME,
+                   sizeof (result) - strlen (result) - 1);
         POCL_RETURN_GETINFO_STR (result);
       }
 
     case CL_PLATFORM_EXTENSIONS_WITH_VERSION:
-      POCL_RETURN_GETINFO_ARRAY (cl_name_version,
-                                 pocl_platform_extensions_num,
-                                 pocl_platform_extensions);
+      {
+        cl_name_version versions[sizeof (pocl_platform_extensions)
+                                     / sizeof (pocl_platform_extensions[0])
+                                 + 1];
+        memcpy (versions, pocl_platform_extensions, sizeof (pocl_platform_extensions));
+        size_t count = pocl_platform_extensions_num;
+        if (platform_binary_semaphores (platform))
+          versions[count++] = (cl_name_version){
+            CL_KHR_SEMAPHORE_EXTENSION_VERSION, CL_KHR_SEMAPHORE_EXTENSION_NAME
+          };
+        POCL_RETURN_GETINFO_ARRAY (cl_name_version, count, versions);
+      }
+
+    case CL_PLATFORM_SEMAPHORE_TYPES_KHR:
+      POCL_RETURN_ERROR_COND (!platform_binary_semaphores (platform), CL_INVALID_VALUE);
+      POCL_RETURN_GETINFO (cl_semaphore_type_khr, CL_SEMAPHORE_TYPE_BINARY_KHR);
 
     case CL_PLATFORM_ICD_SUFFIX_KHR:
       POCL_RETURN_GETINFO_STR("POCL");

@@ -182,6 +182,7 @@ POname(clCreateContext)(const cl_context_properties * properties,
   POCL_GOTO_ERROR_COND ((context == NULL), CL_OUT_OF_HOST_MEMORY);
 
   POCL_INIT_OBJECT (context, devices[0]);
+  POCL_INIT_LOCK (context->semaphore_lock);
   context->raw_ptrs = pocl_raw_ptr_set_create ();
   if (!context->raw_ptrs)
     goto ERROR;
@@ -266,6 +267,7 @@ ERROR:
       POCL_MEM_FREE (context->create_devices);
       POCL_MEM_FREE (context->properties);
       pocl_raw_ptr_set_destroy (context->raw_ptrs);
+      POCL_DESTROY_LOCK (context->semaphore_lock);
     }
   POCL_MEM_FREE(context);
   if(errcode_ret != NULL)

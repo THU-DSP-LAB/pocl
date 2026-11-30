@@ -1360,6 +1360,7 @@ struct _cl_device_id {
   cl_command_queue_properties on_dev_queue_props;
   cl_command_queue_properties on_host_queue_props;
   cl_bool mutable_host_queue_properties;
+  cl_bool binary_semaphores;
   /* OpenCL 2.1 */
 
   cl_uint max_num_sub_groups;
@@ -1552,6 +1553,9 @@ struct _cl_context {
   /* List of allocations with raw host-side accessible pointers associated
    * with them (SVM, USM, DEV). */
   pocl_raw_ptr_set *raw_ptrs;
+
+  /* State of binary semaphore operations for this context. */
+  pocl_lock_t semaphore_lock;
 
   /* list of command queues created for the context.
    * required for clMemBlockingFreeINTEL */

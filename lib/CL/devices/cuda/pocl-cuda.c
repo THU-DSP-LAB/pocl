@@ -41,6 +41,7 @@
 #include "pocl_mem_management.h"
 #include "pocl_runtime_config.h"
 #include "pocl_timing.h"
+#include "pocl_semaphore.h"
 #include "pocl_util.h"
 #include "spirv_queries.h"
 
@@ -204,6 +205,7 @@ typedef struct pocl_cuda_device_data_s
   pocl_cuda_program_data_t cudnn_builtin_kernels_program;
   int cuda_builtin_kernels_built;
 
+  char *wave3b_extensions;
 } pocl_cuda_device_data_t;
 
 extern uint64_t pocl_num_devices;

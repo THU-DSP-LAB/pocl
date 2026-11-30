@@ -69,6 +69,7 @@
 #include "pocl_migration_queues.h"
 #include "pocl_runtime_config.h"
 #include "pocl_shared.h"
+#include "pocl_semaphore.h"
 #include "pocl_timing.h"
 #include "pocl_util.h"
 #include "utlist.h"
@@ -808,6 +809,8 @@ void pocl_command_enqueue (cl_command_queue command_queue,
     pocl_create_event_sync (command_queue->barrier, node->sync.event.event);
   if (node->type == CL_COMMAND_BARRIER)
     command_queue->barrier = node->sync.event.event;
+  if (pocl_is_semaphore_command (node->type))
+    pocl_register_semaphore_command (node->command.semaphore);
   DL_APPEND (command_queue->events, node->sync.event.event);
 
   POCL_MSG_PRINT_EVENTS ("Pushed Event %" PRIu64 " to CQ %" PRIu64 ".\n",
@@ -1479,6 +1482,10 @@ pocl_command_to_str (cl_command_type cmd)
       return "user";
     case CL_COMMAND_BARRIER:
       return "barrier";
+    case CL_COMMAND_SEMAPHORE_SIGNAL_KHR:
+      return "semaphore_signal";
+    case CL_COMMAND_SEMAPHORE_WAIT_KHR:
+      return "semaphore_wait";
     case CL_COMMAND_MIGRATE_MEM_OBJECTS:
       return "migrate_mem_objects";
     case CL_COMMAND_FILL_BUFFER:
@@ -1601,6 +1608,11 @@ static void pocl_free_event_node (_cl_command_node *node)
     case CL_COMMAND_SVM_MIGRATE_MEM:
       POCL_MEM_FREE (node->command.svm_migrate.sizes);
       POCL_MEM_FREE (node->command.svm_migrate.svm_pointers);
+      break;
+
+    case CL_COMMAND_SEMAPHORE_SIGNAL_KHR:
+    case CL_COMMAND_SEMAPHORE_WAIT_KHR:
+      pocl_release_semaphore_command (node->command.semaphore);
       break;
 
     case CL_COMMAND_SVM_FREE:

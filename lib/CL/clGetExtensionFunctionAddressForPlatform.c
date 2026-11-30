@@ -23,6 +23,7 @@
 */
 
 #include "pocl_cl.h"
+#include "pocl_semaphore.h"
 
 #include <string.h>
 
@@ -207,6 +208,22 @@ CL_API_SUFFIX__VERSION_1_2
 
   if (strcmp (func_name, "clEnqueueSVMMemFillRectPOCL") == 0)
     return (void *)&POname (clEnqueueSVMMemFillRectPOCL);
+
+  /* cl_khr_semaphore */
+  if (strcmp (func_name, "clCreateSemaphoreWithPropertiesKHR") == 0)
+    return (void *)&POname (clCreateSemaphoreWithPropertiesKHR);
+  if (strcmp (func_name, "clEnqueueWaitSemaphoresKHR") == 0)
+    return (void *)&POname (clEnqueueWaitSemaphoresKHR);
+  if (strcmp (func_name, "clEnqueueSignalSemaphoresKHR") == 0)
+    return (void *)&POname (clEnqueueSignalSemaphoresKHR);
+  if (strcmp (func_name, "clGetSemaphoreInfoKHR") == 0)
+    return (void *)&POname (clGetSemaphoreInfoKHR);
+  if (strcmp (func_name, "clRetainSemaphoreKHR") == 0)
+    return (void *)&POname (clRetainSemaphoreKHR);
+  if (strcmp (func_name, "clReleaseSemaphoreKHR") == 0)
+    return (void *)&POname (clReleaseSemaphoreKHR);
+  if (strcmp (func_name, "clGetSemaphoreHandleForTypeKHR") == 0)
+    return (void *)&POname (clGetSemaphoreHandleForTypeKHR);
 
   /* cl_ext_buffer_device_address */
   if (strcmp (func_name, "clSetKernelArgDevicePointerEXT") == 0)

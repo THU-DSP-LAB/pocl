@@ -388,6 +388,18 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
   pocl_setup_opencl_c_with_version (dev);
   pocl_setup_features_with_version (dev);
 
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+  if (ret == CL_SUCCESS
+      && !pocl_get_bool_option ("POCL_CUDA_DISABLE_QUEUE_THREADS", 0))
+    {
+      const char *strings[] = { dev->extensions, " " CL_KHR_SEMAPHORE_EXTENSION_NAME };
+      data->wave3b_extensions = pocl_strcatdup_v (2, strings);
+      if (data->wave3b_extensions == NULL)
+        return CL_OUT_OF_HOST_MEMORY;
+      dev->extensions = data->wave3b_extensions;
+      dev->binary_semaphores = CL_TRUE;
+    }
+#endif
   pocl_setup_extensions_with_version (dev);
 
   pocl_setup_builtin_kernels_with_version (dev);
@@ -473,6 +485,7 @@ pocl_cuda_uninit (unsigned j, cl_device_id device)
       cuCtxDestroy (data->context);
     }
 
+  POCL_MEM_FREE (data->wave3b_extensions);
   POCL_MEM_FREE (data);
   device->data = NULL;
 

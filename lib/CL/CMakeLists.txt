@@ -187,6 +187,7 @@ set(POCL_LIB_SOURCES  "clCreateContextFromType.c"
                    "clCommandWriteImagePOCL.c"
                    "clEnqueueSVMMemcpyRectPOCL.c"
                    "clEnqueueSVMMemfillRectPOCL.c"
+                   "pocl_semaphore.c" "clSemaphoreKHR.c"
                    "clSetKernelArgDevicePointer.c"
 
                    "pocl_builtin_kernels.c" "pocl_builtin_kernels.h"

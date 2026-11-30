@@ -107,6 +107,7 @@ POname(clReleaseContext)(cl_context context) CL_API_SUFFIX__VERSION_1_0
 
       pocl_raw_ptr_set_destroy (context->raw_ptrs);
 
+      POCL_DESTROY_LOCK (context->semaphore_lock);
       POCL_DESTROY_OBJECT (context);
       POCL_MEM_FREE(context);
 

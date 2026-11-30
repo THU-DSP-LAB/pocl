@@ -1,0 +1,294 @@
+#include "pocl_semaphore.h"
+#include "pocl_util.h"
+
+typedef struct
+{
+  cl_device_id device;
+  size_t properties_size;
+} semaphore_properties;
+
+static int
+context_has_device (cl_context context, cl_device_id device)
+{
+  for (cl_uint i = 0; i < context->num_create_devices; ++i)
+    if (context->create_devices[i] == device)
+      return 1;
+  return 0;
+}
+
+static cl_int
+parse_properties (cl_context context, const cl_semaphore_properties_khr *list,
+                  semaphore_properties *parsed)
+{
+  POCL_RETURN_ERROR_COND (list == NULL, CL_INVALID_VALUE);
+  const cl_semaphore_properties_khr *prop = list;
+  int has_type = 0;
+  for (; *prop != 0;)
+    {
+      const cl_semaphore_properties_khr name = *prop++;
+      switch (name)
+        {
+        case CL_SEMAPHORE_TYPE_KHR:
+          POCL_RETURN_ERROR_COND (has_type || *prop != CL_SEMAPHORE_TYPE_BINARY_KHR,
+                                  CL_INVALID_PROPERTY);
+          has_type = 1;
+          ++prop;
+          break;
+        case CL_SEMAPHORE_DEVICE_HANDLE_LIST_KHR:
+          POCL_RETURN_ERROR_COND (parsed->device != NULL, CL_INVALID_PROPERTY);
+          parsed->device = (cl_device_id)(uintptr_t)*prop++;
+          POCL_RETURN_ERROR_COND (
+              parsed->device == NULL || *prop != CL_SEMAPHORE_DEVICE_HANDLE_LIST_END_KHR
+              || !context_has_device (context, parsed->device), CL_INVALID_DEVICE);
+          ++prop;
+          break;
+        default:
+          return CL_INVALID_PROPERTY;
+        }
+    }
+  POCL_RETURN_ERROR_COND (!has_type, CL_INVALID_VALUE);
+  if (parsed->device == NULL)
+    {
+      POCL_RETURN_ERROR_COND (context->num_create_devices != 1, CL_INVALID_PROPERTY);
+      parsed->device = context->create_devices[0];
+    }
+  POCL_RETURN_ERROR_COND (!pocl_real_dev (parsed->device)->binary_semaphores,
+                          CL_INVALID_DEVICE);
+  parsed->properties_size = (size_t)(prop + 1 - list) * sizeof (*prop);
+  return CL_SUCCESS;
+}
+
+CL_API_ENTRY cl_semaphore_khr CL_API_CALL
+POname (clCreateSemaphoreWithPropertiesKHR) (
+    cl_context context, const cl_semaphore_properties_khr *properties,
+    cl_int *errcode_ret) CL_API_SUFFIX__VERSION_1_2
+{
+  cl_int errcode = CL_SUCCESS;
+  cl_semaphore_khr semaphore = NULL;
+  semaphore_properties parsed = { 0 };
+  POCL_GOTO_ERROR_COND (!IS_CL_OBJECT_VALID (context), CL_INVALID_CONTEXT);
+  errcode = parse_properties (context, properties, &parsed);
+  if (errcode != CL_SUCCESS)
+    goto ERROR;
+
+  semaphore = calloc (1, sizeof (*semaphore));
+  POCL_GOTO_ERROR_COND (semaphore == NULL, CL_OUT_OF_HOST_MEMORY);
+  semaphore->properties = malloc (parsed.properties_size);
+  POCL_GOTO_ERROR_COND (semaphore->properties == NULL, CL_OUT_OF_HOST_MEMORY);
+  memcpy (semaphore->properties, properties, parsed.properties_size);
+  semaphore->properties_size = parsed.properties_size;
+  semaphore->context = context;
+  semaphore->device = parsed.device;
+  POCL_INIT_OBJECT (semaphore, context);
+  POname (clRetainContext) (context);
+
+ERROR:
+  if (errcode != CL_SUCCESS)
+    {
+      free (semaphore);
+      semaphore = NULL;
+    }
+  if (errcode_ret != NULL)
+    *errcode_ret = errcode;
+  return semaphore;
+}
+POsym (clCreateSemaphoreWithPropertiesKHR)
+
+CL_API_ENTRY cl_int CL_API_CALL
+POname (clRetainSemaphoreKHR) (cl_semaphore_khr semaphore)
+    CL_API_SUFFIX__VERSION_1_2
+{
+  POCL_RETURN_ERROR_COND (!IS_CL_OBJECT_VALID (semaphore),
+                          CL_INVALID_SEMAPHORE_KHR);
+  POCL_RETAIN_OBJECT (semaphore);
+  return CL_SUCCESS;
+}
+POsym (clRetainSemaphoreKHR)
+
+CL_API_ENTRY cl_int CL_API_CALL
+POname (clReleaseSemaphoreKHR) (cl_semaphore_khr semaphore)
+    CL_API_SUFFIX__VERSION_1_2
+{
+  POCL_RETURN_ERROR_COND (!IS_CL_OBJECT_VALID (semaphore),
+                          CL_INVALID_SEMAPHORE_KHR);
+  int references;
+  POCL_RELEASE_OBJECT (semaphore, references);
+  if (references == 0)
+    {
+      cl_context context = semaphore->context;
+      POCL_DESTROY_OBJECT (semaphore);
+      free (semaphore->properties);
+      free (semaphore);
+      POname (clReleaseContext) (context);
+    }
+  return CL_SUCCESS;
+}
+POsym (clReleaseSemaphoreKHR)
+
+CL_API_ENTRY cl_int CL_API_CALL
+POname (clGetSemaphoreInfoKHR) (cl_semaphore_khr semaphore,
+                               cl_semaphore_info_khr param_name,
+                               size_t param_value_size, void *param_value,
+                               size_t *param_value_size_ret)
+    CL_API_SUFFIX__VERSION_1_2
+{
+  POCL_RETURN_ERROR_COND (!IS_CL_OBJECT_VALID (semaphore),
+                          CL_INVALID_SEMAPHORE_KHR);
+  switch (param_name)
+    {
+    case CL_SEMAPHORE_CONTEXT_KHR:
+      POCL_RETURN_GETINFO (cl_context, semaphore->context);
+    case CL_SEMAPHORE_DEVICE_HANDLE_LIST_KHR:
+      POCL_RETURN_GETINFO (cl_device_id, semaphore->device);
+    case CL_SEMAPHORE_TYPE_KHR:
+      POCL_RETURN_GETINFO (cl_semaphore_type_khr, CL_SEMAPHORE_TYPE_BINARY_KHR);
+    case CL_SEMAPHORE_PROPERTIES_KHR:
+      POCL_RETURN_GETINFO_SIZE (semaphore->properties_size, semaphore->properties);
+    case CL_SEMAPHORE_REFERENCE_COUNT_KHR:
+      {
+        POCL_LOCK_OBJ (semaphore);
+        cl_uint references = semaphore->pocl_refcount;
+        POCL_UNLOCK_OBJ (semaphore);
+        POCL_RETURN_GETINFO (cl_uint, references);
+      }
+    case CL_SEMAPHORE_PAYLOAD_KHR:
+      {
+        POCL_LOCK (semaphore->context->semaphore_lock);
+        cl_semaphore_payload_khr payload = semaphore->payload;
+        POCL_UNLOCK (semaphore->context->semaphore_lock);
+        POCL_RETURN_GETINFO (cl_semaphore_payload_khr, payload);
+      }
+    default:
+      return CL_INVALID_VALUE;
+    }
+}
+POsym (clGetSemaphoreInfoKHR)
+
+CL_API_ENTRY cl_int CL_API_CALL
+POname (clGetSemaphoreHandleForTypeKHR) (
+    cl_semaphore_khr semaphore, cl_device_id device,
+    cl_external_semaphore_handle_type_khr handle_type, size_t handle_size,
+    void *handle_ptr, size_t *handle_size_ret) CL_API_SUFFIX__VERSION_1_2
+{
+  POCL_RETURN_ERROR_COND (!IS_CL_OBJECT_VALID (semaphore),
+                          CL_INVALID_SEMAPHORE_KHR);
+  POCL_RETURN_ERROR_COND (device != semaphore->device, CL_INVALID_DEVICE);
+  (void)handle_type;
+  (void)handle_size;
+  (void)handle_ptr;
+  (void)handle_size_ret;
+  /* The base extension never creates semaphores with an exportable type. */
+  return CL_INVALID_VALUE;
+}
+POsym (clGetSemaphoreHandleForTypeKHR)
+
+typedef struct
+{
+  cl_command_type type;
+  cl_uint count;
+  const cl_semaphore_khr *semaphores;
+  cl_uint num_events;
+  const cl_event *wait_list;
+  cl_event *event;
+} semaphore_request;
+
+static cl_int
+validate_enqueue (cl_command_queue queue, const semaphore_request *request)
+{
+  POCL_RETURN_ERROR_COND (!IS_CL_OBJECT_VALID (queue), CL_INVALID_COMMAND_QUEUE);
+  POCL_RETURN_ERROR_COND (request->count == 0 || request->semaphores == NULL,
+                          CL_INVALID_VALUE);
+  for (cl_uint i = 0; i < request->count; ++i)
+    {
+      cl_semaphore_khr semaphore = request->semaphores[i];
+      POCL_RETURN_ERROR_COND (!IS_CL_OBJECT_VALID (semaphore),
+                              CL_INVALID_SEMAPHORE_KHR);
+      POCL_RETURN_ERROR_COND (queue->device != semaphore->device,
+                              CL_INVALID_COMMAND_QUEUE);
+      POCL_RETURN_ERROR_COND (queue->context != semaphore->context,
+                              CL_INVALID_CONTEXT);
+      for (cl_uint j = 0; j < i; ++j)
+        if (request->semaphores[j] == semaphore)
+          return CL_INVALID_VALUE;
+    }
+  cl_int status = pocl_check_event_wait_list (queue, request->num_events,
+                                             request->wait_list);
+  if (status != CL_SUCCESS)
+    return status;
+  for (cl_uint i = 0; i < request->num_events; ++i)
+    {
+      cl_event event = request->wait_list[i];
+      POCL_LOCK_OBJ (event);
+      const cl_int event_status = event->status;
+      POCL_UNLOCK_OBJ (event);
+      if (event_status < CL_COMPLETE)
+        return CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST;
+    }
+  return CL_SUCCESS;
+}
+
+static cl_int
+enqueue_semaphores (cl_command_queue queue, const semaphore_request *request)
+{
+  cl_int status = validate_enqueue (queue, request);
+  if (status != CL_SUCCESS)
+    return status;
+
+  const size_t limit = (SIZE_MAX - sizeof (pocl_semaphore_command))
+                       / sizeof (pocl_semaphore_link);
+  POCL_RETURN_ERROR_COND (request->count > limit, CL_OUT_OF_HOST_MEMORY);
+  pocl_semaphore_command *operation
+      = calloc (1, sizeof (*operation) + request->count * sizeof (operation->links[0]));
+  POCL_RETURN_ERROR_COND (operation == NULL, CL_OUT_OF_HOST_MEMORY);
+
+  _cl_command_node *command = NULL;
+  status = pocl_create_command (&command, queue, request->type, request->event,
+                                request->num_events, request->wait_list, NULL);
+  if (status != CL_SUCCESS)
+    {
+      free (operation);
+      return status;
+    }
+
+  operation->event = command->sync.event.event;
+  operation->references = 1;
+  operation->count = request->count;
+  operation->signal = request->type == CL_COMMAND_SEMAPHORE_SIGNAL_KHR;
+  POname (clRetainEvent) (operation->event);
+  for (cl_uint i = 0; i < request->count; ++i)
+    {
+      cl_semaphore_khr semaphore = request->semaphores[i];
+      POname (clRetainSemaphoreKHR) (semaphore);
+      operation->links[i].operation = operation;
+      operation->links[i].semaphore = semaphore;
+    }
+  command->command.semaphore = operation;
+  pocl_command_enqueue (queue, command);
+  return CL_SUCCESS;
+}
+
+CL_API_ENTRY cl_int CL_API_CALL
+POname (clEnqueueSignalSemaphoresKHR) (
+    cl_command_queue queue, cl_uint count, const cl_semaphore_khr *semaphores,
+    const cl_semaphore_payload_khr *payloads, cl_uint num_events,
+    const cl_event *wait_list, cl_event *event) CL_API_SUFFIX__VERSION_1_2
+{
+  (void)payloads;
+  const semaphore_request request = { CL_COMMAND_SEMAPHORE_SIGNAL_KHR, count,
+                                      semaphores, num_events, wait_list, event };
+  return enqueue_semaphores (queue, &request);
+}
+POsym (clEnqueueSignalSemaphoresKHR)
+
+CL_API_ENTRY cl_int CL_API_CALL
+POname (clEnqueueWaitSemaphoresKHR) (
+    cl_command_queue queue, cl_uint count, const cl_semaphore_khr *semaphores,
+    const cl_semaphore_payload_khr *payloads, cl_uint num_events,
+    const cl_event *wait_list, cl_event *event) CL_API_SUFFIX__VERSION_1_2
+{
+  (void)payloads;
+  const semaphore_request request = { CL_COMMAND_SEMAPHORE_WAIT_KHR, count,
+                                      semaphores, num_events, wait_list, event };
+  return enqueue_semaphores (queue, &request);
+}
+POsym (clEnqueueWaitSemaphoresKHR)
