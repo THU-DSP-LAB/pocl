@@ -24,6 +24,7 @@
 #include "pocl_util.h"
 #include "devices.h"
 #include "utlist.h"
+#include "utlist_addon.h"
 #include "pocl_version.h"
 
 #ifdef ENABLE_RDMA
