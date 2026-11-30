@@ -19,6 +19,7 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
   if (!dev->compiler_available)
     return;
 
+  dev->single_fp_config |= CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT;
   data->integer_dot_product = true;
   dev->extensions
       = CUDA_DEVICE_EXTENSIONS " cl_khr_extended_bit_ops cl_khr_integer_dot_product"
