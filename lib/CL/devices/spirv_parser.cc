@@ -180,6 +180,17 @@ public:
   virtual spv::AccessQualifier getImgAccess() override { return AQ; }
 };
 
+class SPIRVtypePipe : public SPIRVtype {
+  spv::AccessQualifier Access;
+
+public:
+  SPIRVtypePipe(int32_t Id, int32_t Qualifier)
+      : SPIRVtype(Id, 0), Access(static_cast<spv::AccessQualifier>(Qualifier)) {}
+  OCLType ocltype() override { return OCLType::Pipe; }
+  OCLSpace getAS() override { return OCLSpace::Global; }
+  spv::AccessQualifier getImgAccess() override { return Access; }
+};
+
 class SPIRVtypeSampler : public SPIRVtype {
 public:
   SPIRVtypeSampler(int32_t Id) : SPIRVtype(Id, 0) {}
@@ -534,6 +545,9 @@ public:
     if (Opcode_ == spv::Op::OpTypeImage) {
       return new SPIRVtypeImage(Word1_, Word9_);
     }
+
+    if (Opcode_ == spv::Op::OpTypePipe)
+      return new SPIRVtypePipe(Word1_, Word2_);
 
     if (Opcode_ == spv::Op::OpTypeSampler) {
       return new SPIRVtypeSampler(Word1_);

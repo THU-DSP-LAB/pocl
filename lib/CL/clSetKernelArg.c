@@ -314,7 +314,20 @@ POname(clSetKernelArg)(cl_kernel kernel,
   int is_local = ARGP_IS_LOCAL (pi);
 
   const void *ptr_value = NULL;
-  if (((pi->type == POCL_ARG_TYPE_POINTER) || (pi->type == POCL_ARG_TYPE_IMAGE)
+  if (pi->type == POCL_ARG_TYPE_PIPE)
+    {
+      POCL_RETURN_ERROR_COND (arg_size != sizeof (cl_mem), CL_INVALID_ARG_SIZE);
+      POCL_RETURN_ERROR_COND (arg_value == NULL, CL_INVALID_MEM_OBJECT);
+      cl_mem pipe;
+      memcpy (&pipe, arg_value, sizeof (pipe));
+      POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (pipe)
+                               || pipe->type != CL_MEM_OBJECT_PIPE),
+                              CL_INVALID_MEM_OBJECT);
+      POCL_RETURN_ERROR_COND (pipe->context != kernel->context,
+                              CL_INVALID_CONTEXT);
+      ptr_value = pipe;
+    }
+  else if (((pi->type == POCL_ARG_TYPE_POINTER) || (pi->type == POCL_ARG_TYPE_IMAGE)
        || (pi->type == POCL_ARG_TYPE_SAMPLER))
       && arg_value)
     ptr_value = *(const void **)arg_value;
@@ -405,6 +418,8 @@ POname(clSetKernelArg)(cl_kernel kernel,
   if (pi->type == POCL_ARG_TYPE_POINTER && ptr_value)
     {
       cl_mem buffer = (cl_mem)ptr_value;
+      POCL_RETURN_ERROR_COND (buffer->type == CL_MEM_OBJECT_PIPE,
+                              CL_INVALID_MEM_OBJECT);
       POCL_RETURN_ERROR_ON (
           (buffer->flags & CL_MEM_IMMUTABLE_EXT)
           && pi->address_qualifier != CL_KERNEL_ARG_ADDRESS_CONSTANT,

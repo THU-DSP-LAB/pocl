@@ -37,7 +37,8 @@ pocl_alloc_memobject_on_eager_devices (cl_context context, cl_mem mem,
   for (unsigned i = 0; i < context->num_devices; ++i)
     {
       cl_device_id dev = context->devices[i];
-      if (!dev->ops->alloc_mem_obj_at_create)
+      if (!dev->ops->alloc_mem_obj_at_create
+          || (mem->type == CL_MEM_OBJECT_PIPE && !dev->pipe_support))
         continue;
 
       pocl_mem_identifier *p = &mem->device_ptrs[dev->global_mem_id];
@@ -63,6 +64,8 @@ typedef struct
   void *host_ptr;
   int host_ptr_is_svm;
   cl_bool private_address;
+  cl_uint pipe_packet_size;
+  cl_uint pipe_capacity;
 } memobject_create_info;
 
 static cl_mem
@@ -319,6 +322,9 @@ create_memobject (const memobject_create_info *info, cl_int *errcode_ret)
       mem->latest_version = 1;
     }
 
+  mem->pipe_packet_size = info->pipe_packet_size;
+  mem->pipe_max_packets = info->pipe_capacity;
+
   errcode = pocl_alloc_memobject_on_eager_devices (context, mem, host_ptr);
   POCL_GOTO_ERROR_ON (errcode != CL_SUCCESS, errcode,
                       "Failed to allocate memory object before creation\n");
@@ -379,6 +385,20 @@ pocl_create_memobject (cl_context context,
     .context = context, .flags = flags, .size = size, .type = type,
     .image_metadata = image_metadata, .device_image_support = device_image_support,
     .host_ptr = host_ptr, .host_ptr_is_svm = host_ptr_is_svm,
+  };
+  return create_memobject (&info, errcode_ret);
+}
+
+cl_mem
+pocl_create_pipe_memobject (cl_context context,
+                           const pocl_pipe_create_info *description,
+                           cl_int *errcode_ret)
+{
+  const memobject_create_info info = {
+    .context = context, .flags = description->flags,
+    .size = description->allocation_size, .type = CL_MEM_OBJECT_PIPE,
+    .pipe_packet_size = description->packet_size,
+    .pipe_capacity = description->capacity,
   };
   return create_memobject (&info, errcode_ret);
 }

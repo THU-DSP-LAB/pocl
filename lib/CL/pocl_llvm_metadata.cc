@@ -193,6 +193,8 @@ static int pocl_get_kernel_arg_module_metadata(llvm::Function *Kernel,
             current_arg->type_qualifier |= CL_KERNEL_ARG_TYPE_RESTRICT;
           if (val.find("volatile") != std::string::npos)
             current_arg->type_qualifier |= CL_KERNEL_ARG_TYPE_VOLATILE;
+          if (val.find("pipe") != std::string::npos)
+            current_arg->type_qualifier |= CL_KERNEL_ARG_TYPE_PIPE;
         } else if (meta_name == "kernel_arg_name") {
           assert(has_meta_for_every_arg && "kernel_arg_name meta incomplete");
           kernel_meta->has_arg_metadata |= POCL_HAS_KERNEL_ARG_NAME;
@@ -361,6 +363,8 @@ static int pocl_get_kernel_arg_function_metadata(llvm::Function *Kernel,
       current_arg->type_qualifier |= CL_KERNEL_ARG_TYPE_RESTRICT;
     if (val.find("volatile") != std::string::npos)
       current_arg->type_qualifier |= CL_KERNEL_ARG_TYPE_VOLATILE;
+    if (val.find("pipe") != std::string::npos)
+      current_arg->type_qualifier |= CL_KERNEL_ARG_TYPE_PIPE;
   }
 
   // kernel_arg_name
@@ -547,7 +551,10 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
       ArgInfo.type_size = 0;
       const llvm::PointerType *ARGp = dyn_cast<llvm::PointerType>(ARGt);
 
-      if (is_image_type(ARGt, ArgInfo, meta->has_arg_metadata)) {
+      if (ArgInfo.type_qualifier & CL_KERNEL_ARG_TYPE_PIPE) {
+        ArgInfo.type = POCL_ARG_TYPE_PIPE;
+        ArgInfo.type_size = sizeof(cl_mem);
+      } else if (is_image_type(ARGt, ArgInfo, meta->has_arg_metadata)) {
         ArgInfo.type = POCL_ARG_TYPE_IMAGE;
         ArgInfo.type_size = sizeof(cl_mem);
       } else

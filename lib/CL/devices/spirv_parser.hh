@@ -56,6 +56,7 @@ enum class OCLType : unsigned {
   Pointer,
   Image,
   Sampler,
+  Pipe,
   Opaque,
 };
 

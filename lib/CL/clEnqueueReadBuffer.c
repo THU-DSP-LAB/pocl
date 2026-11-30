@@ -35,7 +35,8 @@ pocl_validate_read_buffer (cl_command_queue command_queue,
                            size_t size,
                            void *ptr)
 {
-  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (buffer)),
+  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (buffer)
+                           || buffer->type == CL_MEM_OBJECT_PIPE),
                           CL_INVALID_MEM_OBJECT);
 
   POCL_RETURN_ON_SUB_MISALIGN (buffer, command_queue);

@@ -36,8 +36,10 @@
 
 #ifdef __OPENCL_VERSION__
 
-/* required for LLVM 13+ */
+/* Clang supplies the opaque reservation type when compiling with pipes. */
+#if !defined(__opencl_c_pipes) && __OPENCL_C_VERSION__ != 200
 typedef unsigned reserve_id_t;
+#endif
 
 #ifdef __USE_CLANG_OPENCL_C_H
 

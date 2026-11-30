@@ -82,6 +82,18 @@ typedef struct pocl_image_metadata_s pocl_image_metadata_t;
 void pocl_fill_memobj_image_metadata (cl_mem mem,
                                       const pocl_image_metadata_t *meta);
 
+typedef struct
+{
+  cl_mem_flags flags;
+  size_t allocation_size;
+  cl_uint packet_size;
+  cl_uint capacity;
+} pocl_pipe_create_info;
+
+cl_mem pocl_create_pipe_memobject (cl_context context,
+                                   const pocl_pipe_create_info *description,
+                                   cl_int *errcode_ret);
+
 cl_mem pocl_create_memobject (cl_context context,
                               cl_mem_flags flags,
                               size_t size,

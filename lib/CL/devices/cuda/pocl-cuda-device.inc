@@ -434,8 +434,9 @@ pocl_cuda_build_hash (cl_device_id device)
       ? "-integer-dot-product-copy-fence-subgroups-ifp-extended-types-arithmetic-generic-extended-copy-subgroup-shuffle-rotate-vote-ballot"
       : "-integer-dot-product-copy-fence-subgroups-ifp-extended-types-arithmetic-extended-copy-subgroup-shuffle-rotate-vote-ballot";
 #endif
-  snprintf (res, 1000, "CUDA-%s-v%s%s%s%s", device->llvm_cpu,
+  snprintf (res, 1000, "CUDA-%s-v%s%s%s%s%s", device->llvm_cpu,
             CUDA_BINARY_FORMAT_VERSION, dot_suffix, clock_suffix,
+            device->pipe_support ? "-pipes" : "",
             device->device_side_printf ? "-buffered-printf" : "");
   return res;
 }

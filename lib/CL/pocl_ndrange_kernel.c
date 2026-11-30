@@ -304,6 +304,9 @@ pocl_kernel_collect_mem_objs (
 
           if (buf)
             {
+              POCL_RETURN_ERROR_COND (a->type == POCL_ARG_TYPE_PIPE
+                                        && !realdev->pipe_support,
+                                      CL_INVALID_OPERATION);
               if (buf->origin > 0)
                 POCL_RETURN_ERROR_ON (
                   (!buf->has_device_address

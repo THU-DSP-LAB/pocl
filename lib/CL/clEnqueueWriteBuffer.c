@@ -35,7 +35,8 @@ pocl_validate_write_buffer (cl_command_queue command_queue,
                             size_t size,
                             const void *ptr)
 {
-  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (buffer)),
+  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (buffer)
+                           || buffer->type == CL_MEM_OBJECT_PIPE),
                           CL_INVALID_MEM_OBJECT);
 
   if (command_queue)

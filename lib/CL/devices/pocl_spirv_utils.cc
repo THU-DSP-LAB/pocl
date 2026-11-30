@@ -96,8 +96,11 @@ void mapToPoCLMetadata(OCLFuncInfo *funcInfo, const std::string& kernelName,
             }
           break;
         }
+      case OCLType::Pipe:
       case OCLType::Image: {
-          kernelMetadata->arg_info[J].type = POCL_ARG_TYPE_IMAGE;
+          kernelMetadata->arg_info[J].type
+              = funcInfo->ArgTypeInfo[J].Type == OCLType::Pipe
+                    ? POCL_ARG_TYPE_PIPE : POCL_ARG_TYPE_IMAGE;
           kernelMetadata->arg_info[J].type_size = sizeof(cl_mem);
           Addr = CL_KERNEL_ARG_ADDRESS_GLOBAL;
           bool Readable = funcInfo->ArgTypeInfo[J].Attrs.ReadableImg;
@@ -128,6 +131,8 @@ void mapToPoCLMetadata(OCLFuncInfo *funcInfo, const std::string& kernelName,
       kernelMetadata->arg_info[J].address_qualifier = Addr;
       kernelMetadata->arg_info[J].access_qualifier = Access;
       kernelMetadata->arg_info[J].type_qualifier = CL_KERNEL_ARG_TYPE_NONE;
+      if (funcInfo->ArgTypeInfo[J].Type == OCLType::Pipe)
+        kernelMetadata->arg_info[J].type_qualifier |= CL_KERNEL_ARG_TYPE_PIPE;
       if (funcInfo->ArgTypeInfo[J].Attrs.Constant) {
           kernelMetadata->arg_info[J].type_qualifier |= CL_KERNEL_ARG_TYPE_CONST;
         }

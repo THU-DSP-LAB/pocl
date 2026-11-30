@@ -3,6 +3,12 @@
 extern CUresult cuGPIDLDeviceIsSm89Sbt (int *enabled, CUdevice device)
     __attribute__ ((weak));
 
+enum {
+  GPIDL_PIPE_KERNEL_ARGS = 16,
+  GPIDL_PIPE_ACTIVE_RESERVATIONS = 16,
+  GPIDL_PIPE_PACKET_BYTES = 1024
+};
+
 static void
 pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
                                   pocl_cuda_device_data_t *data)
@@ -60,6 +66,18 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
           dev->global_var_max_size = GPIDL_CUDA_PROGRAM_GLOBAL_MAX_BYTES;
           dev->kernellib_name = GPIDL_CUDA_GENERIC_KERNEL_LIBRARY;
           dev->kernellib_fallback_name = NULL;
+          if (!pocl_get_bool_option ("POCL_CUDA_DISABLE_PIPES", 0))
+            {
+              dev->features = fp16 ? GPIDL_GENERIC_C_FEATURES
+                                         " __opencl_c_fp16 __opencl_c_pipes"
+                                   : GPIDL_GENERIC_C_FEATURES
+                                         " __opencl_c_pipes";
+              dev->pipe_support = CL_TRUE;
+              dev->device_aux_functions = cuda_pipe_device_aux_funcs;
+              dev->max_pipe_args = GPIDL_PIPE_KERNEL_ARGS;
+              dev->max_pipe_active_res = GPIDL_PIPE_ACTIVE_RESERVATIONS;
+              dev->max_pipe_packet_size = GPIDL_PIPE_PACKET_BYTES;
+            }
         }
       /* GPIDL yields to other warps in this CTA at taken loop back edges. */
       dev->sub_group_independent_forward_progress = CL_TRUE;

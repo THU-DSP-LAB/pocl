@@ -23,11 +23,27 @@
 
 #include "pocl_util.h"
 
-/* Minimal OpenCL 3.0 conformant implementation when pipes are not supported */
-CL_API_ENTRY cl_int CL_API_ENTRY POname (clGetPipeInfo) (
-    cl_mem pipe, cl_pipe_info param_name, size_t param_value_size,
-    void *param_value, size_t *param_value_size_ret) CL_API_SUFFIX__VERSION_2_0
+CL_API_ENTRY cl_int CL_API_CALL
+POname (clGetPipeInfo) (cl_mem pipe, cl_pipe_info param_name,
+                        size_t param_value_size, void *param_value,
+                        size_t *param_value_size_ret)
+    CL_API_SUFFIX__VERSION_2_0
 {
-  return CL_INVALID_MEM_OBJECT;
+  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (pipe)
+                           || pipe->type != CL_MEM_OBJECT_PIPE),
+                          CL_INVALID_MEM_OBJECT);
+
+  switch (param_name)
+    {
+    case CL_PIPE_PACKET_SIZE:
+      POCL_RETURN_GETINFO (cl_uint, (cl_uint)pipe->pipe_packet_size);
+    case CL_PIPE_MAX_PACKETS:
+      POCL_RETURN_GETINFO (cl_uint, (cl_uint)pipe->pipe_max_packets);
+    case CL_PIPE_PROPERTIES:
+      POCL_RETURN_GETINFO_ARRAY (cl_pipe_properties, pipe->num_properties,
+                                 pipe->properties);
+    default:
+      return CL_INVALID_VALUE;
+    }
 }
-POsym(clGetPipeInfo)
+POsym (clGetPipeInfo)

@@ -32,6 +32,7 @@
 #include "pocl-cuda-queue.h"
 #include "pocl-cuda-printf-buffer.h"
 #include "pocl-cuda.h"
+#include "../../../kernel/cuda/pipe_layout.h"
 #include "pocl-ptx-gen.h"
 #include "pocl.h"
 #include "pocl_builtin_kernels.h"
@@ -121,8 +122,16 @@ static const char *cudnn_builtin_kernels[CUDNN_BUILTIN_KERNELS]
 
 /* The frexp functions are wrappers required because the __nv_frexp and the
  * LLVM's frexp intrinsics have different signatures. */
+#define CUDA_MATH_AUX_FUNCTIONS "frexpf_f32_i32", "frexp_f64_i32"
 static const char *cuda_native_device_aux_funcs[] =
-  {"frexpf_f32_i32", "frexp_f64_i32", NULL};
+  {CUDA_MATH_AUX_FUNCTIONS, NULL};
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+static const char *cuda_pipe_device_aux_funcs[] = {
+  CUDA_MATH_AUX_FUNCTIONS, "pocl_cuda_pipe_claim", "pocl_cuda_pipe_publish",
+  "pocl_cuda_pipe_packet", NULL
+};
+#endif
+#undef CUDA_MATH_AUX_FUNCTIONS
 
 
 static const cl_ulong CUDA_NANOSECONDS_PER_MILLISECOND = 1000000;

@@ -215,7 +215,7 @@ cl_int pocl_almaif_alloc_mem_obj(cl_device_id device, cl_mem mem_obj,
   cl_int alloc_success = CL_SUCCESS;
   if (mem_obj->type == CL_MEM_OBJECT_PIPE) {
     pocl_mem_identifier *p = &mem_obj->device_ptrs[device->global_mem_id];
-    alloc_success = data->Dev->allocatePipe(p, mem_obj->size);
+    alloc_success = data->Dev->allocatePipe(p, mem_obj->pipe_max_packets);
   } else {
     /* almaif driver doesn't preallocate */
     if ((mem_obj->flags & CL_MEM_ALLOC_HOST_PTR) &&

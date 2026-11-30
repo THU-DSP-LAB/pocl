@@ -48,7 +48,7 @@ static cl_int
 validate_subbuffer_parent (cl_mem parent, const subbuffer_request *request)
 {
   POCL_RETURN_ERROR_COND (!IS_CL_OBJECT_VALID (parent), CL_INVALID_MEM_OBJECT);
-  POCL_RETURN_ERROR_ON (parent->is_image || IS_IMAGE1D_BUFFER (parent),
+  POCL_RETURN_ERROR_ON (parent->type != CL_MEM_OBJECT_BUFFER,
                         CL_INVALID_MEM_OBJECT,
                         "subbuffers on images not supported\n");
   POCL_RETURN_ERROR_ON (parent->parent != NULL, CL_INVALID_MEM_OBJECT,

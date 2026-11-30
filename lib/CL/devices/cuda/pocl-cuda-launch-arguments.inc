@@ -112,9 +112,11 @@ pocl_cuda_bind_user_arguments (const pocl_cuda_argument_context *context,
         case POCL_ARG_TYPE_POINTER:
           pocl_cuda_bind_pointer_argument (context, i, frame);
           break;
+        case POCL_ARG_TYPE_PIPE:
+          pocl_cuda_bind_global_argument (context, i, frame);
+          break;
         case POCL_ARG_TYPE_IMAGE:
         case POCL_ARG_TYPE_SAMPLER:
-        case POCL_ARG_TYPE_PIPE:
           pocl_cuda_unsupported_argument ();
           break;
         }

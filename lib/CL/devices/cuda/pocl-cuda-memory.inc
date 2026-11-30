@@ -41,6 +41,26 @@ pocl_cuda_register_host_memory (cl_mem mem)
   return registration;
 }
 
+static CUresult
+pocl_cuda_initialize_pipe (CUdeviceptr address, cl_mem mem)
+{
+  const uint32_t capacity = (uint32_t)mem->pipe_max_packets;
+  const pocl_cuda_pipe_header header = {
+    .reciprocal = (UINT64_MAX / capacity)
+                  + (UINT64_MAX % capacity == capacity - 1),
+    .capacity = capacity,
+    .packet_size = (uint32_t)mem->pipe_packet_size
+  };
+  const size_t slot_bytes = header.capacity * sizeof (pocl_cuda_pipe_slot);
+  CUresult result = cuMemsetD8Async (address + sizeof (header), 0, slot_bytes,
+                                   NULL);
+  if (result == CUDA_SUCCESS)
+    result = cuStreamSynchronize (NULL);
+  if (result == CUDA_SUCCESS)
+    result = cuMemcpyHtoD (address, &header, sizeof (header));
+  return result;
+}
+
 cl_int
 pocl_cuda_alloc_mem_obj (cl_device_id device, cl_mem mem, void *host_ptr)
 {
@@ -153,6 +173,15 @@ pocl_cuda_alloc_mem_obj (cl_device_id device, cl_mem mem, void *host_ptr)
         }
     }
 
+  if (mem->type == CL_MEM_OBJECT_PIPE)
+    {
+      result = pocl_cuda_initialize_pipe ((CUdeviceptr)b, mem);
+      if (CUDA_CHECK_ERROR (result, "initialize CUDA pipe"))
+        {
+          cuMemFree ((CUdeviceptr)b);
+          return CL_MEM_OBJECT_ALLOCATION_FAILURE;
+        }
+    }
   p->mem_ptr = b;
   return CL_SUCCESS;
 }

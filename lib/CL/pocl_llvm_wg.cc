@@ -645,6 +645,13 @@ static bool runKernelCompilerPasses(cl_device_id Device, llvm::Module &Mod,
   std::string P1 = convertPassesToPipelineString(Passes1);
   std::vector<std::string> Passes2;
   addStage2PassesToPipeline(Device, Passes2);
+  const auto *PipeClaim = Mod.getFunction("pocl_cuda_pipe_claim");
+  if (Optimize && Device->pipe_support && PipeClaim && !PipeClaim->use_empty()) {
+    // Keep retry loops in the library helpers, and let bounded user loops
+    // around a reservation be fully unrolled by the ordinary LLVM pass.
+    addPass(Passes2, "pipe-bounded-loops");
+    addPass(Passes2, "loop-unroll<O3;no-partial;no-runtime;upperbound>");
+  }
   std::string P2 = convertPassesToPipelineString(Passes2);
 
   Error E = PM.build(Device, P1, Optimize ? 1 : 0, P2, Optimize ? 3 : 0);
