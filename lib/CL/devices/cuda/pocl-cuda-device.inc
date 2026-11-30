@@ -399,9 +399,16 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
   dev->non_uniform_work_group_support = CL_TRUE;
 
 #endif
-#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
   if (ret == CL_SUCCESS)
-    pocl_cuda_setup_sm89_sbt_features (dev, data);
+    {
+      pocl_set_device_uuid (dev->device_uuid, j, "GPIDL CUDA simulator");
+      pocl_set_driver_uuid (dev->driver_uuid, POCL_VERSION_FULL);
+      dev->luid_is_valid = CL_FALSE;
+#if defined(__linux__)
+      pocl_cuda_setup_sm89_sbt_features (dev, data);
+#endif
+    }
 #endif
 
   pocl_setup_opencl_c_with_version (dev);
