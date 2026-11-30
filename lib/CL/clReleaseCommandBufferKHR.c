@@ -21,7 +21,7 @@
    IN THE SOFTWARE.
 */
 
-#include "pocl_cl.h"
+#include "pocl_mutable_dispatch.h"
 #include "pocl_mem_management.h"
 #include "pocl_util.h"
 #include "pocl_shared.h"
@@ -86,10 +86,12 @@ POname (clReleaseCommandBufferKHR) (cl_command_buffer_khr command_buffer)
       _cl_command_node *cmd = command_buffer->cmds;
       while (cmd != NULL)
         {
+          pocl_unregister_mutable_handle (cmd);
           switch (cmd->type)
             {
             case CL_COMMAND_NDRANGE_KERNEL:
-              pocl_release_recorded_kernel (cmd);
+              pocl_release_mutable_dispatch (cmd);
+              pocl_ndrange_node_cleanup (cmd);
               break;
             case CL_COMMAND_COPY_BUFFER:
             case CL_COMMAND_COPY_BUFFER_RECT:

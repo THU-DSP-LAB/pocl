@@ -23,7 +23,7 @@
 
 #include "pocl_cl.h"
 #include "pocl_cmdbuf.h"
-#include "pocl_mem_management.h"
+#include "pocl_mutable_dispatch.h"
 #include "pocl_shared.h"
 
 CL_API_ENTRY cl_int
@@ -42,6 +42,19 @@ POname (clCommandNDRangeKernelKHR) (
   if (errcode != CL_SUCCESS)
     return errcode;
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (kernel)), CL_INVALID_KERNEL);
+  if (command_queue->device->cmdbuf_khr_1_0
+      && (command_buffer->is_mutable || properties != NULL
+          || mutable_handle != NULL
+          || command_buffer->assert_no_more_wgs))
+    {
+      const pocl_recorded_dispatch request = {
+        work_dim, global_work_offset, global_work_size, local_work_size,
+        properties, num_sync_points_in_wait_list, sync_point_wait_list,
+        sync_point, mutable_handle
+      };
+      return pocl_record_mutable_dispatch (command_buffer, kernel, &request);
+    }
+
   _cl_command_node *recorded = NULL;
   errcode = pocl_record_ndrange_kernel (
       command_buffer, command_queue, properties, kernel, kernel->dyn_arguments,

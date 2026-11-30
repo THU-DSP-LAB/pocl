@@ -427,6 +427,8 @@ POname(clGetDeviceInfo)(cl_device_id   device,
                          device->cmdbuf_supported_properties);
 
   case CL_DEVICE_MUTABLE_DISPATCH_CAPABILITIES_KHR:
+    if (device->cmdbuf_khr_1_0 && !device->cmdbuf_mutable_dispatch_capabilities)
+      return CL_INVALID_VALUE;
     POCL_RETURN_GETINFO (cl_mutable_dispatch_fields_khr,
                          device->cmdbuf_mutable_dispatch_capabilities);
 

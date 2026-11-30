@@ -53,7 +53,7 @@ typedef struct
   unsigned constant_bytes;
   void *null_pointer;
   cl_uint work_dim;
-  unsigned global_offsets[3];
+  size_t global_offsets[3];
   unsigned global_sizes[3];
   unsigned total_groups[3];
   unsigned enqueued_local_sizes[3];

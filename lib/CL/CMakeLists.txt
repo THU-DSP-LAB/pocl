@@ -214,6 +214,8 @@ set(POCL_LIB_SOURCES  "clCreateContextFromType.c"
                    "pocl_cmdbuf_migrate.h" "pocl_cmdbuf_migrate.c"
                    "pocl_cmdbuf_queue.h" "pocl_cmdbuf_queue.c"
                    "pocl_cmdbuf_profiling.h" "pocl_cmdbuf_profiling.c"
+                   "pocl_mutable_dispatch.h" "pocl_mutable_dispatch.c"
+                   "pocl_mutable_update.c" "pocl_mutable_handle.c"
                    # platform dep
                    "pocl_timing.h" "pocl_threads.h" "pocl_file_util.h"
                    # dbks

@@ -23,6 +23,7 @@
 
 #include "pocl_cl.h"
 #include "pocl_cmdbuf.h"
+#include "pocl_mutable_dispatch.h"
 #include "pocl_util.h"
 
 CL_API_ENTRY cl_int
@@ -36,6 +37,12 @@ POname (clUpdateMutableCommandsKHR) (
 
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (command_buffer)),
                           CL_INVALID_COMMAND_BUFFER_KHR);
+
+  if (command_buffer->queues[0]->device->cmdbuf_khr_1_0)
+    {
+      const pocl_dispatch_batch batch = { num_configs, config_types, configs };
+      return pocl_update_dispatch_batch (command_buffer, &batch);
+    }
 
   int is_ready = pocl_cmdbuf_is_ready (command_buffer);
   POCL_RETURN_ERROR_COND (!is_ready, CL_INVALID_OPERATION);

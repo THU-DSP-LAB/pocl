@@ -23,6 +23,7 @@
 */
 
 #include "pocl_cl.h"
+#include "devices/devices.h"
 #include "pocl_semaphore.h"
 
 #include <string.h>
@@ -126,7 +127,9 @@ CL_API_SUFFIX__VERSION_1_2
 
   /* cl_khr_command_buffer_multi_device */
   if (strcmp (func_name, "clRemapCommandBufferKHR") == 0)
-    return (void *)&POname (clRemapCommandBufferKHR);
+    return pocl_platform_has_device_extension (
+        platform, CL_KHR_COMMAND_BUFFER_MULTI_DEVICE_EXTENSION_NAME)
+               ? (void *)&POname (clRemapCommandBufferKHR) : NULL;
   /* end of cl_khr_command_buffer_multi_device */
 
   /* cl_intel_unified_shared_memory */
@@ -238,13 +241,15 @@ CL_API_SUFFIX__VERSION_1_2
   if (strcmp (func_name, "clCreateCommandQueueWithPropertiesKHR") == 0)
     return (void *)&POname (clCreateCommandQueueWithProperties);
 
-#ifndef ENABLE_CONFORMANCE
   if (strcmp (func_name, "clUpdateMutableCommandsKHR") == 0)
-    return (void *)&POname (clUpdateMutableCommandsKHR);
+    return pocl_platform_has_device_extension (
+        platform, CL_KHR_COMMAND_BUFFER_MUTABLE_DISPATCH_EXTENSION_NAME)
+               ? (void *)&POname (clUpdateMutableCommandsKHR) : NULL;
 
   if (strcmp (func_name, "clGetMutableCommandInfoKHR") == 0)
-    return (void *)&POname (clGetMutableCommandInfoKHR);
-#endif
+    return pocl_platform_has_device_extension (
+        platform, CL_KHR_COMMAND_BUFFER_MUTABLE_DISPATCH_EXTENSION_NAME)
+               ? (void *)&POname (clGetMutableCommandInfoKHR) : NULL;
 
   if (strcmp (func_name, "clGetKernelSuggestedLocalWorkSizeKHR") == 0)
     return (void *)&POname (clGetKernelSuggestedLocalWorkSizeKHR);

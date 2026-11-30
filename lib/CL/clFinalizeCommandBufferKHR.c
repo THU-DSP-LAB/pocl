@@ -21,7 +21,7 @@
    IN THE SOFTWARE.
 */
 
-#include "pocl_cl.h"
+#include "pocl_mutable_dispatch.h"
 
 CL_API_ENTRY cl_int CL_API_CALL
 POname (clFinalizeCommandBufferKHR) (cl_command_buffer_khr command_buffer)
@@ -41,7 +41,11 @@ POname (clFinalizeCommandBufferKHR) (cl_command_buffer_khr command_buffer)
         status = device->ops->create_finalized_command_buffer (device,
                                                                 command_buffer);
       if (status == CL_SUCCESS)
-        command_buffer->state = CL_COMMAND_BUFFER_STATE_EXECUTABLE_KHR;
+        command_buffer->state
+            = device->cmdbuf_khr_1_0 && command_buffer->is_mutable
+                  && pocl_has_unset_dispatch_arguments (command_buffer)
+              ? CL_COMMAND_BUFFER_STATE_FINALIZED_KHR
+              : CL_COMMAND_BUFFER_STATE_EXECUTABLE_KHR;
     }
   POCL_UNLOCK (command_buffer->mutex);
   return status;

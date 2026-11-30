@@ -89,9 +89,9 @@ cudnnHandle_t cudnn;
 #define CUDA_LATEST_CONFORMANCE_VERSION "v2026-07-17-00"
 #endif
 #if GPIDL_CUDA_FUNCTIONAL_MODEL
-#define CUDA_BINARY_FORMAT_VERSION "10"
+#define CUDA_BINARY_FORMAT_VERSION "11"
 #else
-#define CUDA_BINARY_FORMAT_VERSION "9"
+#define CUDA_BINARY_FORMAT_VERSION "10"
 #endif
 static const char *cuda_builtin_kernels[CUDA_BUILTIN_KERNELS]
     = { "pocl.mul.i32",
@@ -225,6 +225,18 @@ extern uint64_t pocl_num_devices;
 #include "pocl-cuda-transfer.inc"
 #include "pocl-cuda-resources.inc"
 #include "pocl-cuda-local-query.inc"
+static int
+pocl_cuda_verify_ndrange_sizes (const size_t *offset, const size_t *global,
+                                const size_t *local)
+{
+  (void)offset;
+  (void)local;
+  for (unsigned i = 0; i < 3; ++i)
+    if (global[i] > UINT_MAX)
+      return CL_INVALID_GLOBAL_WORK_SIZE;
+  return CL_SUCCESS;
+}
+
 #include "pocl-cuda-program.inc"
 #include "pocl-cuda-kernel-metadata.inc"
 #include "pocl-cuda-kernel.inc"
@@ -282,6 +294,7 @@ pocl_cuda_init_device_ops (struct pocl_device_ops *ops)
 
   ops->compile_kernel = pocl_cuda_compile_kernel;
   ops->create_kernel = pocl_cuda_create_kernel;
+  ops->verify_ndrange_sizes = pocl_cuda_verify_ndrange_sizes;
   ops->get_kernel_local_mem_size = pocl_cuda_get_kernel_local_mem_size;
   ops->free_kernel = pocl_cuda_free_kernel;
 

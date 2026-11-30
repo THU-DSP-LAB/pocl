@@ -47,6 +47,9 @@ const char *pocl_get_device_name (unsigned index);
  */
 cl_int pocl_init_devices (cl_platform_id platform);
 
+cl_bool pocl_platform_has_device_extension (cl_platform_id platform,
+                                             const char *extension_name);
+
 cl_int pocl_uninit_devices ();
 
 /**

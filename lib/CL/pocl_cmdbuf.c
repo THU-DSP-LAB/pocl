@@ -27,6 +27,7 @@
 #include "utlist.h"
 
 #include "pocl_cmdbuf.h"
+#include "pocl_mutable_dispatch.h"
 
 /* Public sync points belong to one command buffer. Replay uses dense,
  * one-based indexes independently of which commands returned public tokens. */
@@ -226,6 +227,10 @@ pocl_cmdbuf_record_command (cl_command_buffer_khr command_buffer,
       LL_APPEND (command_buffer->cmds, cmd);
       ++command_buffer->num_syncpoints;
       cmd->cmd_buffer = command_buffer;
+      if (command_buffer->queues[0]->device->cmdbuf_mutable_dispatch_capabilities
+          && (!modern || (cmd->mutable_dispatch != NULL
+                          && cmd->mutable_dispatch->has_handle)))
+        pocl_register_mutable_handle (cmd);
     }
   POCL_UNLOCK (command_buffer->mutex);
   return status;

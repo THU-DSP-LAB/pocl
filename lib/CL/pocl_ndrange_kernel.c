@@ -53,226 +53,114 @@ pocl_store_global_size (_cl_command_run *run, cl_uint work_dim,
   run->global_size[2] = work_dim > 2 ? global_work_size[2] : 1;
 }
 
+typedef struct
+{
+  size_t group;
+  size_t item[3];
+} pocl_work_group_limits;
+
+static cl_int
+pocl_validate_local_size (const pocl_work_group_limits *limits,
+                          const size_t local[3], const size_t *uniform_global)
+{
+  size_t remaining = limits->group;
+  for (unsigned i = 0; i < 3; ++i)
+    {
+      if (local[i] == 0)
+        return CL_INVALID_WORK_GROUP_SIZE;
+      if (local[i] > limits->item[i])
+        return CL_INVALID_WORK_ITEM_SIZE;
+      if (local[i] > remaining)
+        return CL_INVALID_WORK_GROUP_SIZE;
+      if (uniform_global != NULL && uniform_global[i] % local[i] != 0)
+        return CL_INVALID_WORK_GROUP_SIZE;
+      remaining /= local[i];
+    }
+  return CL_SUCCESS;
+}
+
+static void
+pocl_choose_local_size (cl_device_id dev, cl_kernel kernel, unsigned device_i,
+                        size_t group_limit, const size_t global[3],
+                        size_t local[3])
+{
+  if (dev->ops->compute_local_size)
+    dev->ops->compute_local_size (dev, kernel, device_i, group_limit,
+                                  global[0], global[1], global[2],
+                                  &local[0], &local[1], &local[2]);
+  else
+    pocl_default_local_size_optimizer (
+        dev, kernel, device_i, group_limit, global[0], global[1], global[2],
+        &local[0], &local[1], &local[2]);
+}
+
 cl_int
 pocl_kernel_calc_wg_size (cl_device_id dev, cl_kernel kernel,
-                          unsigned device_i,
-                          cl_uint work_dim, const size_t *global_work_offset,
-                          const size_t *global_work_size,
-                          const size_t *local_work_size, size_t *global_offset,
-                          size_t *local_size, size_t *num_groups)
+                         unsigned device_i,
+                         cl_uint work_dim, const size_t *global_work_offset,
+                         const size_t *global_work_size,
+                         const size_t *local_work_size, size_t *global_offset,
+                         size_t *local_size, size_t *num_groups)
 {
-  size_t offset_x, offset_y, offset_z;
-  size_t global_x, global_y, global_z;
-  size_t local_x, local_y, local_z;
-  offset_x = offset_y = offset_z = 0;
-  global_x = global_y = global_z = 0;
-  local_x = local_y = local_z = 1;
-  /* cached values for max_work_item_sizes,
-   * since we are going to access them repeatedly */
-  size_t max_local_x, max_local_y, max_local_z;
-  /* cached values for max_work_group_size,
-   * since we are going to access them repeatedly */
-  size_t max_group_size;
-
   assert (kernel->meta);
-
-  POCL_RETURN_ERROR_COND ((work_dim < 1), CL_INVALID_WORK_DIMENSION);
-  POCL_RETURN_ERROR_ON (
-      (work_dim > dev->max_work_item_dimensions),
-      CL_INVALID_WORK_DIMENSION,
-      "work_dim exceeds devices' max workitem dimensions\n");
-
   assert (dev->max_work_item_dimensions <= 3);
+  if (work_dim < 1 || work_dim > dev->max_work_item_dimensions)
+    return CL_INVALID_WORK_DIMENSION;
 
-  if (global_work_size == NULL)
-    {
-      global_x = global_y = global_z = 0;
-      goto SKIP_WG_SIZE_CALCULATION;
-    }
-
-  cl_uint zero_gws = 0;
-  for (cl_uint i = 0; i < work_dim; ++i)
-    {
-      zero_gws += (global_work_size[i] == 0);
-    }
-  if (zero_gws)
-    {
-      global_x = global_y = global_z = 0;
-      goto SKIP_WG_SIZE_CALCULATION;
-    }
-
-  if (global_work_offset != NULL)
-    {
-      offset_x = global_work_offset[0];
-      offset_y = work_dim > 1 ? global_work_offset[1] : 0;
-      offset_z = work_dim > 2 ? global_work_offset[2] : 0;
-    }
-  else
-    {
-      offset_x = 0;
-      offset_y = 0;
-      offset_z = 0;
-    }
-
-  global_x = global_work_size[0];
-  global_y = work_dim > 1 ? global_work_size[1] : 1;
-  global_z = work_dim > 2 ? global_work_size[2] : 1;
-
-  if (global_x == 0 || global_y == 0 || global_z == 0)
-    {
-      global_x = global_y = global_z = 0;
-      goto SKIP_WG_SIZE_CALCULATION;
-    }
-
-  max_local_x = dev->max_work_item_sizes[0];
-  max_local_y
-      = work_dim > 1 ? dev->max_work_item_sizes[1] : 1;
-  max_local_z
-      = work_dim > 2 ? dev->max_work_item_sizes[2] : 1;
-  max_group_size = dev->max_work_group_size;
+  size_t global[3] = { 1, 1, 1 };
+  size_t local[3] = { 1, 1, 1 };
+  size_t offset[3] = { 0, 0, 0 };
+  cl_bool empty = CL_FALSE;
+  pocl_work_group_limits limits = { dev->max_work_group_size, { 1, 1, 1 } };
   if (kernel->meta->max_workgroup_size
       && kernel->meta->max_workgroup_size[device_i])
+    limits.group = kernel->meta->max_workgroup_size[device_i];
+
+  for (cl_uint i = 0; i < work_dim; ++i)
     {
-      max_group_size = kernel->meta->max_workgroup_size[device_i];
+      global[i] = global_work_size == NULL ? 0 : global_work_size[i];
+      offset[i] = global_work_offset == NULL ? 0 : global_work_offset[i];
+      if (global[i] > SIZE_MAX - offset[i])
+        return CL_INVALID_GLOBAL_OFFSET;
+      empty |= global[i] == 0;
+      limits.item[i] = dev->max_work_item_sizes[i];
     }
 
+  const size_t *required = kernel->meta->reqd_wg_size;
+  cl_bool has_required = required[0] && required[1] && required[2];
   if (local_work_size != NULL)
-    {
-      local_x = local_work_size[0];
-      local_y = work_dim > 1 ? local_work_size[1] : 1;
-      local_z = work_dim > 2 ? local_work_size[2] : 1;
-      size_t total_local_size = local_x * local_y * local_z;
+    memcpy (local, local_work_size, work_dim * sizeof (local[0]));
+  else if (has_required)
+    memcpy (local, required, sizeof (local));
+  else if (!empty)
+    pocl_choose_local_size (dev, kernel, device_i, limits.group, global, local);
+  if (has_required && memcmp (local, required, sizeof (local)) != 0)
+    return CL_INVALID_WORK_GROUP_SIZE;
 
-      POCL_RETURN_ERROR_ON (
-          (total_local_size == 0),
-          CL_INVALID_WORK_GROUP_SIZE,
-          "Local worksize dimensions are equal to zero\n");
-
-      POCL_RETURN_ERROR_ON (
-        (total_local_size > max_group_size), CL_INVALID_WORK_GROUP_SIZE,
-        "Local worksize dimensions (%zu) exceed the device's (or kernel's) "
-        "max workgroup size (%zu)\n", total_local_size, max_group_size);
-
-      POCL_RETURN_ERROR_ON (
-          (local_x > max_local_x), CL_INVALID_WORK_ITEM_SIZE,
-          "local_work_size.x > device's max_workitem_sizes[0]\n");
-
-      if (work_dim > 1)
-        POCL_RETURN_ERROR_ON (
-            (local_y > max_local_y), CL_INVALID_WORK_ITEM_SIZE,
-            "local_work_size.y > device's max_workitem_sizes[1]\n");
-
-      if (work_dim > 2)
-        POCL_RETURN_ERROR_ON (
-            (local_z > max_local_z), CL_INVALID_WORK_ITEM_SIZE,
-            "local_work_size.z > device's max_workitem_sizes[2]\n");
-
-      /* TODO For full 2.x conformance the 'local must divide global'
-       * requirement will have to be limited to the cases of kernels compiled
-       * with the -cl-uniform-work-group-size option
-       */
-      if (!dev->non_uniform_work_group_support
-          || kernel->program->requires_uniform_work_group_size)
-        {
-          POCL_RETURN_ERROR_COND ((global_x % local_x != 0),
-                                  CL_INVALID_WORK_GROUP_SIZE);
-          POCL_RETURN_ERROR_COND ((global_y % local_y != 0),
-                                  CL_INVALID_WORK_GROUP_SIZE);
-          POCL_RETURN_ERROR_COND ((global_z % local_z != 0),
-                                  CL_INVALID_WORK_GROUP_SIZE);
-        }
-    }
-
+  cl_bool uniform = !dev->non_uniform_work_group_support
+                    || kernel->program->requires_uniform_work_group_size;
+  cl_int status = pocl_validate_local_size (&limits, local,
+                                           uniform && !empty ? global : NULL);
+  if (status != CL_SUCCESS)
+    return status;
   if (dev->ops->verify_ndrange_sizes)
     {
-      // verify the sanitized NDRange values
-      size_t OFS[3] = { offset_x, offset_y, offset_z };
-      size_t GWS[3] = { global_x, global_y, global_z };
-      size_t LWS[3] = { local_x, local_y, local_z };
-
-      int errcode = dev->ops->verify_ndrange_sizes (OFS, GWS, LWS);
-      if (errcode != CL_SUCCESS)
-        return errcode;
+      status = dev->ops->verify_ndrange_sizes (offset, global, local);
+      if (status != CL_SUCCESS)
+        return status;
     }
 
-  /* If the kernel has the reqd_work_group_size attribute, then the local
-   * work size can be specified, and if it is, it _must_ match the attribute
-   * specification
-   */
-  if (kernel->meta->reqd_wg_size[0] > 0 && kernel->meta->reqd_wg_size[1] > 0
-      && kernel->meta->reqd_wg_size[2] > 0)
-    {
-      int failed_check = (local_x != kernel->meta->reqd_wg_size[0]);
-      if (work_dim > 1)
-        failed_check
-          = failed_check || local_y != kernel->meta->reqd_wg_size[1];
-      if (work_dim > 2)
-        failed_check
-          = failed_check || local_z != kernel->meta->reqd_wg_size[2];
-      POCL_RETURN_ERROR_ON ((local_work_size != NULL && failed_check),
-                            CL_INVALID_WORK_GROUP_SIZE,
-                            "Local WG size doesn't match required WG size.");
-      if (local_work_size == NULL)
-        {
-          local_x = kernel->meta->reqd_wg_size[0];
-          if (work_dim > 1)
-            local_y = kernel->meta->reqd_wg_size[1];
-          else
-            local_y = 1;
-          if (work_dim > 2)
-            local_z = kernel->meta->reqd_wg_size[2];
-          else
-            local_z = 1;
-        }
-    }
-  /* Otherwise, if the local work size was not specified find the optimal one.
-   * Note that at some point we also checked for local > global. This doesn't
-   * make sense while we only have 1.2 support for kernel enqueue (and
-   * when only uniform group sizes are allowed), but it might turn useful
-   * when picking the hardware sub-group size in more sophisticated
-   * 2.0 support scenarios.
-   */
-  else if (local_work_size == NULL)
-    {
-      if (dev->ops->compute_local_size)
-        dev->ops->compute_local_size (dev, kernel, device_i, max_group_size,
-                                      global_x, global_y, global_z, &local_x,
-                                      &local_y, &local_z);
-      else
-        pocl_default_local_size_optimizer (
-          dev, kernel, device_i, max_group_size, global_x, global_y, global_z,
-          &local_x, &local_y, &local_z);
-    }
+  memcpy (local_size, local, sizeof (local));
+  memcpy (global_offset, offset, sizeof (offset));
+  for (unsigned i = 0; i < 3; ++i)
+    num_groups[i] = empty ? 0 : pocl_ceil_div_size (global[i], local[i]);
 
-  POCL_MSG_PRINT_INFO (
-      "Preparing kernel %s with local size %u x %u x %u group "
-      "sizes %u x %u x %u...\n",
-      kernel->name, (unsigned)local_x, (unsigned)local_y, (unsigned)local_z,
-      (unsigned)pocl_ceil_div_size (global_x, local_x),
-      (unsigned)pocl_ceil_div_size (global_y, local_y),
-      (unsigned)pocl_ceil_div_size (global_z, local_z));
-
-  assert (local_x * local_y * local_z <= max_group_size);
-  assert (local_x <= max_local_x);
-  assert (local_y <= max_local_y);
-  assert (local_z <= max_local_z);
-
-  /* See TODO above for 'local must divide global' */
-  assert (dev->non_uniform_work_group_support || global_x % local_x == 0);
-  assert (dev->non_uniform_work_group_support || global_y % local_y == 0);
-  assert (dev->non_uniform_work_group_support || global_z % local_z == 0);
-
-SKIP_WG_SIZE_CALCULATION:
-  local_size[0] = local_x;
-  local_size[1] = local_y;
-  local_size[2] = local_z;
-  global_offset[0] = offset_x;
-  global_offset[1] = offset_y;
-  global_offset[2] = offset_z;
-  num_groups[0] = pocl_ceil_div_size (global_x, local_x);
-  num_groups[1] = pocl_ceil_div_size (global_y, local_y);
-  num_groups[2] = pocl_ceil_div_size (global_z, local_z);
-
+  if (!empty)
+    POCL_MSG_PRINT_INFO (
+      "Preparing kernel %s with local size %zu x %zu x %zu group "
+      "sizes %zu x %zu x %zu...\n",
+      kernel->name, local[0], local[1], local[2],
+      num_groups[0], num_groups[1], num_groups[2]);
   return CL_SUCCESS;
 }
 
@@ -374,9 +262,8 @@ pocl_kernel_collect_mem_objs (
   cl_context context,
   cl_kernel kernel,
   struct pocl_argument *src_arguments,
-  kernel_memory_use *use)
+  kernel_memory_use *use, cl_bool allow_unset)
 {
-  pocl_buffer_migration_info *migr_infos = NULL;
   cl_mem *bufs = NULL;
   cl_mem buf = NULL;
   if (kernel->meta->num_args)
@@ -389,8 +276,12 @@ pocl_kernel_collect_mem_objs (
       struct pocl_argument *al = &(src_arguments[i]);
       bufs[i] = NULL;
 
-      POCL_RETURN_ERROR_ON ((!al->is_set), CL_INVALID_KERNEL_ARGS,
-                            "The %i-th kernel argument is not set!\n", i);
+      if (!al->is_set)
+        {
+          POCL_RETURN_ERROR_ON (!allow_unset, CL_INVALID_KERNEL_ARGS,
+                                "The %i-th kernel argument is not set!\n", i);
+          continue;
+        }
 
       if (a->type == POCL_ARG_TYPE_IMAGE || a->type == POCL_ARG_TYPE_PIPE
           || (!ARGP_IS_LOCAL (a) && a->type == POCL_ARG_TYPE_POINTER
@@ -446,17 +337,9 @@ pocl_kernel_collect_mem_objs (
                                      "but arg type is not const\n");
               read_only = 1;
             }
-          if (al->is_raw_ptr)
-            {
-              cl_int status = pocl_append_buffer_usage (&migr_infos, buf, read_only);
-              if (status != CL_SUCCESS)
-                {
-                  use->migrations = migr_infos;
-                  return status;
-                }
-            }
-          else
-            migr_infos = pocl_append_unique_migration_info (migr_infos, buf, read_only);
+          cl_int status = pocl_append_buffer_usage (&use->migrations, buf, read_only);
+          if (status != CL_SUCCESS)
+            return status;
         }
     }
 
@@ -468,8 +351,13 @@ pocl_kernel_collect_mem_objs (
       pocl_raw_ptr *ptr = pocl_raw_ptr_set_begin (kernel->context->raw_ptrs);
       DL_FOREACH (ptr, ptr)
         {
-          migr_infos = pocl_append_unique_migration_info (
-            migr_infos, ptr->shadow_cl_mem, 0);
+          if (ptr->shadow_cl_mem != NULL)
+            {
+              cl_int status = pocl_append_buffer_usage (
+                  &use->migrations, ptr->shadow_cl_mem, 0);
+              if (status != CL_SUCCESS)
+                return status;
+            }
         }
     }
   else
@@ -493,11 +381,15 @@ pocl_kernel_collect_mem_objs (
             continue;
           }
 
-        migr_infos = pocl_append_unique_migration_info (
-          migr_infos, svm_ptr->shadow_cl_mem, 0);
+        if (svm_ptr->shadow_cl_mem != NULL)
+          {
+            cl_int status = pocl_append_buffer_usage (
+                &use->migrations, svm_ptr->shadow_cl_mem, 0);
+            if (status != CL_SUCCESS)
+              return status;
+          }
       }
     }
-  use->migrations = migr_infos;
   cl_int status = add_pointer_snapshot (use, kernel->svm_exec_info,
                                         (pointer_resolution){ context, NULL });
   if (status != CL_SUCCESS)
@@ -524,6 +416,8 @@ pocl_kernel_copy_args (cl_kernel kernel,
       struct pocl_argument *arg = &command->arguments[i];
       memcpy (arg, &src_arguments[i], sizeof (pocl_argument));
 
+      if (!arg->is_set)
+        arg->value = NULL;
       if (arg->value != NULL)
         {
           size_t arg_alloc_size = arg->size;
@@ -638,20 +532,12 @@ pocl_record_ndrange_kernel (cl_command_buffer_khr command_buffer,
 
   assert(cmd_ptr);
   _cl_command_node *cmd = *cmd_ptr;
-  /* TODO should this retain be done also from RemapCommandBuffer ? */
-  for (unsigned i = 0; i < kernel->meta->num_args; ++i)
-    {
-      struct pocl_argument_info *ai
-        = &cmd->command.run.kernel->meta->arg_info[i];
-      void *value = cmd->command.run.arguments[i].value;
-      if (ai->type == POCL_ARG_TYPE_SAMPLER && value != NULL)
-        POname (clRetainSampler) (*(cl_sampler *)value);
-    }
+  pocl_retain_kernel_samplers (cmd);
 
   errcode = pocl_cmdbuf_record_command (command_buffer, cmd, sync_point_p);
   if (errcode != CL_SUCCESS)
     {
-      pocl_release_recorded_kernel (cmd);
+      pocl_ndrange_node_cleanup (cmd);
       goto ERROR;
     }
 
@@ -739,8 +625,12 @@ pocl_ndrange_kernel_common (cl_command_buffer_khr command_buffer,
   POCL_RETURN_ERROR_ON (errcode != CL_SUCCESS, errcode,
                         "Error calculating wg size\n");
 
-  errcode = pocl_kernel_collect_mem_objs (realdev,
-      command_queue->context, kernel, src_arguments, &memory_use);
+  cl_bool allow_unset = realdev->cmdbuf_khr_1_0 && command_buffer != NULL
+                       && command_buffer->is_mutable
+                       && (updatable_fields & CL_MUTABLE_DISPATCH_ARGUMENTS_KHR);
+  errcode = pocl_kernel_collect_mem_objs (
+      realdev, command_queue->context, kernel, src_arguments, &memory_use,
+      allow_unset);
   if (errcode != CL_SUCCESS)
     {
       release_raw_backings (memory_use.backings);
@@ -799,6 +689,6 @@ pocl_ndrange_kernel_common (cl_command_buffer_khr command_buffer,
 ERROR:
   pocl_ndrange_node_cleanup (*cmd_ptr);
   pocl_mem_manager_free_command (*cmd_ptr);
-
+  *cmd_ptr = NULL;
   return errcode;
 }

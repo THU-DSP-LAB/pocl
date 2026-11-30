@@ -1,23 +1,28 @@
 /* SPDX-License-Identifier: MIT */
 
 #if GPIDL_CUDA_FUNCTIONAL_MODEL
+#include "pocl_mutable_dispatch.h"
 typedef struct
 {
   const char *name;
   cl_command_queue_properties required;
   cl_command_queue_properties unsupported;
   cl_device_command_buffer_capabilities_khr disabled;
+  cl_bool mutable_dispatch;
 } command_buffer_profile;
 
 static cl_int
 pocl_cuda_set_command_buffer_profile (cl_device_id device)
 {
   static const command_buffer_profile profiles[] = {
-    { "default", 0, 0, 0 },
-    { "required-profiling", CL_QUEUE_PROFILING_ENABLE, 0, 0 },
-    { "no-OOO-replay", 0, CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE, 0 },
+    { "default", 0, 0, 0, CL_TRUE },
+    { "required-profiling", CL_QUEUE_PROFILING_ENABLE, 0, 0, CL_TRUE },
+    { "no-OOO-replay", 0, CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE, 0, CL_TRUE },
     { "no-command-buffer-printf", 0, 0,
-      CL_COMMAND_BUFFER_CAPABILITY_KERNEL_PRINTF_KHR },
+      CL_COMMAND_BUFFER_CAPABILITY_KERNEL_PRINTF_KHR, CL_TRUE },
+    { "no-simultaneous", 0, 0,
+      CL_COMMAND_BUFFER_CAPABILITY_SIMULTANEOUS_USE_KHR, CL_TRUE },
+    { "mutable-disabled", 0, 0, 0, CL_FALSE },
   };
   const char *name = pocl_get_string_option ("POCL_CUDA_COMMAND_BUFFER_PROFILE",
                                              "default");
@@ -29,8 +34,14 @@ pocl_cuda_set_command_buffer_profile (cl_device_id device)
       device->cmdbuf_required_properties = profile->required;
       device->cmdbuf_supported_properties
           = device->on_host_queue_props & ~profile->unsupported;
-      device->cmdbuf_capabilities
-          = CL_COMMAND_BUFFER_CAPABILITY_KERNEL_PRINTF_KHR & ~profile->disabled;
+      device->cmdbuf_capabilities = CL_COMMAND_BUFFER_CAPABILITY_KERNEL_PRINTF_KHR;
+      if (profile->mutable_dispatch)
+        {
+          device->cmdbuf_capabilities |= CL_COMMAND_BUFFER_CAPABILITY_SIMULTANEOUS_USE_KHR;
+          device->cmdbuf_mutable_dispatch_capabilities
+              = POCL_MUTABLE_DISPATCH_ALL_FIELDS;
+        }
+      device->cmdbuf_capabilities &= ~profile->disabled;
       return CL_SUCCESS;
     }
   POCL_RETURN_ERROR (CL_INVALID_VALUE,
@@ -76,6 +87,8 @@ pocl_cuda_setup_optional_extensions (cl_device_id device,
     device->binary_semaphores ? " " CL_KHR_SEMAPHORE_EXTENSION_NAME : "",
     device->bda_single_device ? " " CL_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME : "",
     device->cmdbuf_khr_1_0 ? " " CL_KHR_COMMAND_BUFFER_EXTENSION_NAME : "",
+    device->cmdbuf_mutable_dispatch_capabilities
+        ? " " CL_KHR_COMMAND_BUFFER_MUTABLE_DISPATCH_EXTENSION_NAME : "",
   };
   data->optional_extensions = pocl_strcatdup_v (
       sizeof (extensions) / sizeof (extensions[0]), extensions);

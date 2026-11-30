@@ -1981,8 +1981,13 @@ pocl_setup_extensions_with_version (cl_device_id dev)
 
   if (dev->cmdbuf_khr_1_0)
     for (unsigned i = 0; i < ret; ++i)
-      if (strcmp (tmp[i].name, CL_KHR_COMMAND_BUFFER_EXTENSION_NAME) == 0)
-        tmp[i].version = CL_KHR_COMMAND_BUFFER_EXTENSION_VERSION;
+      {
+        if (strcmp (tmp[i].name, CL_KHR_COMMAND_BUFFER_EXTENSION_NAME) == 0)
+          tmp[i].version = CL_KHR_COMMAND_BUFFER_EXTENSION_VERSION;
+        if (strcmp (tmp[i].name,
+                    CL_KHR_COMMAND_BUFFER_MUTABLE_DISPATCH_EXTENSION_NAME) == 0)
+          tmp[i].version = CL_KHR_COMMAND_BUFFER_MUTABLE_DISPATCH_EXTENSION_VERSION;
+      }
 
   dev->num_extensions_with_version = ret;
   dev->extensions_with_version = tmp;

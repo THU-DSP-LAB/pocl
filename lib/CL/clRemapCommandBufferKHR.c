@@ -40,6 +40,11 @@ POname (clRemapCommandBufferKHR) (cl_command_buffer_khr command_buffer,
   int errcode = 0;
   cl_command_buffer_khr new_cmdbuf = NULL;
 
+  POCL_GOTO_ERROR_COND (!IS_CL_OBJECT_VALID (command_buffer),
+                        CL_INVALID_COMMAND_BUFFER_KHR);
+  POCL_GOTO_ERROR_COND (command_buffer->queues[0]->device->cmdbuf_khr_1_0,
+                        CL_INVALID_OPERATION);
+
   if ((errcode = pocl_cmdbuf_validate_queue_list (num_queues, queues))
       != CL_SUCCESS)
     {

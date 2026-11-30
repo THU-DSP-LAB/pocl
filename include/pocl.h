@@ -598,6 +598,10 @@ struct _cl_command_node
   /* back pointer to the command buffer, when this command is recorded
    * in a cl_khr_command_buffer. NULL for other (non-buffered) commands */
   cl_command_buffer_khr cmd_buffer;
+  struct pocl_mutable_dispatch *mutable_dispatch;
+  _cl_command_node *mutable_handle_next;
+  cl_bool mutable_handle_registered;
+  cl_bool retains_kernel_samplers;
 };
 
 /**

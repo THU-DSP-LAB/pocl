@@ -33,9 +33,9 @@ uint get_nvvm_tid_x();
 uint get_nvvm_tid_y();
 uint get_nvvm_tid_z();
 
-extern uint _global_offset_x;
-extern uint _global_offset_y;
-extern uint _global_offset_z;
+extern size_t _global_offset_x;
+extern size_t _global_offset_y;
+extern size_t _global_offset_z;
 
 extern uint _enqueued_local_size_x;
 extern uint _enqueued_local_size_y;
@@ -49,13 +49,13 @@ get_global_id(unsigned int dimindx)
 {
   switch(dimindx)
     {
-    case 0: return _enqueued_local_size_x
+    case 0: return (size_t)_enqueued_local_size_x
                    * (get_nvvm_ctaid_x() + _group_offset_x)
                    + get_nvvm_tid_x() + _global_offset_x;
-    case 1: return _enqueued_local_size_y
+    case 1: return (size_t)_enqueued_local_size_y
                    * (get_nvvm_ctaid_y() + _group_offset_y)
                    + get_nvvm_tid_y() + _global_offset_y;
-    case 2: return _enqueued_local_size_z
+    case 2: return (size_t)_enqueued_local_size_z
                    * (get_nvvm_ctaid_z() + _group_offset_z)
                    + get_nvvm_tid_z() + _global_offset_z;
     default: return 0;

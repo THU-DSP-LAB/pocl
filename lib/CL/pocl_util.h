@@ -158,7 +158,7 @@ POCL_EXPORT
 int pocl_release_mem_host_ptr (cl_mem mem);
 
 void pocl_ndrange_node_cleanup (_cl_command_node *node);
-void pocl_release_recorded_kernel (_cl_command_node *node);
+void pocl_retain_kernel_samplers (_cl_command_node *node);
 void pocl_discard_unqueued_command (_cl_command_node *node);
 
 /* does several sanity checks on buffer & given memory region */

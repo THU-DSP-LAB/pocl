@@ -1064,23 +1064,29 @@ pocl_ndrange_node_cleanup (_cl_command_node *node)
   cl_kernel kernel = node->command.run.kernel;
   if (node->command.run.arguments != NULL)
     for (cl_uint i = 0; i < kernel->meta->num_args; ++i)
-      pocl_aligned_free (node->command.run.arguments[i].value);
+      {
+        void *value = node->command.run.arguments[i].value;
+        if (node->retains_kernel_samplers && value != NULL
+            && kernel->meta->arg_info[i].type == POCL_ARG_TYPE_SAMPLER)
+          POname (clReleaseSampler) (*(cl_sampler *)value);
+        pocl_aligned_free (value);
+      }
   POCL_MEM_FREE (node->command.run.arguments);
   if (kernel != NULL)
     POname (clReleaseKernel) (kernel);
 }
 
 void
-pocl_release_recorded_kernel (_cl_command_node *node)
+pocl_retain_kernel_samplers (_cl_command_node *node)
 {
   cl_kernel kernel = node->command.run.kernel;
   for (cl_uint i = 0; i < kernel->meta->num_args; ++i)
     {
       void *value = node->command.run.arguments[i].value;
       if (kernel->meta->arg_info[i].type == POCL_ARG_TYPE_SAMPLER && value != NULL)
-        POname (clReleaseSampler) (*(cl_sampler *)value);
+        POname (clRetainSampler) (*(cl_sampler *)value);
     }
-  pocl_ndrange_node_cleanup (node);
+  node->retains_kernel_samplers = CL_TRUE;
 }
 
 
@@ -1845,6 +1851,8 @@ pocl_copy_command_node (_cl_command_node *dst_node, _cl_command_node *src_node)
                                            &dst_node->command.run);
       if (errcode != CL_SUCCESS)
         return CL_OUT_OF_HOST_MEMORY;
+      if (src_node->retains_kernel_samplers)
+        pocl_retain_kernel_samplers (dst_node);
       break;
 
     case CL_COMMAND_FILL_BUFFER:

@@ -171,7 +171,8 @@ pocl_cuda_bind_implicit_arguments (const pocl_cuda_argument_context *context,
   pocl_cuda_copy_launch_dimensions (context, frame);
   size_t index = frame->abi_count;
   frame->params[index++] = &frame->work_dim;
-  index = pocl_cuda_bind_triplet (frame, index, frame->global_offsets);
+  for (unsigned i = 0; i < 3; ++i)
+    frame->params[index++] = &frame->global_offsets[i];
   index = pocl_cuda_bind_triplet (frame, index, frame->global_sizes);
   index = pocl_cuda_bind_triplet (frame, index, frame->total_groups);
   index = pocl_cuda_bind_triplet (frame, index, frame->enqueued_local_sizes);

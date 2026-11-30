@@ -33,6 +33,7 @@ typedef struct
   cl_command_buffer_flags_khr flags;
   cl_mutable_dispatch_asserts_khr asserts;
   cl_uint count;
+  cl_bool has_asserts;
 } creation_properties;
 
 static cl_int
@@ -82,7 +83,7 @@ read_creation_properties (creation_properties *parsed,
       = CL_COMMAND_BUFFER_SIMULTANEOUS_USE_KHR | CL_COMMAND_BUFFER_MUTABLE_KHR;
   const cl_mutable_dispatch_asserts_khr valid_asserts
       = CL_MUTABLE_DISPATCH_ASSERT_NO_ADDITIONAL_WORK_GROUPS_KHR;
-  cl_bool found_flags = CL_FALSE, found_asserts = CL_FALSE;
+  cl_bool found_flags = CL_FALSE;
   for (; list != NULL && list[0] != 0; list += 2)
     {
       switch (list[0])
@@ -94,9 +95,9 @@ read_creation_properties (creation_properties *parsed,
           parsed->flags = list[1];
           break;
         case CL_COMMAND_BUFFER_MUTABLE_DISPATCH_ASSERTS_KHR:
-          if (found_asserts || (list[1] & ~valid_asserts))
+          if (parsed->has_asserts || (list[1] & ~valid_asserts))
             return CL_INVALID_VALUE;
-          found_asserts = CL_TRUE;
+          parsed->has_asserts = CL_TRUE;
           parsed->asserts = list[1];
           break;
         default:
@@ -119,7 +120,7 @@ validate_creation_flags (cl_device_id device,
       && !(device->cmdbuf_capabilities
            & CL_COMMAND_BUFFER_CAPABILITY_SIMULTANEOUS_USE_KHR))
     return CL_INVALID_PROPERTY;
-  if (device->cmdbuf_khr_1_0 && parsed->asserts != 0
+  if (device->cmdbuf_khr_1_0 && parsed->has_asserts
       && device->cmdbuf_mutable_dispatch_capabilities == 0)
     return CL_INVALID_PROPERTY;
   return CL_SUCCESS;

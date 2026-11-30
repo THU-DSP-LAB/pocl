@@ -157,19 +157,6 @@ static const cl_version pocl_numeric_version
                        POCL_PLATFORM_VERSION_MINOR,
                        POCL_PLATFORM_VERSION_PATCH);
 
-static int
-platform_supports_device_extension (cl_platform_id platform, const char *name)
-{
-  if (pocl_init_devices (platform) != CL_SUCCESS)
-    return 0;
-  cl_device_id device;
-  LL_FOREACH_ATOMIC (pocl_devices, device)
-    if (device->available != NULL && *device->available && device->extensions != NULL
-        && strstr (device->extensions, name) != NULL)
-      return 1;
-  return 0;
-}
-
 static const cl_name_version device_extensions[] = {
   { CL_KHR_SEMAPHORE_EXTENSION_VERSION, CL_KHR_SEMAPHORE_EXTENSION_NAME },
   { CL_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_VERSION, CL_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME }
@@ -190,7 +177,7 @@ collect_platform_extensions (cl_platform_id platform)
   platform_extensions result = { .count = pocl_platform_extensions_num };
   memcpy (result.versions, pocl_platform_extensions, sizeof (pocl_platform_extensions));
   for (size_t i = 0; i < sizeof (device_extensions) / sizeof (device_extensions[0]); ++i)
-    if (platform_supports_device_extension (platform, device_extensions[i].name))
+    if (pocl_platform_has_device_extension (platform, device_extensions[i].name))
       result.versions[result.count++] = device_extensions[i];
   return result;
 }
@@ -277,7 +264,7 @@ POname(clGetPlatformInfo)(cl_platform_id   platform,
 
     case CL_PLATFORM_SEMAPHORE_TYPES_KHR:
       POCL_RETURN_ERROR_COND (
-          !platform_supports_device_extension (platform, CL_KHR_SEMAPHORE_EXTENSION_NAME),
+          !pocl_platform_has_device_extension (platform, CL_KHR_SEMAPHORE_EXTENSION_NAME),
           CL_INVALID_VALUE);
       POCL_RETURN_GETINFO (cl_semaphore_type_khr, CL_SEMAPHORE_TYPE_BINARY_KHR);
 
@@ -289,6 +276,9 @@ POname(clGetPlatformInfo)(cl_platform_id   platform,
 
     /* cl_khr_command_buffer_multi_device */
     case CL_PLATFORM_COMMAND_BUFFER_CAPABILITIES_KHR:
+      if (!pocl_platform_has_device_extension (
+              platform, CL_KHR_COMMAND_BUFFER_MULTI_DEVICE_EXTENSION_NAME))
+        return CL_INVALID_VALUE;
 #ifdef ENABLE_CONFORMANCE
       POCL_RETURN_GETINFO (cl_platform_command_buffer_capabilities_khr, 0);
 #else

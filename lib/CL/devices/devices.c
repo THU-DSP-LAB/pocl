@@ -132,6 +132,29 @@ uint64_t pocl_num_devices = 0;
 #define INIT_DEV(ARG) pocl_##ARG##_init_device_ops
 #endif
 
+static cl_bool
+device_has_extension (cl_device_id device, const char *name)
+{
+  if (device->available == NULL || !*device->available)
+    return CL_FALSE;
+  for (cl_uint i = 0; i < device->num_extensions_with_version; ++i)
+    if (strcmp (device->extensions_with_version[i].name, name) == 0)
+      return CL_TRUE;
+  return CL_FALSE;
+}
+
+cl_bool
+pocl_platform_has_device_extension (cl_platform_id platform, const char *name)
+{
+  if (pocl_init_devices (platform) != CL_SUCCESS)
+    return CL_FALSE;
+  cl_device_id device;
+  LL_FOREACH_ATOMIC (pocl_devices, device)
+    if (device_has_extension (device, name))
+      return CL_TRUE;
+  return CL_FALSE;
+}
+
 const char *
 pocl_get_device_name (unsigned index)
 {

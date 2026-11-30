@@ -111,7 +111,8 @@ POname (clCloneKernel) (cl_kernel source_kernel,
 
           offset += type_size;
 
-          kernel->dyn_arguments[i].value = kernel->dyn_argument_offsets[i];
+          if (source_kernel->dyn_arguments[i].value != NULL)
+            kernel->dyn_arguments[i].value = kernel->dyn_argument_offsets[i];
         }
       assert (offset == kernel->meta->total_argument_storage_size);
     }

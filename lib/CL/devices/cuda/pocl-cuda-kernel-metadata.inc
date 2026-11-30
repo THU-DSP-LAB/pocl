@@ -81,7 +81,7 @@ pocl_cuda_create_kernel_data (cl_program program, cl_kernel kernel,
   pocl_cuda_kernel_data_t *kdata = meta->data[device_i];
   if (kdata != NULL)
     {
-      ++kdata->refcount;
+      POCL_ATOMIC_INC (kdata->refcount);
       return CL_SUCCESS;
     }
   pocl_cuda_kernel_limits limits;
@@ -130,8 +130,7 @@ pocl_cuda_free_kernel (cl_device_id device, cl_program program,
       = (pocl_cuda_kernel_data_t *)meta->data[device_i];
   if (kdata != NULL)
     {
-      --kdata->refcount;
-      if (kdata->refcount == 0)
+      if (POCL_ATOMIC_DEC (kdata->refcount) == 0)
         {
           POCL_MEM_FREE (kdata->alignments);
           POCL_MEM_FREE (kdata);

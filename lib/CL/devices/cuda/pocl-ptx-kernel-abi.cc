@@ -112,7 +112,7 @@ void handleGetWorkDim(llvm::Module *Module) {
 }
 
 void handleGetGlobalOffset(llvm::Module *Module) {
-  llvm::Type *Type = llvm::Type::getInt32Ty(Module->getContext());
+  llvm::Type *Type = Module->getDataLayout().getIntPtrType(Module->getContext());
   replaceGlobalsWithArguments(
       Module, {"_global_offset_x", "_global_offset_y", "_global_offset_z"},
       std::vector<llvm::Type *>(3, Type));
