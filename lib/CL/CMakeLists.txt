@@ -210,6 +210,9 @@ set(POCL_LIB_SOURCES  "clCreateContextFromType.c"
                    "pocl_tensor_util.h" "pocl_tensor_util.c"
                    "pocl_binary.c" "pocl_opengl.c" "pocl_cq_profiling.c"
                    "pocl_cmdbuf.h" "pocl_cmdbuf.c"
+                   "pocl_cmdbuf_replay.h" "pocl_cmdbuf_replay.c"
+                   "pocl_cmdbuf_migrate.h" "pocl_cmdbuf_migrate.c"
+                   "pocl_cmdbuf_queue.h" "pocl_cmdbuf_queue.c"
                    # platform dep
                    "pocl_timing.h" "pocl_threads.h" "pocl_file_util.h"
                    # dbks

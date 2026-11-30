@@ -1979,6 +1979,11 @@ pocl_setup_extensions_with_version (cl_device_id dev)
   unsigned ret = pocl_space_delim_string_to_cl_name_version_array (
       &tmp, dev->extensions, OPENCL_EXTENSIONS, OPENCL_EXTENSIONS_NUM);
 
+  if (dev->cmdbuf_khr_1_0)
+    for (unsigned i = 0; i < ret; ++i)
+      if (strcmp (tmp[i].name, CL_KHR_COMMAND_BUFFER_EXTENSION_NAME) == 0)
+        tmp[i].version = CL_KHR_COMMAND_BUFFER_EXTENSION_VERSION;
+
   dev->num_extensions_with_version = ret;
   dev->extensions_with_version = tmp;
 }

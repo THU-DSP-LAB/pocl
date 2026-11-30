@@ -24,6 +24,7 @@
 #include "pocl.h"
 #include "pocl_cl.h"
 #include "pocl_cmdbuf.h"
+#include "pocl_cmdbuf_replay.h"
 #include "pocl_mem_management.h"
 #include "pocl_util.h"
 
@@ -46,6 +47,18 @@ POname (clEnqueueCommandBufferKHR) (cl_uint num_queues,
 
   POCL_RETURN_ERROR_COND ((command_buffer->queues == NULL),
                           CL_INVALID_COMMAND_BUFFER_KHR);
+
+  if (command_buffer->queues[0]->device->cmdbuf_khr_1_0)
+    {
+      const pocl_cmdbuf_submission submission = {
+        .queue_count = num_queues,
+        .queues = queues,
+        .wait_list = { .count = num_events_in_wait_list,
+                       .events = event_wait_list },
+        .output = event_p,
+      };
+      return pocl_enqueue_command_buffer_replay (command_buffer, &submission);
+    }
 
   cl_uint num_used_queues = command_buffer->num_queues;
   const cl_command_queue *used_queues = command_buffer->queues;

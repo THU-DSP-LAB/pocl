@@ -167,6 +167,7 @@ typedef struct pocl_cuda_event_data_s
   CUevent end;
   int events_ready;
   pthread_cond_t event_cond;
+  int submit_requested;
   int scheduled;
   int use_threads;
 } pocl_cuda_event_data_t;
@@ -206,7 +207,7 @@ typedef struct pocl_cuda_device_data_s
   pocl_cuda_program_data_t cudnn_builtin_kernels_program;
   int cuda_builtin_kernels_built;
 
-  char *wave3b_extensions;
+  char *optional_extensions;
 } pocl_cuda_device_data_t;
 
 extern uint64_t pocl_num_devices;
@@ -218,6 +219,7 @@ extern uint64_t pocl_num_devices;
 #include "pocl-cuda-launch-types.h"
 
 #include "pocl-cuda-target.inc"
+#include "pocl-cuda-extensions.inc"
 #include "pocl-cuda-device.inc"
 #include "pocl-cuda-memory.inc"
 #include "pocl-cuda-transfer.inc"
@@ -246,6 +248,7 @@ pocl_cuda_init_device_ops (struct pocl_device_ops *ops)
   ops->alloc_mem_obj_at_create = 1;
   ops->free = pocl_cuda_free;
 
+  ops->prepare_event = pocl_cuda_prepare_event;
   ops->submit = pocl_cuda_submit;
   ops->notify = pocl_cuda_notify;
   ops->broadcast = pocl_broadcast;

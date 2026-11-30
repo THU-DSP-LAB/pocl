@@ -123,6 +123,17 @@ pocl_create_command_struct (_cl_command_node **cmd,
 
 int pocl_create_event_sync (cl_event notifier_event, cl_event waiting_event);
 
+typedef struct
+{
+  event_node *notifier;
+  event_node *waiter;
+} pocl_event_sync_storage;
+
+cl_int pocl_reserve_event_sync (pocl_event_sync_storage *storage);
+void pocl_free_event_sync (pocl_event_sync_storage *storage);
+void pocl_commit_event_sync (cl_event notifier_event, cl_event waiting_event,
+                             pocl_event_sync_storage *storage);
+
 int pocl_preallocate_buffers (cl_device_id dev,
                               pocl_buffer_migration_info *migration_infos);
 
@@ -147,6 +158,8 @@ POCL_EXPORT
 int pocl_release_mem_host_ptr (cl_mem mem);
 
 void pocl_ndrange_node_cleanup (_cl_command_node *node);
+void pocl_release_recorded_kernel (_cl_command_node *node);
+void pocl_discard_unqueued_command (_cl_command_node *node);
 
 /* does several sanity checks on buffer & given memory region */
 int pocl_buffer_boundcheck(cl_mem buffer, size_t offset, size_t size);

@@ -71,6 +71,11 @@ pocl_cmdbuf_validate_common_handles (cl_command_buffer_khr command_buffer,
                                      cl_command_queue *command_queue,
                                      cl_mutable_command_khr *mutable_handle);
 
+cl_int pocl_cmdbuf_validate_non_dispatch_properties (
+    cl_command_buffer_khr command_buffer,
+    const cl_command_properties_khr *properties,
+    const cl_mutable_command_khr *mutable_handle);
+
 #ifdef __cplusplus
 }
 #endif

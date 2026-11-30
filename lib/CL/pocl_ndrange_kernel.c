@@ -513,8 +513,8 @@ pocl_kernel_copy_args (cl_kernel kernel,
 {
   /* Copy the currently set kernel arguments because the same kernel
      object can be reused for new launches with different arguments. */
-  command->arguments = (struct pocl_argument *)malloc (
-      (kernel->meta->num_args) * sizeof (struct pocl_argument));
+  command->arguments = calloc (kernel->meta->num_args,
+                               sizeof (*command->arguments));
 
   if (command->arguments == NULL && kernel->meta->num_args > 0)
     return CL_OUT_OF_HOST_MEMORY;
@@ -538,7 +538,8 @@ pocl_kernel_copy_args (cl_kernel kernel,
             arg_alloc_size = arg_alignment;
 
           arg->value = pocl_aligned_malloc (arg_alignment, arg_alloc_size);
-          POCL_RETURN_ERROR_COND ((arg->value == NULL), CL_OUT_OF_HOST_MEMORY);
+          if (arg->value == NULL)
+            return CL_OUT_OF_HOST_MEMORY;
           memcpy (arg->value, src_arguments[i].value, arg->size);
         }
     }
@@ -642,13 +643,17 @@ pocl_record_ndrange_kernel (cl_command_buffer_khr command_buffer,
     {
       struct pocl_argument_info *ai
         = &cmd->command.run.kernel->meta->arg_info[i];
-      if (ai->type == POCL_ARG_TYPE_SAMPLER)
-        POname (clRetainSampler) (cmd->command.run.arguments[i].value);
+      void *value = cmd->command.run.arguments[i].value;
+      if (ai->type == POCL_ARG_TYPE_SAMPLER && value != NULL)
+        POname (clRetainSampler) (*(cl_sampler *)value);
     }
 
   errcode = pocl_cmdbuf_record_command (command_buffer, cmd, sync_point_p);
   if (errcode != CL_SUCCESS)
-    goto ERROR;
+    {
+      pocl_release_recorded_kernel (cmd);
+      goto ERROR;
+    }
 
   return CL_SUCCESS;
 

@@ -89,21 +89,7 @@ POname (clReleaseCommandBufferKHR) (cl_command_buffer_khr command_buffer)
           switch (cmd->type)
             {
             case CL_COMMAND_NDRANGE_KERNEL:
-              for (unsigned i = 0; i < cmd->command.run.kernel->meta->num_args;
-                   ++i)
-                {
-                  struct pocl_argument *a
-                      = &cmd->command.run.kernel->dyn_arguments[i];
-                  struct pocl_argument_info *ai
-                      = &cmd->command.run.kernel->meta->arg_info[i];
-                  if (ai->type == POCL_ARG_TYPE_SAMPLER)
-                    POname (clReleaseSampler) (
-                        cmd->command.run.arguments[i].value);
-                  else if (cmd->command.run.arguments[i].value != NULL)
-                    pocl_aligned_free (cmd->command.run.arguments[i].value);
-                }
-              POname (clReleaseKernel) (cmd->command.run.kernel);
-              POCL_MEM_FREE (cmd->command.run.arguments);
+              pocl_release_recorded_kernel (cmd);
               break;
             case CL_COMMAND_COPY_BUFFER:
             case CL_COMMAND_COPY_BUFFER_RECT:
@@ -134,9 +120,11 @@ POname (clReleaseCommandBufferKHR) (cl_command_buffer_khr command_buffer)
           cmd = next;
         }
 
+      POCL_DESTROY_LOCK (command_buffer->mutex);
       POCL_DESTROY_OBJECT (command_buffer);
       POCL_MEM_FREE (command_buffer->queues);
       POCL_MEM_FREE (command_buffer->properties);
+      POCL_MEM_FREE (command_buffer->sync_points);
       POCL_MEM_FREE (command_buffer->data);
       POCL_MEM_FREE (command_buffer);
     }

@@ -62,8 +62,11 @@ pocl_cuda_submit_node (_cl_command_node *node, cl_command_queue cq, int locked)
   /* Create and record event for command start if profiling enabled */
   if (node->sync.event.event->profiling_available)
     {
-      result = cuEventCreate (&event_data->start, CU_EVENT_DEFAULT);
-      CUDA_CHECK_ABORT (result, "cuEventCreate");
+      if (event_data->start == NULL)
+        {
+          result = cuEventCreate (&event_data->start, CU_EVENT_DEFAULT);
+          CUDA_CHECK_ABORT (result, "cuEventCreate");
+        }
       result = cuEventRecord (event_data->start, stream);
       CUDA_CHECK_ABORT (result, "cuEventRecord");
     }
@@ -199,6 +202,7 @@ pocl_cuda_submit_node (_cl_command_node *node, cl_command_queue cq, int locked)
 
     case CL_COMMAND_SEMAPHORE_SIGNAL_KHR:
     case CL_COMMAND_SEMAPHORE_WAIT_KHR:
+    case CL_COMMAND_COMMAND_BUFFER_KHR:
     case CL_COMMAND_MARKER:
     case CL_COMMAND_BARRIER:
       break;
@@ -259,11 +263,14 @@ pocl_cuda_submit_node (_cl_command_node *node, cl_command_queue cq, int locked)
     }
 
   /* Create and record event for command end */
-  if (node->sync.event.event->profiling_available)
-    result = cuEventCreate (&event_data->end, CU_EVENT_DEFAULT);
-  else
-    result = cuEventCreate (&event_data->end, CU_EVENT_DISABLE_TIMING);
-  CUDA_CHECK_ABORT (result, "cuEventCreate");
+  if (event_data->end == NULL)
+    {
+      const unsigned flags = event->profiling_available
+                                 ? CU_EVENT_DEFAULT
+                                 : CU_EVENT_DISABLE_TIMING;
+      result = cuEventCreate (&event_data->end, flags);
+      CUDA_CHECK_ABORT (result, "cuEventCreate");
+    }
   result = cuEventRecord (event_data->end, stream);
   CUDA_CHECK_ABORT (result, "cuEventRecord");
 

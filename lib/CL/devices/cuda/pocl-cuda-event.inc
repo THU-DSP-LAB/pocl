@@ -4,7 +4,7 @@ static void
 pocl_cuda_schedule_ready (cl_event event)
 {
   pocl_cuda_event_data_t *data = event->data;
-  if (!data || !data->use_threads || data->scheduled
+  if (!data || !data->use_threads || !data->submit_requested || data->scheduled
       || event->wait_list || event->command == NULL)
     return;
   if (pocl_is_semaphore_command (event->command_type)
@@ -19,28 +19,74 @@ pocl_cuda_schedule_ready (cl_event event)
   PTHREAD_CHECK (pthread_mutex_unlock (&queue_data->lock));
 }
 
-void
-pocl_cuda_submit (_cl_command_node *node, cl_command_queue cq)
+static cl_int
+pocl_cuda_allocate_event_data (cl_event event)
 {
-  /* Allocate CUDA event data */
-  pocl_cuda_event_data_t *p
-      = (pocl_cuda_event_data_t *)calloc (1, sizeof (pocl_cuda_event_data_t));
-  POCL_ATOMIC_STORE (node->sync.event.event->data, p);
-  pocl_cuda_queue_data_t *queue_data = (pocl_cuda_queue_data_t *)cq->data;
-  p->use_threads = queue_data->use_threads;
+  if (event->data != NULL)
+    return CL_SUCCESS;
 
-  if (p->use_threads)
+  pocl_cuda_event_data_t *data = calloc (1, sizeof (*data));
+  if (data == NULL)
+    return CL_OUT_OF_HOST_MEMORY;
+
+  pocl_cuda_queue_data_t *queue_data = event->queue->data;
+  data->use_threads = queue_data->use_threads;
+  if (data->use_threads && pthread_cond_init (&data->event_cond, NULL) != 0)
     {
+      free (data);
+      return CL_OUT_OF_RESOURCES;
+    }
+  POCL_ATOMIC_STORE (event->data, data);
+  return CL_SUCCESS;
+}
 
-      PTHREAD_CHECK (pthread_cond_init (&p->event_cond, NULL));
-      pocl_cuda_schedule_ready (node->sync.event.event);
-      POCL_UNLOCK_OBJ (node->sync.event.event);
+static cl_int
+pocl_cuda_prepare_event (cl_event event)
+{
+  cl_int status = pocl_cuda_allocate_event_data (event);
+  if (status != CL_SUCCESS)
+    return status;
+  pocl_cuda_event_data_t *data = event->data;
+  const pocl_cuda_queue_data_t *queue_data = event->queue->data;
+  CUresult result = cuCtxSetCurrent (queue_data->context);
+  if (CUDA_CHECK_ERROR (result, "cuCtxSetCurrent"))
+    return CL_OUT_OF_RESOURCES;
+  if (event->profiling_available)
+    {
+      result = cuEventCreate (&data->start, CU_EVENT_DEFAULT);
+      if (CUDA_CHECK_ERROR (result, "cuEventCreate"))
+        return CL_OUT_OF_RESOURCES;
+    }
+  const unsigned flags = event->profiling_available
+                             ? CU_EVENT_DEFAULT
+                             : CU_EVENT_DISABLE_TIMING;
+  result = cuEventCreate (&data->end, flags);
+  return CUDA_CHECK_ERROR (result, "cuEventCreate") ? CL_OUT_OF_RESOURCES
+                                                    : CL_SUCCESS;
+}
+
+void
+pocl_cuda_submit (_cl_command_node *node, cl_command_queue queue)
+{
+  cl_event event = node->sync.event.event;
+  cl_int status = pocl_cuda_allocate_event_data (event);
+  if (status != CL_SUCCESS)
+    {
+      POCL_UNLOCK_OBJ (event);
+      POCL_UPDATE_EVENT_FAILED_MSG (status, event, "CUDA event allocation failed");
+      return;
+    }
+  pocl_cuda_event_data_t *data = event->data;
+  data->submit_requested = 1;
+  if (data->use_threads)
+    {
+      pocl_cuda_schedule_ready (event);
+      POCL_UNLOCK_OBJ (event);
     }
   else
     {
-      /* Submit command in this thread */
-      cuCtxSetCurrent (((pocl_cuda_device_data_t *)cq->device->data)->context);
-      pocl_cuda_submit_node (node, cq, 1);
+      cuCtxSetCurrent (((pocl_cuda_device_data_t *)queue->device->data)->context);
+      pocl_cuda_submit_node (node, queue, 1);
     }
 }
 
@@ -145,7 +191,7 @@ pocl_cuda_notify_event_finished (cl_event event)
 {
   pocl_cuda_event_data_t *e_d = (pocl_cuda_event_data_t *)event->data;
 
-  if (e_d->use_threads)
+  if (e_d != NULL && e_d->use_threads)
     PTHREAD_CHECK (pthread_cond_broadcast (&e_d->event_cond));
 }
 
@@ -154,7 +200,7 @@ pocl_cuda_wait_event (cl_device_id device, cl_event event)
 {
   pocl_cuda_event_data_t *e_d = (pocl_cuda_event_data_t *)event->data;
 
-  if (e_d->use_threads)
+  if (e_d != NULL && e_d->use_threads)
     {
       /* Wait until background thread marks command as complete */
       POCL_LOCK_OBJ (event);
@@ -181,9 +227,10 @@ pocl_cuda_free_event_data (cl_event event)
           = (pocl_cuda_event_data_t *)event->data;
       if (event_data->use_threads)
         PTHREAD_CHECK (pthread_cond_destroy (&event_data->event_cond));
-      if (event->profiling_available)
+      if (event_data->start != NULL)
         cuEventDestroy (event_data->start);
-      cuEventDestroy (event_data->end);
+      if (event_data->end != NULL)
+        cuEventDestroy (event_data->end);
       free (event->data);
     }
 }

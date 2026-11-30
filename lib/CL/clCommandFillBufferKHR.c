@@ -23,6 +23,7 @@
 
 #include "pocl_cl.h"
 #include "pocl_cmdbuf.h"
+#include "pocl_util.h"
 #include "pocl_mem_management.h"
 #include "pocl_shared.h"
 
@@ -38,6 +39,10 @@ POname (clCommandFillBufferKHR) (
 {
   cl_int errcode = pocl_cmdbuf_validate_common_handles (
     command_buffer, &command_queue, mutable_handle);
+  if (errcode != CL_SUCCESS)
+    return errcode;
+  errcode = pocl_cmdbuf_validate_non_dispatch_properties (
+      command_buffer, properties, mutable_handle);
   if (errcode != CL_SUCCESS)
     return errcode;
   SETUP_MUTABLE_HANDLE;
@@ -58,6 +63,7 @@ POname (clCommandFillBufferKHR) (
   return CL_SUCCESS;
 
 ERROR:
+  pocl_aligned_free ((*mutable_handle)->command.memfill.pattern);
   pocl_mem_manager_free_command (*mutable_handle);
   return errcode;
 }

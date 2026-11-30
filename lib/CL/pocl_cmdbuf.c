@@ -28,6 +28,87 @@
 
 #include "pocl_cmdbuf.h"
 
+/* Public sync points belong to one command buffer. Replay uses dense,
+ * one-based indexes independently of which commands returned public tokens. */
+static cl_uint
+sync_point_index (cl_command_buffer_khr buffer, cl_sync_point_khr token)
+{
+  size_t begin = 0, end = buffer->num_public_sync_points;
+  while (begin < end)
+    {
+      size_t mid = begin + (end - begin) / 2;
+      const pocl_cmdbuf_sync_point point = buffer->sync_points[mid];
+      if (point.token == token)
+        return point.index;
+      if (point.token < token)
+        begin = mid + 1;
+      else
+        end = mid;
+    }
+  return 0;
+}
+
+static cl_int
+translate_sync_points (cl_command_buffer_khr buffer, cl_uint count,
+                       cl_sync_point_khr *points)
+{
+  if (!buffer->queues[0]->device->cmdbuf_khr_1_0)
+    return pocl_check_syncpoint_wait_list (buffer, count, points);
+
+  cl_int status = CL_SUCCESS;
+  POCL_LOCK (buffer->mutex);
+  for (cl_uint i = 0; i < count; ++i)
+    {
+      cl_uint index = sync_point_index (buffer, points[i]);
+      if (index == 0)
+        {
+          status = CL_INVALID_SYNC_POINT_WAIT_LIST_KHR;
+          break;
+        }
+      points[i] = index;
+    }
+  POCL_UNLOCK (buffer->mutex);
+  return status;
+}
+
+static cl_int
+reserve_sync_point (cl_command_buffer_khr buffer)
+{
+  if (buffer->num_public_sync_points < buffer->sync_point_capacity)
+    return CL_SUCCESS;
+  const size_t initial_capacity = 8;
+  const size_t max_capacity = SIZE_MAX / sizeof (*buffer->sync_points);
+  size_t capacity = min (max_capacity, (size_t)CL_UINT_MAX);
+  if (buffer->sync_point_capacity <= capacity / 2)
+    capacity = max (initial_capacity, 2 * buffer->sync_point_capacity);
+  if (capacity <= buffer->sync_point_capacity)
+    return CL_OUT_OF_RESOURCES;
+  pocl_cmdbuf_sync_point *points
+      = realloc (buffer->sync_points, capacity * sizeof (*points));
+  if (points == NULL)
+    return CL_OUT_OF_HOST_MEMORY;
+  buffer->sync_points = points;
+  buffer->sync_point_capacity = capacity;
+  return CL_SUCCESS;
+}
+
+static cl_int
+add_public_sync_point (cl_command_buffer_khr buffer, cl_sync_point_khr *token)
+{
+  static uint64_t next_token;
+  cl_int status = reserve_sync_point (buffer);
+  if (status != CL_SUCCESS)
+    return status;
+  uint64_t id = POCL_ATOMIC_INC (next_token);
+  if (id > CL_UINT_MAX)
+    return CL_OUT_OF_RESOURCES;
+  const pocl_cmdbuf_sync_point entry = { .token = (cl_sync_point_khr)id,
+                                        .index = buffer->num_syncpoints + 1 };
+  buffer->sync_points[buffer->num_public_sync_points++] = entry;
+  *token = entry.token;
+  return CL_SUCCESS;
+}
+
 cl_int
 pocl_cmdbuf_create_command (_cl_command_node **cmd,
                             cl_command_buffer_khr command_buffer,
@@ -37,10 +118,9 @@ pocl_cmdbuf_create_command (_cl_command_node **cmd,
                             const cl_sync_point_khr *sync_point_wait_list,
                             pocl_buffer_migration_info *buffer_usage)
 {
-  cl_int errcode = pocl_check_syncpoint_wait_list (
-    command_buffer, num_sync_points_in_wait_list, sync_point_wait_list);
-  if (errcode != CL_SUCCESS)
-    return errcode;
+  POCL_RETURN_ERROR_COND (
+      ((num_sync_points_in_wait_list == 0) != (sync_point_wait_list == NULL)),
+      CL_INVALID_SYNC_POINT_WAIT_LIST_KHR);
 
   if (buffer_usage != NULL)
     {
@@ -70,8 +150,11 @@ pocl_cmdbuf_create_command (_cl_command_node **cmd,
         (*cmd)->queue_idx = i;
     }
 
+  (*cmd)->sync.syncpoint.queue_in_order
+      = !(POCL_ATOMIC_LOAD (command_queue->properties)
+          & CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE);
   (*cmd)->sync.syncpoint.num_sync_points_in_wait_list
-    = num_sync_points_in_wait_list;
+      = num_sync_points_in_wait_list;
   if (num_sync_points_in_wait_list > 0)
     {
       cl_sync_point_khr *wait_list
@@ -84,6 +167,14 @@ pocl_cmdbuf_create_command (_cl_command_node **cmd,
       memcpy (wait_list, sync_point_wait_list,
               sizeof (cl_sync_point_khr) * num_sync_points_in_wait_list);
       (*cmd)->sync.syncpoint.sync_point_wait_list = wait_list;
+      cl_int status = translate_sync_points (
+          command_buffer, num_sync_points_in_wait_list, wait_list);
+      if (status != CL_SUCCESS)
+        {
+          pocl_mem_manager_free_command (*cmd);
+          *cmd = NULL;
+          return status;
+        }
     }
 
   (*cmd)->migr_infos = buffer_usage;
@@ -100,36 +191,44 @@ pocl_cmdbuf_create_command (_cl_command_node **cmd,
   return CL_SUCCESS;
 }
 
+static cl_int
+validate_new_recording (cl_command_buffer_khr buffer,
+                        cl_sync_point_khr *token)
+{
+  if (buffer->state != CL_COMMAND_BUFFER_STATE_RECORDING_KHR)
+    return CL_INVALID_OPERATION;
+  if (buffer->num_syncpoints == CL_UINT_MAX)
+    return CL_OUT_OF_RESOURCES;
+  if (token != NULL && buffer->queues[0]->device->cmdbuf_khr_1_0)
+    return add_public_sync_point (buffer, token);
+  return CL_SUCCESS;
+}
+
 cl_int
 pocl_cmdbuf_record_command (cl_command_buffer_khr command_buffer,
                             _cl_command_node *cmd,
                             cl_sync_point_khr *sync_point)
 {
   POCL_LOCK (command_buffer->mutex);
-  if (command_buffer->state != CL_COMMAND_BUFFER_STATE_RECORDING_KHR)
+  cl_int status = validate_new_recording (command_buffer, sync_point);
+  if (status == CL_SUCCESS)
     {
-      POCL_UNLOCK (command_buffer->mutex);
-      return CL_INVALID_OPERATION;
+      const cl_bool modern = command_buffer->queues[0]->device->cmdbuf_khr_1_0;
+      if (!modern)
+        {
+          pocl_buffer_migration_info *mi;
+          LL_FOREACH (cmd->migr_infos, mi)
+            command_buffer->migr_infos = pocl_append_unique_migration_info (
+                command_buffer->migr_infos, mi->buffer, mi->read_only);
+          if (sync_point != NULL)
+            *sync_point = command_buffer->num_syncpoints + 1;
+        }
+      LL_APPEND (command_buffer->cmds, cmd);
+      ++command_buffer->num_syncpoints;
+      cmd->cmd_buffer = command_buffer;
     }
-  pocl_buffer_migration_info *mi;
-  LL_FOREACH (cmd->migr_infos, mi)
-    {
-      /* Note: mem object refcounts are NOT bumped here as deduplicating them
-       * to match the migration info list would introduce unnecessary
-       * complexity. The recorded commands themselves already hold counted
-       * references to their buffers and they are expected to live until the
-       * entire command buffer is destroyed. */
-      command_buffer->migr_infos = pocl_append_unique_migration_info (
-        command_buffer->migr_infos, mi->buffer, mi->read_only);
-    }
-  LL_APPEND (command_buffer->cmds, cmd);
-
-  command_buffer->num_syncpoints++;
-  if (sync_point != NULL)
-    *sync_point = command_buffer->num_syncpoints;
-  cmd->cmd_buffer = command_buffer;
   POCL_UNLOCK (command_buffer->mutex);
-  return CL_SUCCESS;
+  return status;
 }
 
 cl_int
@@ -239,6 +338,20 @@ pocl_cmdbuf_validate_common_handles (cl_command_buffer_khr command_buffer,
   cl_int errcode
     = pocl_cmdbuf_choose_recording_queue (command_buffer, command_queue);
   return errcode;
+}
+
+
+cl_int
+pocl_cmdbuf_validate_non_dispatch_properties (
+    cl_command_buffer_khr command_buffer,
+    const cl_command_properties_khr *properties,
+    const cl_mutable_command_khr *mutable_handle)
+{
+  if (!command_buffer->queues[0]->device->cmdbuf_khr_1_0)
+    return CL_SUCCESS;
+  if (mutable_handle != NULL || (properties != NULL && properties[0] != 0))
+    return CL_INVALID_VALUE;
+  return CL_SUCCESS;
 }
 
 /**

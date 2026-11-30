@@ -339,8 +339,54 @@ check_for_circular_dep (cl_event waiting_event, cl_event notifier_event)
 }
 #endif
 
-int
-pocl_create_event_sync (cl_event notifier_event, cl_event waiting_event)
+cl_int
+pocl_reserve_event_sync (pocl_event_sync_storage *storage)
+{
+  storage->notifier = pocl_mem_manager_new_event_node ();
+  storage->waiter = pocl_mem_manager_new_event_node ();
+  if (storage->notifier != NULL && storage->waiter != NULL)
+    return CL_SUCCESS;
+  pocl_free_event_sync (storage);
+  return CL_OUT_OF_HOST_MEMORY;
+}
+
+void
+pocl_free_event_sync (pocl_event_sync_storage *storage)
+{
+  if (storage->notifier != NULL)
+    pocl_mem_manager_free_event_node (storage->notifier);
+  if (storage->waiter != NULL)
+    pocl_mem_manager_free_event_node (storage->waiter);
+  *storage = (pocl_event_sync_storage){ 0 };
+}
+
+static cl_int
+acquire_event_sync (cl_event event, pocl_event_sync_storage *storage,
+                    pocl_event_sync_storage *reserved)
+{
+  if (reserved != NULL)
+    {
+      assert (reserved->notifier != NULL && reserved->waiter != NULL);
+      *storage = *reserved;
+      *reserved = (pocl_event_sync_storage){ 0 };
+      return CL_SUCCESS;
+    }
+  if (pocl_is_semaphore_command (event->command_type))
+    {
+      pocl_semaphore_command *semaphore = event->command->command.semaphore;
+      storage->notifier = pocl_take_semaphore_edge (semaphore);
+      storage->waiter = pocl_take_semaphore_edge (semaphore);
+      if (storage->notifier != NULL && storage->waiter != NULL)
+        return CL_SUCCESS;
+      pocl_free_event_sync (storage);
+      return CL_OUT_OF_HOST_MEMORY;
+    }
+  return pocl_reserve_event_sync (storage);
+}
+
+static int
+create_event_sync (cl_event notifier_event, cl_event waiting_event,
+                   pocl_event_sync_storage *reserved)
 {
   event_node *notify_target = NULL;
   event_node *wait_list_item = NULL;
@@ -399,24 +445,15 @@ pocl_create_event_sync (cl_event notifier_event, cl_event waiting_event)
       goto FINISH;
     }
 
-  if (pocl_is_semaphore_command (waiting_event->command_type))
+  pocl_event_sync_storage storage = { 0 };
+  cl_int status = acquire_event_sync (waiting_event, &storage, reserved);
+  if (status != CL_SUCCESS)
     {
-      pocl_semaphore_command *operation = waiting_event->command->command.semaphore;
-      notify_target = pocl_take_semaphore_edge (operation);
-      wait_list_item = pocl_take_semaphore_edge (operation);
-    }
-  else
-    {
-      notify_target = pocl_mem_manager_new_event_node ();
-      wait_list_item = pocl_mem_manager_new_event_node ();
-    }
-  if (!notify_target || !wait_list_item)
-    {
-      free (notify_target);
-      free (wait_list_item);
       pocl_unlock_events_inorder (notifier_event, waiting_event);
-      return CL_OUT_OF_HOST_MEMORY;
+      return status;
     }
+  notify_target = storage.notifier;
+  wait_list_item = storage.waiter;
 
 #ifdef DEBUG_EVENT_DEPS
   check_for_circular_dep (waiting_event, notifier_event);
@@ -444,6 +481,20 @@ pocl_create_event_sync (cl_event notifier_event, cl_event waiting_event)
 FINISH:
   pocl_unlock_events_inorder (notifier_event, waiting_event);
   return CL_SUCCESS;
+}
+
+int
+pocl_create_event_sync (cl_event notifier_event, cl_event waiting_event)
+{
+  return create_event_sync (notifier_event, waiting_event, NULL);
+}
+
+void
+pocl_commit_event_sync (cl_event notifier_event, cl_event waiting_event,
+                        pocl_event_sync_storage *storage)
+{
+  assert (storage != NULL);
+  create_event_sync (notifier_event, waiting_event, storage);
 }
 
 /** Preallocate the buffers in the migration_infos lists on the destination
@@ -543,6 +594,7 @@ pocl_create_command_struct (_cl_command_node **cmd,
 
 ERROR:
   pocl_mem_manager_free_command (*cmd);
+  *cmd = NULL;
   return errcode;
 }
 
@@ -1007,13 +1059,26 @@ pocl_ndrange_node_cleanup (_cl_command_node *node)
 {
   if (node == NULL)
     return;
-  cl_uint i;
-  for (i = 0; i < node->command.run.kernel->meta->num_args; ++i)
-    {
+  cl_kernel kernel = node->command.run.kernel;
+  if (node->command.run.arguments != NULL)
+    for (cl_uint i = 0; i < kernel->meta->num_args; ++i)
       pocl_aligned_free (node->command.run.arguments[i].value);
-    }
   POCL_MEM_FREE (node->command.run.arguments);
-  POname(clReleaseKernel)(node->command.run.kernel);
+  if (kernel != NULL)
+    POname (clReleaseKernel) (kernel);
+}
+
+void
+pocl_release_recorded_kernel (_cl_command_node *node)
+{
+  cl_kernel kernel = node->command.run.kernel;
+  for (cl_uint i = 0; i < kernel->meta->num_args; ++i)
+    {
+      void *value = node->command.run.arguments[i].value;
+      if (kernel->meta->arg_info[i].type == POCL_ARG_TYPE_SAMPLER && value != NULL)
+        POname (clReleaseSampler) (*(cl_sampler *)value);
+    }
+  pocl_ndrange_node_cleanup (node);
 }
 
 
@@ -1673,6 +1738,15 @@ pocl_update_event_running (cl_event event)
 /* Note: this must be kept in sync with pocl_copy_command_node */
 static void pocl_free_event_node (_cl_command_node *node, cl_int status)
 {
+  if (node->type == CL_COMMAND_MIGRATE_MEM_OBJECTS
+      && node->command.migrate.replay_owns_host_ptr)
+    {
+      cl_mem buffer = node->migr_infos->buffer;
+      POCL_LOCK_OBJ (buffer);
+      pocl_release_mem_host_ptr (buffer);
+      POCL_UNLOCK_OBJ (buffer);
+    }
+
   switch (node->type)
     {
     case CL_COMMAND_NDRANGE_KERNEL:
@@ -1724,6 +1798,19 @@ static void pocl_free_event_node (_cl_command_node *node, cl_int status)
     }
   pocl_mem_manager_free_command (node);
 }
+
+void
+pocl_discard_unqueued_command (_cl_command_node *node)
+{
+  if (node == NULL)
+    return;
+  cl_event event = node->sync.event.event;
+  assert (event->wait_list == NULL && event->notify_list == NULL);
+  event->command = NULL;
+  pocl_free_event_node (node, CL_OUT_OF_RESOURCES);
+  POname (clReleaseEvent) (event);
+}
+
 
 /**
  * Copies relevant parts of a command node for command buffer execution
@@ -1883,7 +1970,8 @@ pocl_cleanup_finished_command (cl_event event,
   assert (state->command_buffer != NULL);
   POCL_LOCK (state->command_buffer->mutex);
   --state->command_buffer->pending;
-  if (state->command_buffer->pending == 0)
+  if (state->command_buffer->pending == 0
+      && !state->command_buffer->queues[0]->device->cmdbuf_khr_1_0)
     state->command_buffer->state = CL_COMMAND_BUFFER_STATE_EXECUTABLE_KHR;
   POCL_UNLOCK (state->command_buffer->mutex);
   POname (clReleaseCommandBufferKHR) (state->command_buffer);

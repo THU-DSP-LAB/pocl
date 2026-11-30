@@ -27,50 +27,23 @@ CL_API_ENTRY cl_int CL_API_CALL
 POname (clFinalizeCommandBufferKHR) (cl_command_buffer_khr command_buffer)
     CL_API_SUFFIX__VERSION_1_2
 {
-  unsigned num_finalized = 0;
-  int errcode_ret = CL_SUCCESS;
-
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (command_buffer)),
                           CL_INVALID_COMMAND_BUFFER_KHR);
 
-  POCL_RETURN_ERROR_COND (
-      (command_buffer->state != CL_COMMAND_BUFFER_STATE_RECORDING_KHR),
-      CL_INVALID_OPERATION);
-
-  /* TODO: perform task graph optimizations here */
-
-  /* Command buffers API is per queue but internal handling is per device */
-  cl_device_id *finalized_devs
-      = calloc (command_buffer->num_queues, sizeof (cl_device_id));
-  POCL_RETURN_ERROR_COND ((finalized_devs == NULL), CL_OUT_OF_HOST_MEMORY);
-
-  cl_command_queue *q = command_buffer->queues;
-  for (cl_uint i = 0; i < command_buffer->num_queues; ++i, ++q)
+  POCL_LOCK (command_buffer->mutex);
+  cl_int status = CL_INVALID_OPERATION;
+  if (command_buffer->state == CL_COMMAND_BUFFER_STATE_RECORDING_KHR)
     {
-      int is_done = 0;
-      for (unsigned int j = 0; j < num_finalized; ++j)
-        {
-          if (finalized_devs[j] == (*q)->device)
-            is_done = 1;
-        }
-      if (is_done)
-        continue;
-
-      int errcode = CL_SUCCESS;
-      if ((!command_buffer->is_multi_device)
-          && (*q)->device->ops->create_finalized_command_buffer)
-        errcode = (*q)->device->ops->create_finalized_command_buffer (
-            (*q)->device, command_buffer);
-      if (errcode != CL_SUCCESS)
-        errcode_ret = errcode;
-
-      finalized_devs[num_finalized++] = (*q)->device;
+      cl_device_id device = command_buffer->queues[0]->device;
+      status = CL_SUCCESS;
+      if (!command_buffer->is_multi_device
+          && device->ops->create_finalized_command_buffer != NULL)
+        status = device->ops->create_finalized_command_buffer (device,
+                                                                command_buffer);
+      if (status == CL_SUCCESS)
+        command_buffer->state = CL_COMMAND_BUFFER_STATE_EXECUTABLE_KHR;
     }
-
-  POCL_MEM_FREE (finalized_devs);
-
-  command_buffer->state = CL_COMMAND_BUFFER_STATE_EXECUTABLE_KHR;
-
-  return errcode_ret;
+  POCL_UNLOCK (command_buffer->mutex);
+  return status;
 }
 POsym (clFinalizeCommandBufferKHR)

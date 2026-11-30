@@ -41,12 +41,14 @@ POname (clCommandNDRangeKernelKHR) (
     command_buffer, &command_queue, mutable_handle);
   if (errcode != CL_SUCCESS)
     return errcode;
-  SETUP_MUTABLE_HANDLE;
-
-  return pocl_record_ndrange_kernel (
-    command_buffer, command_queue, properties, kernel, kernel->dyn_arguments,
-    work_dim, global_work_offset, global_work_size, local_work_size,
-    num_sync_points_in_wait_list, sync_point_wait_list, sync_point,
-    mutable_handle);
+  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (kernel)), CL_INVALID_KERNEL);
+  _cl_command_node *recorded = NULL;
+  errcode = pocl_record_ndrange_kernel (
+      command_buffer, command_queue, properties, kernel, kernel->dyn_arguments,
+      work_dim, global_work_offset, global_work_size, local_work_size,
+      num_sync_points_in_wait_list, sync_point_wait_list, sync_point, &recorded);
+  if (errcode == CL_SUCCESS && mutable_handle != NULL)
+    *mutable_handle = recorded;
+  return errcode;
 }
 POsym (clCommandNDRangeKernelKHR)

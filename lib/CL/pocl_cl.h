@@ -456,6 +456,9 @@ struct pocl_device_ops {
    * The command may be left in the cq or stored to the device driver owning
    * the cq. submit is called with node->sync.event.event locked, and must
    * return with it unlocked. */
+  /* Optional reservation of device event resources before batch publication. */
+  cl_int (*prepare_event) (cl_event event);
+
   void (*submit) (_cl_command_node *node, cl_command_queue cq);
 
   /**
@@ -1443,6 +1446,7 @@ struct _cl_device_id {
   cl_device_pci_bus_info_khr pci_bus_info;
 
   /* command buffer related properties */
+  cl_bool cmdbuf_khr_1_0;
   cl_mutable_dispatch_fields_khr cmdbuf_mutable_dispatch_capabilities;
   cl_command_queue_properties cmdbuf_supported_properties;
   cl_command_queue_properties cmdbuf_required_properties;
@@ -1636,6 +1640,12 @@ struct _cl_command_queue {
   struct _cl_command_queue *prev, *next;
 };
 
+typedef struct
+{
+  cl_sync_point_khr token;
+  cl_uint index;
+} pocl_cmdbuf_sync_point;
+
 struct _cl_command_buffer_khr
 {
   POCL_ICD_OBJECT
@@ -1663,6 +1673,9 @@ struct _cl_command_buffer_khr
    * Used for generating the next sync point id and for validating sync point
    * wait lists when recording commands. */
   cl_uint num_syncpoints;
+  pocl_cmdbuf_sync_point *sync_points;
+  size_t num_public_sync_points;
+  size_t sync_point_capacity;
 
   _cl_command_node *cmds;
   cl_bool is_mutable;

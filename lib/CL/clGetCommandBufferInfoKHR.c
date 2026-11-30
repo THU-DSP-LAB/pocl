@@ -64,19 +64,28 @@ POname (clGetCommandBufferInfoKHR) (
                    sizeof (cl_command_queue) * command_buffer->num_queues);
       break;
     case CL_COMMAND_BUFFER_REFERENCE_COUNT_KHR:
-      PARAM_SIZE (sizeof (cl_uint));
-      PARAM_VALUE (&command_buffer->pocl_refcount, sizeof (cl_uint));
-      break;
+      {
+        POCL_LOCK_OBJ (command_buffer);
+        cl_uint count = command_buffer->pocl_refcount;
+        POCL_UNLOCK_OBJ (command_buffer);
+        PARAM_SIZE (sizeof (count));
+        PARAM_VALUE (&count, sizeof (count));
+        break;
+      }
     case CL_COMMAND_BUFFER_STATE_KHR:
-      PARAM_SIZE (sizeof (cl_command_buffer_state_khr));
-      PARAM_VALUE (&command_buffer->state,
-                   sizeof (cl_command_buffer_state_khr));
-      break;
+      {
+        POCL_LOCK (command_buffer->mutex);
+        cl_command_buffer_state_khr state = command_buffer->state;
+        POCL_UNLOCK (command_buffer->mutex);
+        PARAM_SIZE (sizeof (state));
+        PARAM_VALUE (&state, sizeof (state));
+        break;
+      }
     case CL_COMMAND_BUFFER_PROPERTIES_ARRAY_KHR:
       {
-        size_t num_properties = command_buffer->num_properties > 0
-                                    ? 2 * command_buffer->num_properties + 1
-                                    : 0;
+        size_t num_properties = command_buffer->properties == NULL
+                                    ? 0
+                                    : 2 * command_buffer->num_properties + 1;
         POCL_RETURN_GETINFO_ARRAY (cl_command_buffer_properties_khr,
                                    num_properties, command_buffer->properties);
         break;

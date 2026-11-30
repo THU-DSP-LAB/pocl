@@ -38,6 +38,10 @@ POname (clCommandBarrierWithWaitListKHR) (
     command_buffer, &command_queue, mutable_handle);
   if (errcode != CL_SUCCESS)
     return errcode;
+  errcode = pocl_cmdbuf_validate_non_dispatch_properties (
+      command_buffer, properties, mutable_handle);
+  if (errcode != CL_SUCCESS)
+    return errcode;
   SETUP_MUTABLE_HANDLE;
 
   errcode = pocl_cmdbuf_create_command (

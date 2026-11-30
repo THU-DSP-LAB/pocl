@@ -28,213 +28,210 @@
 
 #include <CL/cl_ext.h>
 
+typedef struct
+{
+  cl_command_buffer_flags_khr flags;
+  cl_mutable_dispatch_asserts_khr asserts;
+  cl_uint count;
+} creation_properties;
+
+static cl_int
+validate_queue (cl_command_queue queue)
+{
+  if (!IS_CL_OBJECT_VALID (queue) || queue->device == NULL
+      || queue->context == NULL)
+    return CL_INVALID_COMMAND_QUEUE;
+  return CL_SUCCESS;
+}
+
+static cl_int
+validate_legacy_queues (cl_uint count, const cl_command_queue *queues)
+{
+  for (cl_uint i = 0; i < count; ++i)
+    {
+      cl_int status = validate_queue (queues[i]);
+      if (status != CL_SUCCESS)
+        return status;
+      if (count > 1
+          && strstr (queues[i]->device->extensions,
+                     CL_KHR_COMMAND_BUFFER_MULTI_DEVICE_EXTENSION_NAME)
+                 == NULL)
+        return CL_INVALID_VALUE;
+      if (queues[i]->context != queues[0]->context)
+        return CL_INVALID_COMMAND_QUEUE;
+    }
+
+  for (cl_uint i = 0; i < count; ++i)
+    {
+      cl_device_id device = queues[i]->device;
+      if (device->cmdbuf_capabilities
+          & CL_COMMAND_BUFFER_CAPABILITY_MULTIPLE_QUEUE_KHR)
+        continue;
+      for (cl_uint j = 0; j < i; ++j)
+        if (queues[j]->device == device)
+          return CL_INCOMPATIBLE_COMMAND_QUEUE_KHR;
+    }
+  return CL_SUCCESS;
+}
+
+static cl_int
+read_creation_properties (creation_properties *parsed,
+                          const cl_command_buffer_properties_khr *list)
+{
+  const cl_command_buffer_flags_khr valid_flags
+      = CL_COMMAND_BUFFER_SIMULTANEOUS_USE_KHR | CL_COMMAND_BUFFER_MUTABLE_KHR;
+  const cl_mutable_dispatch_asserts_khr valid_asserts
+      = CL_MUTABLE_DISPATCH_ASSERT_NO_ADDITIONAL_WORK_GROUPS_KHR;
+  cl_bool found_flags = CL_FALSE, found_asserts = CL_FALSE;
+  for (; list != NULL && list[0] != 0; list += 2)
+    {
+      switch (list[0])
+        {
+        case CL_COMMAND_BUFFER_FLAGS_KHR:
+          if (found_flags || (list[1] & ~valid_flags))
+            return CL_INVALID_VALUE;
+          found_flags = CL_TRUE;
+          parsed->flags = list[1];
+          break;
+        case CL_COMMAND_BUFFER_MUTABLE_DISPATCH_ASSERTS_KHR:
+          if (found_asserts || (list[1] & ~valid_asserts))
+            return CL_INVALID_VALUE;
+          found_asserts = CL_TRUE;
+          parsed->asserts = list[1];
+          break;
+        default:
+          return CL_INVALID_VALUE;
+        }
+      ++parsed->count;
+    }
+  return CL_SUCCESS;
+}
+
+static cl_int
+validate_creation_flags (cl_device_id device,
+                         const creation_properties *parsed)
+{
+  if ((parsed->flags & CL_COMMAND_BUFFER_MUTABLE_KHR)
+      && device->cmdbuf_mutable_dispatch_capabilities == 0)
+    return CL_INVALID_PROPERTY;
+  if (device->cmdbuf_khr_1_0
+      && (parsed->flags & CL_COMMAND_BUFFER_SIMULTANEOUS_USE_KHR)
+      && !(device->cmdbuf_capabilities
+           & CL_COMMAND_BUFFER_CAPABILITY_SIMULTANEOUS_USE_KHR))
+    return CL_INVALID_PROPERTY;
+  if (device->cmdbuf_khr_1_0 && parsed->asserts != 0
+      && device->cmdbuf_mutable_dispatch_capabilities == 0)
+    return CL_INVALID_PROPERTY;
+  return CL_SUCCESS;
+}
+
+static cl_int
+validate_creation (cl_uint count, const cl_command_queue *queues,
+                   const creation_properties *parsed)
+{
+  if (count == 0 || queues == NULL)
+    return CL_INVALID_VALUE;
+  cl_int status = validate_queue (queues[0]);
+  if (status != CL_SUCCESS)
+    return status;
+
+  cl_device_id device = queues[0]->device;
+  if (device->cmdbuf_khr_1_0)
+    return count == 1 ? validate_creation_flags (device, parsed)
+                      : CL_INVALID_VALUE;
+
+  status = validate_legacy_queues (count, queues);
+  if (status != CL_SUCCESS)
+    return status;
+  for (cl_uint i = 0; i < count; ++i)
+    {
+      device = queues[i]->device;
+      status = validate_creation_flags (device, parsed);
+      if (status != CL_SUCCESS)
+        return status;
+      const cl_command_queue_properties properties = queues[i]->properties;
+      const cl_command_queue_properties supported
+          = device->cmdbuf_supported_properties;
+      const cl_command_queue_properties required
+          = device->cmdbuf_required_properties;
+      if ((supported && (properties & ~supported))
+          || (properties & required) != required)
+        return CL_INCOMPATIBLE_COMMAND_QUEUE_KHR;
+    }
+  return CL_SUCCESS;
+}
+
+typedef struct
+{
+  cl_uint count;
+  const cl_command_queue *items;
+} creation_queues;
+
+static cl_command_buffer_khr
+allocate_command_buffer (const creation_queues *queues,
+                         const cl_command_buffer_properties_khr *properties,
+                         const creation_properties *parsed)
+{
+  cl_command_queue first = queues->items[0];
+  cl_command_buffer_khr buffer = calloc (1, sizeof (*buffer));
+  if (buffer == NULL)
+    return NULL;
+
+  size_t property_size = (2 * parsed->count + 1) * sizeof (*properties);
+  buffer->queues = calloc (queues->count, sizeof (*buffer->queues));
+  buffer->data = calloc (first->context->num_devices, sizeof (*buffer->data));
+  if (properties != NULL)
+    buffer->properties = malloc (property_size);
+  if (buffer->queues == NULL || buffer->data == NULL
+      || (properties != NULL && buffer->properties == NULL))
+    {
+      free (buffer->queues);
+      free (buffer->data);
+      free (buffer->properties);
+      free (buffer);
+      return NULL;
+    }
+
+  POCL_INIT_OBJECT (buffer, first);
+  POCL_INIT_LOCK (buffer->mutex);
+  buffer->state = CL_COMMAND_BUFFER_STATE_RECORDING_KHR;
+  buffer->num_queues = queues->count;
+  buffer->num_properties = parsed->count;
+  buffer->is_mutable = (parsed->flags & CL_COMMAND_BUFFER_MUTABLE_KHR) != 0;
+  buffer->assert_no_more_wgs = parsed->asserts != 0;
+  if (properties != NULL)
+    memcpy (buffer->properties, properties, property_size);
+  for (cl_uint i = 0; i < queues->count; ++i)
+    {
+      cl_command_queue queue = queues->items[i];
+      PoCLRetainCommandQueue (queue);
+      buffer->queues[i] = queue;
+      buffer->is_multi_device |= queue->device != first->device;
+    }
+  return buffer;
+}
+
 CL_API_ENTRY cl_command_buffer_khr CL_API_CALL
 POname (clCreateCommandBufferKHR) (
     cl_uint num_queues, const cl_command_queue *queues,
     const cl_command_buffer_properties_khr *properties,
     cl_int *errcode_ret) CL_API_SUFFIX__VERSION_1_2
 {
-  int errcode = 0;
-  cl_command_buffer_khr cmdbuf = NULL;
-  POCL_GOTO_ERROR_COND ((num_queues == 0), CL_INVALID_VALUE);
-  POCL_GOTO_ERROR_COND ((queues == NULL), CL_INVALID_VALUE);
+  creation_properties parsed = { 0 };
+  cl_int status = read_creation_properties (&parsed, properties);
+  if (status == CL_SUCCESS)
+    status = validate_creation (num_queues, queues, &parsed);
 
-  if (num_queues > 1)
+  cl_command_buffer_khr buffer = NULL;
+  if (status == CL_SUCCESS)
     {
-      for (cl_uint i = 0; i < num_queues; ++i)
-        POCL_GOTO_ERROR_COND ((strstr (queues[i]->device->extensions,
-                                       "cl_khr_command_buffer_multi_device")
-                               == NULL),
-                              CL_INVALID_VALUE);
+      const creation_queues list = { .count = num_queues, .items = queues };
+      buffer = allocate_command_buffer (&list, properties, &parsed);
+      if (buffer == NULL)
+        status = CL_OUT_OF_HOST_MEMORY;
     }
-
-  /* All queues must have the same OpenCL context */
-  cl_context ref_ctx = queues[0]->context;
-
-  for (unsigned i = 0; i < num_queues; ++i)
-    {
-      /* All queues must be valid Command queue objects */
-      POCL_GOTO_ERROR_COND ((!IS_CL_OBJECT_VALID (queues[i])),
-                            CL_INVALID_COMMAND_QUEUE);
-
-      POCL_GOTO_ERROR_COND ((queues[i]->device == NULL),
-                            CL_INVALID_COMMAND_QUEUE);
-
-      POCL_GOTO_ERROR_COND ((queues[i]->context == NULL),
-                            CL_INVALID_COMMAND_QUEUE);
-
-      POCL_GOTO_ERROR_COND ((queues[i]->context != ref_ctx),
-                            CL_INVALID_COMMAND_QUEUE);
-
-      unsigned num_queues_on_dev = 0;
-      for (unsigned j = 0; j < num_queues; ++j)
-        {
-          if (j != i && queues[i]->device == queues[j]->device)
-            num_queues_on_dev += 1;
-        }
-      POCL_GOTO_ERROR_COND (
-        (num_queues_on_dev > 1
-         && !(queues[i]->device->cmdbuf_capabilities
-              & CL_COMMAND_BUFFER_CAPABILITY_MULTIPLE_QUEUE_KHR)),
-        CL_INCOMPATIBLE_COMMAND_QUEUE_KHR);
-    }
-
-  cl_uint num_properties = 0;
-  cl_command_buffer_properties_khr *seen_keys = NULL;
-  cl_bool property_mutable = 0;
-  cl_bool property_assert_no_more_wgs = 0;
-  if (properties != NULL)
-    {
-      const cl_command_buffer_properties_khr *key = 0;
-      for (key = properties; *key != 0; key += 2)
-        num_properties += 1;
-      POCL_GOTO_ERROR_ON (
-        num_properties == 0, CL_INVALID_VALUE,
-        "Properties != NULL, but zero properties in array\n");
-
-      unsigned i = 0;
-      seen_keys = alloca (sizeof (cl_command_buffer_properties_khr)
-                          * num_properties);
-
-      for (i = 0; i < num_properties; ++i)
-        seen_keys[i] = 0;
-
-      i = 0;
-      for (key = properties; *key != 0; key += 2, ++i)
-        {
-          /* Duplicate keys are not allowed */
-          for (unsigned j = 0; j < i; ++j)
-            {
-              POCL_GOTO_ERROR_ON (
-                (*key == seen_keys[j]), CL_INVALID_VALUE,
-                "Repeated key in cl_command_buffer_properties_khr "
-                "*properties\n");
-            }
-
-          cl_command_buffer_properties_khr val = key[1];
-          /*
-          #define CL_COMMAND_BUFFER_SIMULTANEOUS_USE_KHR              (1 << 0)
-          #define CL_COMMAND_BUFFER_DEVICE_SIDE_SYNC_KHR              (1 << 2)
-          #define CL_COMMAND_BUFFER_MUTABLE_KHR                       (1 << 1)
-          */
-          switch (*key)
-            {
-            case CL_COMMAND_BUFFER_FLAGS_KHR:
-              /* Simultaneous use is always supported, no action needed */
-              val &= ~CL_COMMAND_BUFFER_SIMULTANEOUS_USE_KHR;
-              /* some devices support mutable cmd buffers */
-              property_mutable = (val & CL_COMMAND_BUFFER_MUTABLE_KHR) > 0;
-              val &= ~CL_COMMAND_BUFFER_MUTABLE_KHR;
-
-              /* Any flag bits not handled above are invalid */
-              POCL_GOTO_ERROR_ON (
-                (val != 0), CL_INVALID_VALUE,
-                "Unknown flags in CL_COMMAND_BUFFER_FLAGS_KHR property\n");
-              seen_keys[i] = *key;
-              break;
-
-            case CL_COMMAND_BUFFER_MUTABLE_DISPATCH_ASSERTS_KHR:
-              property_assert_no_more_wgs
-                = (val
-                   & CL_MUTABLE_DISPATCH_ASSERT_NO_ADDITIONAL_WORK_GROUPS_KHR)
-                  > 0;
-              break;
-
-            default:
-              POCL_GOTO_ERROR_ON (1, CL_INVALID_VALUE, "Unknown property "
-                  "%zu in command-buffer properties", (size_t)key);
-            }
-        }
-    }
-
-  /* If any of the devices associated with 'queues' does not
-   * support a requested capability, error out with
-   * CL_INVALID_PROPERTY */
-  if (property_mutable)
-    {
-      for (unsigned i = 0; i < num_queues; ++i)
-        {
-          POCL_GOTO_ERROR_ON (
-            (queues[i]->device->cmdbuf_mutable_dispatch_capabilities == 0),
-            CL_INVALID_PROPERTY,
-            "CL_COMMAND_BUFFER_MUTABLE_KHR requested but queue %u / device %s"
-            " does not support it\n",
-            i, queues[i]->device->short_name);
-        }
-    }
-
-  for (unsigned i = 0; i < num_queues; ++i)
-    {
-      if (queues[i]->device->cmdbuf_supported_properties)
-        POCL_GOTO_ERROR_ON (
-          ((queues[i]->device->cmdbuf_supported_properties
-            & queues[i]->properties)
-           != queues[i]->properties),
-          CL_INCOMPATIBLE_COMMAND_QUEUE_KHR,
-          "properties of command-queue"
-          " does contain queue properties not supported by CL_DEVI"
-          "CE_COMMAND_BUFFER_SUPPORTED_QUEUE_PROPERTIES_KHR\n");
-
-      if (queues[i]->device->cmdbuf_required_properties)
-        POCL_GOTO_ERROR_ON (
-          ((queues[i]->device->cmdbuf_required_properties
-            & queues[i]->properties)
-           != queues[i]->device->cmdbuf_required_properties),
-          CL_INCOMPATIBLE_COMMAND_QUEUE_KHR,
-          "properties of command-queue"
-          " does not contain properties required by CL_DEVI"
-          "CE_COMMAND_BUFFER_REQUIRED_QUEUE_PROPERTIES_KHR\n");
-    }
-
-  cmdbuf = calloc (1, sizeof (struct _cl_command_buffer_khr));
-  if (cmdbuf == NULL)
-    {
-      errcode = CL_OUT_OF_HOST_MEMORY;
-      goto ERROR;
-    }
-
-  POCL_INIT_OBJECT (cmdbuf, queues[0]);
-
-  cmdbuf->state = CL_COMMAND_BUFFER_STATE_RECORDING_KHR;
-  cmdbuf->num_queues = num_queues;
-  cmdbuf->is_mutable = property_mutable;
-  cmdbuf->assert_no_more_wgs = property_assert_no_more_wgs;
-  cmdbuf->queues
-      = (cl_command_queue *)calloc (num_queues, sizeof (cl_command_queue));
-  memcpy (cmdbuf->queues, queues, num_queues * sizeof (cl_command_queue));
-  cmdbuf->num_properties = num_properties;
-  cmdbuf->data = (void **)calloc (ref_ctx->num_devices, sizeof (void *));
-  POCL_INIT_LOCK (cmdbuf->mutex);
-  if (num_properties > 0)
-    {
-      cmdbuf->properties = (cl_command_buffer_properties_khr *)malloc (
-          (num_properties * 2 + 1)
-          * sizeof (cl_command_buffer_properties_khr));
-      memcpy (cmdbuf->properties, properties,
-              sizeof (cl_command_buffer_properties_khr)
-                  * (num_properties * 2 + 1));
-    }
-
-  for (unsigned i = 0; i < num_queues; ++i)
-    {
-      PoCLRetainCommandQueue (queues[i]);
-      if (queues[i]->device != queues[0]->device)
-        cmdbuf->is_multi_device = 1;
-    }
-
   if (errcode_ret != NULL)
-    *errcode_ret = errcode;
-  return cmdbuf;
-
-ERROR:
-  if (cmdbuf)
-    {
-      POCL_MEM_FREE (cmdbuf->queues);
-      POCL_MEM_FREE (cmdbuf->properties);
-    }
-  POCL_MEM_FREE (cmdbuf);
-  if (errcode_ret)
-    *errcode_ret = errcode;
-  return NULL;
+    *errcode_ret = status;
+  return buffer;
 }
 POsym (clCreateCommandBufferKHR)
