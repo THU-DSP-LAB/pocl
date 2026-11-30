@@ -42,6 +42,7 @@ static void unexpected_copy (const pocl_cuda_constant_copy *copy)
   require (0, "unexpected constant copy fixture invocation");
 }
 
+#if !GPIDL_CUDA_FUNCTIONAL_MODEL
 static void fixture_copy (const pocl_cuda_constant_copy *copy)
 {
   require (copy->stream == (CUstream)(uintptr_t)123, "copy stream changed");
@@ -55,6 +56,8 @@ static void fixture_copy (const pocl_cuda_constant_copy *copy)
   require (copy->source == 20000, "second constant source");
   require (copy->bytes == 4, "second constant bytes");
 }
+
+#endif
 
 static void initialize (Fixture *fixture)
 {
@@ -205,11 +208,20 @@ static void test_constant_bindings (void)
   f.alignments[0] = 4; f.alignments[1] = 8;
   pocl_cuda_argument_context context = context_for (&f);
   context.target.constant_base = 1000; context.target.constant_size = 64;
+#if !GPIDL_CUDA_FUNCTIONAL_MODEL
   context.copy_constant = fixture_copy;
+#endif
   prepare (&f, &context);
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+  require (f.frame.constant_bytes == 0, "GPIDL constant binding copied memory");
+  for (unsigned i = 0; i < 2; ++i)
+    require (f.params[i] == &f.memory_slots[i].mem_ptr,
+             "GPIDL constant argument must use its device buffer");
+#else
   require (f.frame.constant_bytes == 12, "constant copy padding/count");
   require (*(unsigned *)f.params[0] == 0, "constant first offset binding");
   require (*(unsigned *)f.params[1] == 8, "constant second offset binding");
+#endif
   require (f.frame.local_bytes == 0, "constant allocation polluted local bytes");
 }
 
@@ -222,7 +234,12 @@ static void test_absent_constant_region (void)
   f.arguments[0].value = NULL;
   const pocl_cuda_argument_context context = context_for (&f);
   prepare (&f, &context);
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+  require (f.params[0] == &f.frame.null_pointer && f.frame.null_pointer == 0,
+           "absent GPIDL constant argument must bind a null device pointer");
+#else
   require (*(unsigned *)f.params[0] == 0, "absent constant offset");
+#endif
   require (f.frame.constant_bytes == 0, "absent region copied memory");
 }
 
