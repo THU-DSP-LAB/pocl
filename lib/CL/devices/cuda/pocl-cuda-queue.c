@@ -180,7 +180,7 @@ static void destroy_queue_data(pocl_cuda_queue_data_t *queue_data) {
   free(queue_data);
 }
 
-cl_int pocl_cuda_create_queue(cl_command_queue queue, CUcontext context) {
+cl_int pocl_cuda_create_queue(cl_command_queue queue, CUcontext context, int use_threads) {
   abort_on_cuda_error(cuCtxSetCurrent(context), "cuCtxSetCurrent");
   pocl_cuda_queue_data_t *queue_data = calloc(1, sizeof(*queue_data));
   if (!queue_data)
@@ -214,8 +214,7 @@ cl_int pocl_cuda_create_queue(cl_command_queue queue, CUcontext context) {
     return CL_OUT_OF_RESOURCES;
   }
 
-  queue_data->use_threads =
-      !pocl_get_bool_option("POCL_CUDA_DISABLE_QUEUE_THREADS", 0);
+  queue_data->use_threads = use_threads;
   if (queue_data->use_threads &&
       start_queue_threads(queue_data) != CL_SUCCESS) {
     queue->data = NULL;

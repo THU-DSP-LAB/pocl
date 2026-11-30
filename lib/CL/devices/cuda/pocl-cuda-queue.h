@@ -30,6 +30,6 @@ typedef struct pocl_cuda_queue_data_s {
 
 void pocl_cuda_join(cl_device_id device, cl_command_queue queue);
 void pocl_cuda_notify_cmdq_finished(cl_command_queue queue);
-cl_int pocl_cuda_create_queue(cl_command_queue queue, CUcontext context);
+cl_int pocl_cuda_create_queue(cl_command_queue queue, CUcontext context, int use_threads);
 
 #endif

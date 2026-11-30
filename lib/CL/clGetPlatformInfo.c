@@ -23,6 +23,7 @@
 
 #include "pocl_util.h"
 #include "devices.h"
+#include "utlist.h"
 #include "pocl_version.h"
 
 #ifdef ENABLE_RDMA
@@ -161,8 +162,9 @@ platform_binary_semaphores (cl_platform_id platform)
 {
   if (pocl_init_devices (platform) != CL_SUCCESS)
     return 0;
-  for (uint64_t i = 0; i < POCL_ATOMIC_LOAD (pocl_num_devices); ++i)
-    if (pocl_devices[i].binary_semaphores)
+  cl_device_id device;
+  LL_FOREACH_ATOMIC (pocl_devices, device)
+    if (device->binary_semaphores)
       return 1;
   return 0;
 }

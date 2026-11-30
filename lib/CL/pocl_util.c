@@ -399,12 +399,22 @@ pocl_create_event_sync (cl_event notifier_event, cl_event waiting_event)
       goto FINISH;
     }
 
-  notify_target = pocl_mem_manager_new_event_node();
-  wait_list_item = pocl_mem_manager_new_event_node();
+  if (pocl_is_semaphore_command (waiting_event->command_type))
+    {
+      pocl_semaphore_command *operation = waiting_event->command->command.semaphore;
+      notify_target = pocl_take_semaphore_edge (operation);
+      wait_list_item = pocl_take_semaphore_edge (operation);
+    }
+  else
+    {
+      notify_target = pocl_mem_manager_new_event_node ();
+      wait_list_item = pocl_mem_manager_new_event_node ();
+    }
   if (!notify_target || !wait_list_item)
     {
       free (notify_target);
       free (wait_list_item);
+      pocl_unlock_events_inorder (notifier_event, waiting_event);
       return CL_OUT_OF_HOST_MEMORY;
     }
 
@@ -427,7 +437,7 @@ pocl_create_event_sync (cl_event notifier_event, cl_event waiting_event)
       if (waiting_event->meta_data == NULL)
         waiting_event->meta_data = (pocl_event_md *) calloc (1, sizeof (pocl_event_md));
       pocl_event_md *md = waiting_event->meta_data;
-      if (md->num_deps < MAX_EVENT_DEPS)
+      if (md != NULL && md->num_deps < MAX_EVENT_DEPS)
         md->dep_ids[md->num_deps++] = notifier_event->id;
     }
 
@@ -761,12 +771,11 @@ pocl_create_command (_cl_command_node **cmd,
 }
 
 /* call with node->sync.event.event UNLOCKED */
-void pocl_command_enqueue (cl_command_queue command_queue,
-                          _cl_command_node *node)
+static void
+pocl_command_enqueue_locked (cl_command_queue command_queue,
+                             _cl_command_node *node)
 {
   cl_event event;
-
-  POCL_LOCK_OBJ (command_queue);
 
   ++command_queue->command_count;
   if (command_queue->device->mutable_host_queue_properties
@@ -810,7 +819,10 @@ void pocl_command_enqueue (cl_command_queue command_queue,
   if (node->type == CL_COMMAND_BARRIER)
     command_queue->barrier = node->sync.event.event;
   if (pocl_is_semaphore_command (node->type))
-    pocl_register_semaphore_command (node->command.semaphore);
+    {
+      pocl_release_semaphore_edges (node->command.semaphore);
+      pocl_register_semaphore_command (node->command.semaphore);
+    }
   DL_APPEND (command_queue->events, node->sync.event.event);
 
   POCL_MSG_PRINT_EVENTS ("Pushed Event %" PRIu64 " to CQ %" PRIu64 ".\n",
@@ -827,6 +839,39 @@ void pocl_command_enqueue (cl_command_queue command_queue,
   pocl_update_event_queued (node->sync.event.event);
   command_queue->device->ops->submit(node, command_queue);
   /* node->sync.event.event is unlocked by device_ops->submit */
+}
+
+void
+pocl_command_enqueue (cl_command_queue command_queue, _cl_command_node *node)
+{
+  POCL_LOCK_OBJ (command_queue);
+  pocl_command_enqueue_locked (command_queue, node);
+}
+
+cl_int
+pocl_enqueue_semaphore_command (_cl_command_node *command,
+                                const pocl_semaphore_dependencies *dependencies)
+{
+  cl_event event = command->sync.event.event;
+  cl_command_queue queue = event->queue;
+  POCL_LOCK_OBJ (queue);
+  size_t implicit = queue->barrier != NULL;
+  if (!(queue->properties & CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE))
+    implicit += queue->join_on_next_enqueue ? queue->command_count
+                                            : queue->last_event.event != NULL;
+  cl_int status = CL_OUT_OF_HOST_MEMORY;
+  if (dependencies->count <= SIZE_MAX - implicit)
+    status = pocl_reserve_semaphore_edges (command->command.semaphore,
+                                            dependencies->count + implicit);
+  if (status != CL_SUCCESS)
+    {
+      POCL_UNLOCK_OBJ (queue);
+      return status;
+    }
+  for (cl_uint i = 0; i < dependencies->count; ++i)
+    pocl_create_event_sync (dependencies->events[i], event);
+  pocl_command_enqueue_locked (queue, command);
+  return CL_SUCCESS;
 }
 
 int
@@ -1700,6 +1745,7 @@ typedef struct
   struct pocl_device_ops *ops;
   cl_command_buffer_khr command_buffer;
   _cl_command_node *node;
+  pocl_semaphore_command *semaphore_wakeups;
   int notify_command_queue;
   int active;
 } pocl_event_finish_state;
@@ -1729,7 +1775,14 @@ pocl_prepare_event_finish (cl_event event, cl_int status)
     event->time_end = pocl_gettimemono_ns ();
 
   state.ops = state.queue->device->ops;
-  event->status = status;
+  if (event->command != NULL && pocl_is_semaphore_command (event->command_type))
+    {
+      state.semaphore_wakeups = pocl_finish_semaphore_command (
+          event->command->command.semaphore, status);
+      status = event->status;
+    }
+  else
+    event->status = status;
   if (state.ops->update_event != NULL)
     state.ops->update_event (state.queue->device, event);
   const char *outcome = status == CL_COMPLETE ? "complete" : "FAILED";
@@ -1808,6 +1861,7 @@ pocl_update_event_finished (cl_int status, const char *func, unsigned line,
 
   pocl_cleanup_finished_command (event, &state);
   state.ops->broadcast (event);
+  pocl_publish_semaphore_wakeups (state.semaphore_wakeups);
 
 #ifdef POCL_DEBUG_MESSAGES
   if (msg != NULL)

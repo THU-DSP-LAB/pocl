@@ -8,7 +8,11 @@ typedef struct pocl_semaphore_link pocl_semaphore_link;
 
 struct _cl_semaphore_khr
 {
+#ifdef BUILD_ICD
   POCL_ICD_OBJECT
+#else
+  const void *semaphore_type;
+#endif
   POCL_OBJECT;
   cl_context context;
   cl_device_id device;
@@ -25,6 +29,7 @@ struct pocl_semaphore_link
   cl_semaphore_khr semaphore;
   pocl_semaphore_link *prev;
   pocl_semaphore_link *next;
+  pocl_semaphore_link *failed_wait;
 };
 
 struct pocl_semaphore_command
@@ -36,6 +41,7 @@ struct pocl_semaphore_command
   cl_bool poisoned;
   cl_bool wake_pending;
   pocl_semaphore_command *wake_next;
+  event_node *reserved_edges;
   pocl_semaphore_link links[];
 };
 
@@ -54,11 +60,23 @@ pocl_is_semaphore_command (cl_command_type type)
          || type == CL_COMMAND_SEMAPHORE_WAIT_KHR;
 }
 
+typedef struct
+{
+  cl_uint count;
+  const cl_event *events;
+} pocl_semaphore_dependencies;
+
+cl_int pocl_enqueue_semaphore_command (
+    _cl_command_node *command, const pocl_semaphore_dependencies *dependencies);
+cl_int pocl_reserve_semaphore_edges (pocl_semaphore_command *operation,
+                                     size_t dependencies);
+event_node *pocl_take_semaphore_edge (pocl_semaphore_command *operation);
+void pocl_release_semaphore_edges (pocl_semaphore_command *operation);
 void pocl_register_semaphore_command (pocl_semaphore_command *operation);
 POCL_EXPORT int pocl_semaphore_command_ready (pocl_semaphore_command *operation);
-POCL_EXPORT int pocl_finish_semaphore_command (
-    pocl_semaphore_command *operation, int success,
-    void (*notify) (cl_event event));
+pocl_semaphore_command *pocl_finish_semaphore_command (
+    pocl_semaphore_command *operation, cl_int status);
+void pocl_publish_semaphore_wakeups (pocl_semaphore_command *pending);
 void pocl_release_semaphore_command (pocl_semaphore_command *operation);
 
 #endif

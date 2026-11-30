@@ -58,14 +58,6 @@ pocl_cuda_flush (cl_device_id device, cl_command_queue cq)
   /* TODO: Something here? */
 }
 
-static void
-pocl_cuda_wake_semaphore_command (cl_event event)
-{
-  POCL_LOCK_OBJ (event);
-  pocl_cuda_schedule_ready (event);
-  POCL_UNLOCK_OBJ (event);
-}
-
 void
 pocl_cuda_finalize_command (cl_device_id device, cl_event event)
 {
@@ -86,9 +78,6 @@ pocl_cuda_finalize_command (cl_device_id device, cl_event event)
   int success = event->status >= CL_COMPLETE && !event->failed_dependency;
 
   pocl_update_event_running (event);
-  if (pocl_is_semaphore_command (event->command_type))
-    success = pocl_finish_semaphore_command (event->command->command.semaphore,
-                                             success, pocl_cuda_wake_semaphore_command);
   if (!success)
     POCL_UPDATE_EVENT_FAILED_MSG (CL_FAILED, event, "CUDA event failed");
   else

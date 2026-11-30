@@ -190,6 +190,7 @@ typedef struct pocl_cuda_device_data_s
   pocl_lock_t compile_lock;
   int supports_cu_mem_host_register;
   int supports_managed_memory;
+  int use_queue_threads;
   unsigned sm;  /* Targeted SM version. Represented as MAJOR * 10 + MINOR. */
   unsigned ptx; /* Targeted PTX version. Represented as MAJOR * 10 + MINOR. */
   int warp_size;

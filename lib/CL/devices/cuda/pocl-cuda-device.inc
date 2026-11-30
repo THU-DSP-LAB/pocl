@@ -313,6 +313,8 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
 #endif
 #endif
 
+  data->use_queue_threads = !pocl_get_bool_option ("POCL_CUDA_DISABLE_QUEUE_THREADS", 0);
+
   /* OpenCL 3.0 properties */
   /* Minimum mandated capability */
 #if GPIDL_CUDA_FUNCTIONAL_MODEL
@@ -365,7 +367,7 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
       pocl_set_driver_uuid (dev->driver_uuid, POCL_VERSION_FULL);
       dev->luid_is_valid = CL_FALSE;
       dev->mutable_host_queue_properties = CL_TRUE;
-      if (!pocl_get_bool_option ("POCL_CUDA_DISABLE_QUEUE_THREADS", 0)
+      if (data->use_queue_threads
           && !pocl_get_bool_option ("POCL_CUDA_WAVE1_OUT_OF_ORDER_DISABLED", 0))
         dev->on_host_queue_props |= CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE;
 #if defined(__linux__)
@@ -389,8 +391,7 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
   pocl_setup_features_with_version (dev);
 
 #if GPIDL_CUDA_FUNCTIONAL_MODEL
-  if (ret == CL_SUCCESS
-      && !pocl_get_bool_option ("POCL_CUDA_DISABLE_QUEUE_THREADS", 0))
+  if (ret == CL_SUCCESS && data->use_queue_threads)
     {
       const char *strings[] = { dev->extensions, " " CL_KHR_SEMAPHORE_EXTENSION_NAME };
       data->wave3b_extensions = pocl_strcatdup_v (2, strings);
@@ -420,7 +421,7 @@ pocl_cuda_init_queue (cl_device_id device, cl_command_queue queue)
 {
   pocl_cuda_device_data_t *device_data
       = (pocl_cuda_device_data_t *)device->data;
-  return pocl_cuda_create_queue (queue, device_data->context);
+  return pocl_cuda_create_queue (queue, device_data->context, device_data->use_queue_threads);
 }
 
 char *

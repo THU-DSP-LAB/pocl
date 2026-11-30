@@ -1,5 +1,24 @@
 #include "pocl_semaphore.h"
+#include "pocl_mem_management.h"
 #include "pocl_util.h"
+
+static const char semaphore_type_token;
+
+static int
+valid_semaphore (cl_semaphore_khr semaphore)
+{
+  if (semaphore == NULL)
+    return 0;
+  const void *type;
+#ifdef BUILD_ICD
+  /* Extension entry points are resolved at the platform and receive the
+     vendor handle. Keep its ICD dispatch and identify its vendor object type. */
+  memcpy (&type, &semaphore->disp_data, sizeof (type));
+#else
+  memcpy (&type, &semaphore->semaphore_type, sizeof (type));
+#endif
+  return type == &semaphore_type_token && IS_CL_OBJECT_VALID (semaphore);
+}
 
 typedef struct
 {
@@ -80,6 +99,11 @@ POname (clCreateSemaphoreWithPropertiesKHR) (
   semaphore->context = context;
   semaphore->device = parsed.device;
   POCL_INIT_OBJECT (semaphore, context);
+#ifdef BUILD_ICD
+  semaphore->disp_data = (void *)&semaphore_type_token;
+#else
+  semaphore->semaphore_type = &semaphore_type_token;
+#endif
   POname (clRetainContext) (context);
 
 ERROR:
@@ -98,7 +122,7 @@ CL_API_ENTRY cl_int CL_API_CALL
 POname (clRetainSemaphoreKHR) (cl_semaphore_khr semaphore)
     CL_API_SUFFIX__VERSION_1_2
 {
-  POCL_RETURN_ERROR_COND (!IS_CL_OBJECT_VALID (semaphore),
+  POCL_RETURN_ERROR_COND (!valid_semaphore (semaphore),
                           CL_INVALID_SEMAPHORE_KHR);
   POCL_RETAIN_OBJECT (semaphore);
   return CL_SUCCESS;
@@ -109,7 +133,7 @@ CL_API_ENTRY cl_int CL_API_CALL
 POname (clReleaseSemaphoreKHR) (cl_semaphore_khr semaphore)
     CL_API_SUFFIX__VERSION_1_2
 {
-  POCL_RETURN_ERROR_COND (!IS_CL_OBJECT_VALID (semaphore),
+  POCL_RETURN_ERROR_COND (!valid_semaphore (semaphore),
                           CL_INVALID_SEMAPHORE_KHR);
   int references;
   POCL_RELEASE_OBJECT (semaphore, references);
@@ -132,7 +156,7 @@ POname (clGetSemaphoreInfoKHR) (cl_semaphore_khr semaphore,
                                size_t *param_value_size_ret)
     CL_API_SUFFIX__VERSION_1_2
 {
-  POCL_RETURN_ERROR_COND (!IS_CL_OBJECT_VALID (semaphore),
+  POCL_RETURN_ERROR_COND (!valid_semaphore (semaphore),
                           CL_INVALID_SEMAPHORE_KHR);
   switch (param_name)
     {
@@ -170,7 +194,7 @@ POname (clGetSemaphoreHandleForTypeKHR) (
     cl_external_semaphore_handle_type_khr handle_type, size_t handle_size,
     void *handle_ptr, size_t *handle_size_ret) CL_API_SUFFIX__VERSION_1_2
 {
-  POCL_RETURN_ERROR_COND (!IS_CL_OBJECT_VALID (semaphore),
+  POCL_RETURN_ERROR_COND (!valid_semaphore (semaphore),
                           CL_INVALID_SEMAPHORE_KHR);
   POCL_RETURN_ERROR_COND (device != semaphore->device, CL_INVALID_DEVICE);
   (void)handle_type;
@@ -201,7 +225,7 @@ validate_enqueue (cl_command_queue queue, const semaphore_request *request)
   for (cl_uint i = 0; i < request->count; ++i)
     {
       cl_semaphore_khr semaphore = request->semaphores[i];
-      POCL_RETURN_ERROR_COND (!IS_CL_OBJECT_VALID (semaphore),
+      POCL_RETURN_ERROR_COND (!valid_semaphore (semaphore),
                               CL_INVALID_SEMAPHORE_KHR);
       POCL_RETURN_ERROR_COND (queue->device != semaphore->device,
                               CL_INVALID_COMMAND_QUEUE);
@@ -242,8 +266,8 @@ enqueue_semaphores (cl_command_queue queue, const semaphore_request *request)
   POCL_RETURN_ERROR_COND (operation == NULL, CL_OUT_OF_HOST_MEMORY);
 
   _cl_command_node *command = NULL;
-  status = pocl_create_command (&command, queue, request->type, request->event,
-                                request->num_events, request->wait_list, NULL);
+  status = pocl_create_command (&command, queue, request->type, NULL, 0,
+                                NULL, NULL);
   if (status != CL_SUCCESS)
     {
       free (operation);
@@ -263,8 +287,31 @@ enqueue_semaphores (cl_command_queue queue, const semaphore_request *request)
       operation->links[i].semaphore = semaphore;
     }
   command->command.semaphore = operation;
-  pocl_command_enqueue (queue, command);
-  return CL_SUCCESS;
+  cl_event result = operation->event;
+  const pocl_semaphore_dependencies dependencies = {
+    request->num_events, request->wait_list
+  };
+  if (request->event != NULL)
+    {
+      POname (clRetainEvent) (result);
+      result->implicit_event = 0;
+    }
+
+  status = pocl_enqueue_semaphore_command (command, &dependencies);
+  if (status == CL_SUCCESS)
+    {
+      if (request->event != NULL)
+        *request->event = result;
+      return CL_SUCCESS;
+    }
+
+  result->command = NULL;
+  pocl_mem_manager_free_command (command);
+  pocl_release_semaphore_command (operation);
+  if (request->event != NULL)
+    POname (clReleaseEvent) (result);
+  POname (clReleaseEvent) (result);
+  return status;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL
