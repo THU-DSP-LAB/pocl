@@ -485,6 +485,12 @@ int pocl_llvm_build_program(cl_program program,
 #endif
   }
 
+  if (UserClStd < 200 && device->image_support &&
+      !device->use_only_clang_opencl_headers) {
+    // PoCL forces opencl-c.h before _kernel.h. Enable its OpenCL C 1.x image
+    // declarations without leaving the OpenCL C 3.0 macro in user code.
+    ss << "-D__opencl_c_images=1 -DPOCL_LEGACY_IMAGE_OVERLOADS=1 ";
+  }
   ss << user_options << " ";
 
   std::string exts = device->extensions;

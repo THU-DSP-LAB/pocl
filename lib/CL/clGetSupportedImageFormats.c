@@ -44,28 +44,32 @@ CL_API_SUFFIX__VERSION_1_0
   POCL_RETURN_ERROR_ON ((idx < 0), CL_INVALID_VALUE,
                         "invalid image type\n");
 
-#ifdef ENABLE_CONFORMANCE
+  const cl_mem_flags one_way = CL_MEM_READ_ONLY | CL_MEM_WRITE_ONLY;
+  cl_uint count;
+  const cl_image_format *formats;
   if (flags & CL_MEM_KERNEL_READ_AND_WRITE)
     {
-      if (num_image_formats != NULL)
-        *num_image_formats = 0;
-      return CL_SUCCESS;
+      count = context->num_image_rw_formats[idx];
+      formats = context->image_rw_formats[idx];
     }
-#endif
-
+  else if (flags & one_way)
+    {
+      count = context->num_image_formats[idx];
+      formats = context->image_formats[idx];
+    }
+  else
+    {
+      count = context->num_image_read_write_mem_formats[idx];
+      formats = context->image_read_write_mem_formats[idx];
+    }
   if (image_formats != NULL)
     {
-      if (num_entries > context->num_image_formats[idx])
-          num_entries = context->num_image_formats[idx];
+      num_entries = min (num_entries, count);
       if (num_entries)
-        memcpy (image_formats, context->image_formats[idx],
-                sizeof (cl_image_format) * num_entries);
+        memcpy (image_formats, formats, sizeof (cl_image_format) * num_entries);
     }
-
   if (num_image_formats != NULL)
-    {
-      *num_image_formats = context->num_image_formats[idx];
-    }
+    *num_image_formats = count;
 
   return CL_SUCCESS;
 } 

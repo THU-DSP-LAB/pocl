@@ -56,6 +56,9 @@ set(CUDA_DRIVER_FRAGMENTS
   pocl-cuda-gpidl-profile.h
   pocl-cuda-event.inc
   pocl-cuda-kernel.inc
+  pocl-cuda-image-arguments.inc
+  pocl-cuda-image-formats.inc
+  pocl-cuda-image-transfer.inc
   pocl-cuda-launch-types.h
   pocl-cuda-launch-selection.inc
   pocl-cuda-launch-arguments.inc

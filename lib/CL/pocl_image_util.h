@@ -35,8 +35,6 @@ extern "C"
 {
 #endif
 
-void origin_to_bytes (cl_mem mem, const size_t *origin, size_t *byte_offset);
-
 POCL_EXPORT
 cl_int pocl_opencl_image_type_to_index (cl_mem_object_type image_type);
 
@@ -44,17 +42,32 @@ extern cl_int pocl_check_image_origin_region (const cl_mem image,
                                               const size_t *origin,
                                               const size_t *region);
 
+cl_int pocl_check_image_host_layout (cl_mem image, const size_t *region,
+                                    const size_t *pitches);
+
+cl_int pocl_check_kernel_image_read_write (cl_device_id device, cl_mem image);
+cl_int pocl_wait_image_command (cl_event event, cl_event *destination);
+int pocl_has_conflicting_mapping (cl_mem backing, const mem_mapping_t *probe);
+void pocl_hold_image_wrappers (_cl_command_node *command, cl_mem src,
+                               cl_mem dst);
+
 extern void pocl_get_image_information (cl_channel_order ch_order,
                                         cl_channel_type ch_type,
                                         int *host_channels,
                                         int *host_elem_size);
 
+typedef struct
+{
+  cl_uint type_index;
+  cl_bool is_gl_texture;
+  cl_mem_flags flags;
+} pocl_image_access;
+
 extern cl_int
 pocl_check_device_supports_image (cl_device_id device,
                                   const cl_image_format *image_format,
                                   const cl_image_desc *image_desc,
-                                  cl_uint image_type_idx,
-                                  cl_bool is_gl_texture,
+                                  const pocl_image_access *access,
                                   int *device_support);
 
 void pocl_write_pixel_zero (void *data,

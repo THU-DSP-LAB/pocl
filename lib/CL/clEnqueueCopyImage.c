@@ -47,6 +47,8 @@ pocl_copy_image_common (cl_command_buffer_khr command_buffer,
   c->command.copy_image.region[1] = region[1];
   c->command.copy_image.region[2] = region[2];
 
+  if (command_buffer == NULL)
+    pocl_hold_image_wrappers (c, src_image, dst_image);
   return CL_SUCCESS;
 }
 

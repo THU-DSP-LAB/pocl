@@ -64,10 +64,10 @@ map_channels (uint4 color, int order)
 /* only for CLK_FLOAT, CLK_SNORM_INT8, CLK_UNORM_INT8,
  * CLK_SNORM_INT16, CLK_UNORM_INT16 channel types */
 _CL_READONLY static float4
-get_float4_pixel (void *data, size_t base_index, int type)
+get_float4_pixel (global void *data, size_t base_index, int type)
 {
   if (type == CLK_FLOAT)
-    return ((float4 *)data)[base_index];
+    return ((global float4 *)data)[base_index];
   if (type == CLK_HALF_FLOAT)
     return vloada_half4 (base_index, data);
   const float4 one_127th = (float4) (1.0f / 127.0f);
@@ -77,25 +77,25 @@ get_float4_pixel (void *data, size_t base_index, int type)
   if (type == CLK_SNORM_INT8)
     {
       /*  <I*_MIN, I*_MAX> to <-1.0, 1.0> */
-      int4 color = convert_int4 (((char4 *)data)[base_index]);
+      int4 color = convert_int4 (((global char4 *)data)[base_index]);
       float4 colorf = convert_float4 (color);
       return max ((float4) (-1.0f), (one_127th * colorf));
     }
   if (type == CLK_SNORM_INT16)
     {
-      int4 color = convert_int4 (((short4 *)data)[base_index]);
+      int4 color = convert_int4 (((global short4 *)data)[base_index]);
       float4 colorf = convert_float4 (color);
       return max ((float4) (-1.0f), (one_32767th * colorf));
     }
   if (type == CLK_UNORM_INT8)
     {
       /* <0, I*_MAX> to <0.0, 1.0> */
-      return convert_float4 (((uchar4 *)data)[base_index]) * one_255th;
+      return convert_float4 (((global uchar4 *)data)[base_index]) * one_255th;
     }
   if (type == CLK_UNORM_INT16)
     {
       /* <0, I*_MAX> to <0.0, 1.0> */
-      return convert_float4 (((ushort4 *)data)[base_index]) * one_65535th;
+      return convert_float4 (((global ushort4 *)data)[base_index]) * one_65535th;
     }
   return (float4) (123.0f);
 }
@@ -103,10 +103,10 @@ get_float4_pixel (void *data, size_t base_index, int type)
 /* only for CLK_FLOAT, CLK_SNORM_INT8, CLK_UNORM_INT8,
  * CLK_SNORM_INT16, CLK_UNORM_INT16 channel types */
 _CL_READONLY static float2
-get_float2_pixel (void *data, size_t base_index, int type)
+get_float2_pixel (global void *data, size_t base_index, int type)
 {
   if (type == CLK_FLOAT)
-    return ((float2 *)data)[base_index];
+    return ((global float2 *)data)[base_index];
   if (type == CLK_HALF_FLOAT)
     return vloada_half2 (base_index, data);
   const float2 one_127th = (float2) (1.0f / 127.0f);
@@ -116,25 +116,25 @@ get_float2_pixel (void *data, size_t base_index, int type)
   if (type == CLK_SNORM_INT8)
     {
       /*  <I*_MIN, I*_MAX> to <-1.0, 1.0> */
-      int2 color = convert_int2 (((char2 *)data)[base_index]);
+      int2 color = convert_int2 (((global char2 *)data)[base_index]);
       float2 colorf = convert_float2 (color);
       return max ((float2) (-1.0f), (one_127th * colorf));
     }
   if (type == CLK_SNORM_INT16)
     {
-      int2 color = convert_int2 (((short2 *)data)[base_index]);
+      int2 color = convert_int2 (((global short2 *)data)[base_index]);
       float2 colorf = convert_float2 (color);
       return max ((float2) (-1.0f), (one_32767th * colorf));
     }
   if (type == CLK_UNORM_INT8)
     {
       /* <0, I*_MAX> to <0.0, 1.0> */
-      return convert_float2 (((uchar2 *)data)[base_index]) * one_255th;
+      return convert_float2 (((global uchar2 *)data)[base_index]) * one_255th;
     }
   if (type == CLK_UNORM_INT16)
     {
       /* <0, I*_MAX> to <0.0, 1.0> */
-      return convert_float2 (((ushort2 *)data)[base_index]) * one_65535th;
+      return convert_float2 (((global ushort2 *)data)[base_index]) * one_65535th;
     }
   return (float2) (123.0f);
 }
@@ -142,10 +142,10 @@ get_float2_pixel (void *data, size_t base_index, int type)
 /* only for CLK_FLOAT, CLK_SNORM_INT8, CLK_UNORM_INT8,
  * CLK_SNORM_INT16, CLK_UNORM_INT16 channel types */
 _CL_READONLY static float
-get_float_pixel (void *data, size_t base_index, int type)
+get_float_pixel (global void *data, size_t base_index, int type)
 {
   if (type == CLK_FLOAT)
-    return ((float *)data)[base_index];
+    return ((global float *)data)[base_index];
   if (type == CLK_HALF_FLOAT)
     return vload_half (base_index, data);
   const float one_127th = (float)(1.0f / 127.0f);
@@ -155,24 +155,24 @@ get_float_pixel (void *data, size_t base_index, int type)
   if (type == CLK_SNORM_INT8)
     {
       /*  <I*_MIN, I*_MAX> to <-1.0, 1.0> */
-      char color = ((char *)data)[base_index];
+      char color = ((global char *)data)[base_index];
       float colorf = convert_float (color);
       return max ((-1.0f), (one_127th * colorf));
     }
   if (type == CLK_SNORM_INT16)
     {
-      short color = ((short *)data)[base_index];
+      short color = ((global short *)data)[base_index];
       float colorf = convert_float (color);
       return max ((-1.0f), (one_32767th * colorf));
     }
   if (type == CLK_UNORM_INT8)
     {
       /* <0, I*_MAX> to <0.0, 1.0> */
-      return convert_float (((uchar *)data)[base_index]) * one_255th;
+      return convert_float (((global uchar *)data)[base_index]) * one_255th;
     }
   if (type == CLK_UNORM_INT16)
     {
-      return convert_float (((ushort *)data)[base_index]) * one_65535th;
+      return convert_float (((global ushort *)data)[base_index]) * one_65535th;
     }
 
   return 234.0f;
@@ -180,15 +180,12 @@ get_float_pixel (void *data, size_t base_index, int type)
 
 /*************************************************************************/
 
-#define BORDER_COLOR (uint4)(0)
-#define BORDER_COLOR_F (float4)(0.0f)
-
 /* for use inside filter functions
  * no channel mapping
  * no pointers to img metadata */
 _CL_READONLY static uint4
 pocl_read_pixel_fast_ui (size_t base_index, int order, int elem_size,
-                         void *data)
+                         global void *data)
 {
   uint4 color;
 
@@ -196,49 +193,49 @@ pocl_read_pixel_fast_ui (size_t base_index, int order, int elem_size,
     {
       color = (uint4)0;
       if (elem_size == 1)
-        color.w = ((uchar *)data)[base_index];
+        color.w = ((global uchar *)data)[base_index];
       else if (elem_size == 2)
-        color.w = ((ushort *)data)[base_index];
+        color.w = ((global ushort *)data)[base_index];
       else if (elem_size == 4)
-        color.w = ((uint *)data)[base_index];
+        color.w = ((global uint *)data)[base_index];
       return color;
     }
 
   if (order == CLK_R)
     {
-      color = (uint4)0;
+      color = (uint4)(0, 0, 0, 1);
       if (elem_size == 1)
-        color.x = ((uchar *)data)[base_index];
+        color.x = ((global uchar *)data)[base_index];
       else if (elem_size == 2)
-        color.x = ((ushort *)data)[base_index];
+        color.x = ((global ushort *)data)[base_index];
       else if (elem_size == 4)
-        color.x = ((uint *)data)[base_index];
+        color.x = ((global uint *)data)[base_index];
       return color;
     }
 
   if (order == CLK_RG)
     {
-      color = (uint4)0;
+      color = (uint4)(0, 0, 0, 1);
       if (elem_size == 1)
-        color.xy = convert_uint2(((uchar2 *)data)[base_index]);
+        color.xy = convert_uint2(((global uchar2 *)data)[base_index]);
       else if (elem_size == 2)
-        color.xy = convert_uint2(((ushort2 *)data)[base_index]);
+        color.xy = convert_uint2(((global ushort2 *)data)[base_index]);
       else if (elem_size == 4)
-        color.xy = ((uint2 *)data)[base_index];
+        color.xy = ((global uint2 *)data)[base_index];
       return color;
     }
 
   if (elem_size == 1)
     {
-      return convert_uint4 (((uchar4 *)data)[base_index]);
+      return convert_uint4 (((global uchar4 *)data)[base_index]);
     }
   else if (elem_size == 2)
     {
-      return convert_uint4 (((ushort4 *)data)[base_index]);
+      return convert_uint4 (((global ushort4 *)data)[base_index]);
     }
   else if (elem_size == 4)
     {
-      return ((uint4 *)data)[base_index];
+      return ((global uint4 *)data)[base_index];
     }
 
   return (uint4)0;
@@ -249,7 +246,7 @@ pocl_read_pixel_fast_ui (size_t base_index, int order, int elem_size,
  * no pointers to img metadata */
 _CL_READONLY static float4
 pocl_read_pixel_fast_f (size_t base_index, int channel_type, int order,
-                        void *data)
+                        global void *data)
 {
 
   if (order == CLK_A)
@@ -278,7 +275,7 @@ pocl_read_pixel_fast_f (size_t base_index, int channel_type, int order,
  * no pointers to img metadata */
 _CL_READONLY static int4
 pocl_read_pixel_fast_i (size_t base_index, int order, int elem_size,
-                        void *data)
+                        global void *data)
 {
   int4 color;
 
@@ -286,49 +283,49 @@ pocl_read_pixel_fast_i (size_t base_index, int order, int elem_size,
     {
       color = (int4)0;
       if (elem_size == 1)
-        color.w = ((char *)data)[base_index];
+        color.w = ((global char *)data)[base_index];
       else if (elem_size == 2)
-        color.w = ((short *)data)[base_index];
+        color.w = ((global short *)data)[base_index];
       else if (elem_size == 4)
-        color.w = ((int *)data)[base_index];
+        color.w = ((global int *)data)[base_index];
       return color;
     }
 
   if (order == CLK_R)
     {
-      color = (int4)0;
+      color = (int4)(0, 0, 0, 1);
       if (elem_size == 1)
-        color.x = ((char *)data)[base_index];
+        color.x = ((global char *)data)[base_index];
       else if (elem_size == 2)
-        color.x = ((short *)data)[base_index];
+        color.x = ((global short *)data)[base_index];
       else if (elem_size == 4)
-        color.x = ((int *)data)[base_index];
+        color.x = ((global int *)data)[base_index];
       return color;
     }
 
   if (order == CLK_RG)
     {
-      color = (int4)0;
+      color = (int4)(0, 0, 0, 1);
       if (elem_size == 1)
-        color.xy = convert_int2(((char2 *)data)[base_index]);
+        color.xy = convert_int2(((global char2 *)data)[base_index]);
       else if (elem_size == 2)
-        color.xy = convert_int2(((short2 *)data)[base_index]);
+        color.xy = convert_int2(((global short2 *)data)[base_index]);
       else if (elem_size == 4)
-        color.xy = ((int2 *)data)[base_index];
+        color.xy = ((global int2 *)data)[base_index];
       return color;
     }
 
   if (elem_size == 1)
     {
-      return convert_int4 (((char4 *)data)[base_index]);
+      return convert_int4 (((global char4 *)data)[base_index]);
     }
   else if (elem_size == 2)
     {
-      return convert_int4 (((short4 *)data)[base_index]);
+      return convert_int4 (((global short4 *)data)[base_index]);
     }
   else if (elem_size == 4)
     {
-      return ((int4 *)data)[base_index];
+      return ((global int4 *)data)[base_index];
     }
   return (int4)0;
 }
@@ -393,60 +390,112 @@ pocl_get_image_array_size (global dev_image_t *img)
 }
 /*************************************************************************/
 
-/* full read with channel map conversion etc  */
-/* Reads a four element pixel from image pointed by integer coords.
- * Returns Border color (0) for out-of-range reads. This is OK since
- * reads behind border should either return border color, or are undefined */
-_CL_READONLY static uint4
-pocl_read_pixel (global dev_image_t *img, int4 coord)
+typedef enum
 {
-  uint4 color;
-  int width = img->_width;
-  int height = img->_height;
-  int depth = img->_depth;
-  int num_channels = img->_num_channels;
-  int order = img->_order;
-  int elem_size = img->_elem_size;
-  int channel_type = img->_data_type;
-  void *data = img->_data;
-  size_t elem_bytes = num_channels * elem_size;
-  size_t row_pitch = img->_row_pitch / elem_bytes;
-  size_t slice_pitch = img->_slice_pitch / elem_bytes;
+  POCL_IMAGE_RESULT_ANY,
+  POCL_IMAGE_RESULT_f,
+  POCL_IMAGE_RESULT_i,
+  POCL_IMAGE_RESULT_ui
+} pocl_image_result;
 
-  if ((coord.x >= width || coord.x < 0)
-      || ((height != 0) && (coord.y >= height || coord.y < 0))
-      || ((depth != 0) && (coord.z >= depth || coord.z < 0)))
+static inline pocl_image_result
+pocl_image_result_for_format (int data_type)
+{
+  if (data_type >= CLK_SIGNED_INT8 && data_type <= CLK_SIGNED_INT32)
+    return POCL_IMAGE_RESULT_i;
+  if (data_type >= CLK_UNSIGNED_INT8 && data_type <= CLK_UNSIGNED_INT32)
+    return POCL_IMAGE_RESULT_ui;
+  return POCL_IMAGE_RESULT_f;
+}
+
+#ifdef POCL_CUDA_SOFTWARE_IMAGES
+static inline uint4
+pocl_cuda_read_storage_bits (global dev_image_t *image, size_t index)
+{
+  const uint bytes = (uint)image->_elem_size;
+  const uint count = bytes * (uint)image->_num_channels;
+  const uint component_shift = __builtin_ctz (bytes);
+  global const uchar *pixel = (global const uchar *)image->_data + index * count;
+  uint4 bits = (uint4)(0);
+#pragma clang loop unroll(disable)
+  for (uint i = 0; i < count; ++i)
     {
-      /* if out of bounds, return BORDER COLOR:
-       * since pocl's basic/pthread device only
-       * supports CLK_A + CLK_{RGBA combos},
-       * the border color is always zeroes. */
-      if ((channel_type == CLK_SIGNED_INT8) || (channel_type == CLK_SIGNED_INT16)
-          || (channel_type == CLK_SIGNED_INT32)
-          || (channel_type == CLK_UNSIGNED_INT8)
-          || (channel_type == CLK_UNSIGNED_INT16)
-          || (channel_type == CLK_UNSIGNED_INT32))
-        return BORDER_COLOR;
-      else
-        return as_uint4 (BORDER_COLOR_F);
+      const uint component = i >> component_shift;
+      const uint shift = 8 * (i & (bytes - 1));
+      const uint byte = (uint)pixel[i] << shift;
+      const int4 lane = (uint4)component == (uint4)(0, 1, 2, 3);
+      bits |= select ((uint4)(0), (uint4)byte, lane);
+    }
+  return bits;
+}
+
+static inline __attribute__ ((always_inline)) uint4
+pocl_cuda_decode_pixel (global dev_image_t *image, uint4 bits,
+                        pocl_image_result kind)
+{
+  const int single_channel = -(image->_order == CLK_R);
+  const int swap = -(image->_order == CLK_BGRA);
+  bits = select (bits, bits.zyxw, (int4)swap);
+  if (kind == POCL_IMAGE_RESULT_f)
+    {
+      const int type = image->_data_type;
+      const float factor = image->_elem_size == 1 ? 1.0f / 255.0f
+                                                 : 1.0f / 65535.0f;
+      const float4 half_float = convert_float4 (as_half4 (convert_ushort4 (bits)));
+      const float4 normalized = factor * convert_float4 (bits);
+      const float4 value = select (
+          select (normalized, half_float, (int4)-(type == CLK_HALF_FLOAT)),
+          as_float4 (bits), (int4)-(type == CLK_FLOAT));
+      return as_uint4 (select (value, (float4)(value.x, 0, 0, 1),
+                               (int4)single_channel));
+    }
+  if (kind == POCL_IMAGE_RESULT_i)
+    {
+      const uint shift = 32 - 8 * (uint)image->_elem_size;
+      bits = as_uint4 (as_int4 (bits << shift) >> shift);
+    }
+  return select (bits, (uint4)(bits.x, 0, 0, 1), (int4)single_channel);
+}
+#endif
+
+/* Converts one pixel from linear image memory to the builtin's return type. */
+_CL_READONLY static inline __attribute__ ((always_inline)) uint4
+pocl_read_pixel (global dev_image_t *img, int4 coord, pocl_image_result kind)
+{
+  const int width = img->_width;
+  const int height = img->_height;
+  const int depth = img->_depth;
+  const int order = img->_order;
+  const int data_type = img->_data_type;
+  const int elem_size = img->_elem_size;
+  global void *data = img->_data;
+  if (kind == POCL_IMAGE_RESULT_ANY)
+    kind = pocl_image_result_for_format (data_type);
+
+  if (pocl_image_out_of_bounds (coord, (int4)(width, height, depth, 0)))
+    {
+      if (order == CLK_R || order == CLK_RG)
+        return kind == POCL_IMAGE_RESULT_f ? as_uint4 ((float4)(0, 0, 0, 1))
+                                          : (uint4)(0, 0, 0, 1);
+      return (uint4)(0);
     }
 
-  size_t base_index
-      = coord.x + (coord.y * row_pitch) + (coord.z * slice_pitch);
-
-  if ((channel_type == CLK_SIGNED_INT8) || (channel_type == CLK_SIGNED_INT16)
-      || (channel_type == CLK_SIGNED_INT32))
-    color = as_uint4 (
-        pocl_read_pixel_fast_i (base_index, order, elem_size, data));
-  else if ((channel_type == CLK_UNSIGNED_INT8)
-           || (channel_type == CLK_UNSIGNED_INT16)
-           || (channel_type == CLK_UNSIGNED_INT32))
-    color = pocl_read_pixel_fast_ui (base_index, order, elem_size, data);
-  else // TODO unsupported channel types
-    color = as_uint4 (
-        pocl_read_pixel_fast_f (base_index, channel_type, order, data));
-
+  const bool array1d = (height == 0) & (img->_image_array_size != 0);
+  const size_t row = array1d ? img->_slice_pitch_pixels : img->_row_pitch_pixels;
+  const size_t index = coord.x + coord.y * row + coord.z * img->_slice_pitch_pixels;
+#ifdef POCL_CUDA_SOFTWARE_IMAGES
+  return pocl_cuda_decode_pixel (img, pocl_cuda_read_storage_bits (img, index),
+                                 kind);
+#else
+  uint4 color;
+  if (kind == POCL_IMAGE_RESULT_i)
+    color = as_uint4 (pocl_read_pixel_fast_i (index, order, elem_size, data));
+  else if (kind == POCL_IMAGE_RESULT_ui)
+    color = pocl_read_pixel_fast_ui (index, order, elem_size, data);
+  else
+    color = as_uint4 (pocl_read_pixel_fast_f (index, data_type, order, data));
   return map_channels (color, order);
+#endif
 }
 
 /* Transforms coords based on image addressing mode */
@@ -478,7 +527,7 @@ _CL_READONLY static float4
 read_pixel_linear_3d_float (float4 abc, float4 one_m, int4 ijk0, int4 ijk1,
                             int width, int height, int depth, int channel_type,
                             size_t row_pitch, size_t slice_pitch, int order,
-                            void *data)
+                            global void *data)
 {
   size_t base_index = 0;
   int ijk0_y_OK = (ijk0.y >= 0 && ijk0.y < height);
@@ -621,7 +670,7 @@ _CL_READONLY static uint4
 read_pixel_linear_3d_uint (float4 abc, float4 one_m, int4 ijk0, int4 ijk1,
                            int width, int height, int depth, size_t row_pitch,
                            size_t slice_pitch, int order, int elem_size,
-                           void *data)
+                           global void *data)
 {
   size_t base_index = 0;
   int ijk0_y_OK = (ijk0.y >= 0 && ijk0.y < height);
@@ -760,7 +809,7 @@ _CL_READONLY static int4
 read_pixel_linear_3d_int (float4 abc, float4 one_m, int4 ijk0, int4 ijk1,
                           int width, int height, int depth, size_t row_pitch,
                           size_t slice_pitch, int order, int elem_size,
-                          void *data)
+                          global void *data)
 {
   size_t base_index = 0;
   int ijk0_y_OK = (ijk0.y >= 0 && ijk0.y < height);
@@ -899,7 +948,7 @@ _CL_READONLY static uint4
 read_pixel_linear_3d (float4 abc, float4 one_m, int4 ijk0, int4 ijk1,
                       int width, int height, int depth, int channel_type,
                       size_t row_pitch, size_t slice_pitch, int order,
-                      int elem_size, void *data)
+                      int elem_size, global void *data)
 {
   // TODO unsupported channel types
   if ((channel_type == CLK_SIGNED_INT8) || (channel_type == CLK_SIGNED_INT16)
@@ -923,7 +972,7 @@ _CL_READONLY static float4
 read_pixel_linear_2d_float (float4 abc, float4 one_m, int4 ijk0, int4 ijk1,
                             int array_coord, int width, int height,
                             int channel_type, size_t row_pitch,
-                            size_t slice_pitch, int order, void *data)
+                            size_t slice_pitch, int order, global void *data)
 {
   // 2D image
   size_t base_index = 0;
@@ -998,7 +1047,7 @@ _CL_READONLY static uint4
 read_pixel_linear_2d_uint (float4 abc, float4 one_m, int4 ijk0, int4 ijk1,
                            int array_coord, int width, int height,
                            size_t row_pitch, size_t slice_pitch, int order,
-                           int elem_size, void *data)
+                           int elem_size, global void *data)
 {
   // 2D image
   size_t base_index = 0;
@@ -1067,7 +1116,7 @@ _CL_READONLY static int4
 read_pixel_linear_2d_int (float4 abc, float4 one_m, int4 ijk0, int4 ijk1,
                           int array_coord, int width, int height,
                           size_t row_pitch, size_t slice_pitch, int order,
-                          int elem_size, void *data)
+                          int elem_size, global void *data)
 {
   // 2D image
   size_t base_index = 0;
@@ -1136,7 +1185,7 @@ _CL_READONLY static uint4
 read_pixel_linear_2d (float4 abc, float4 one_m, int4 ijk0, int4 ijk1,
                       int array_coord, int width, int height, int channel_type,
                       size_t row_pitch, size_t slice_pitch, int order,
-                      int elem_size, void *data)
+                      int elem_size, global void *data)
 {
   // TODO unsupported channel types
   if ((channel_type == CLK_SIGNED_INT8) || (channel_type == CLK_SIGNED_INT16)
@@ -1159,7 +1208,7 @@ read_pixel_linear_2d (float4 abc, float4 one_m, int4 ijk0, int4 ijk1,
 _CL_READONLY static float4
 read_pixel_linear_1d_float (float4 abc, float4 one_m, int ijk0, int ijk1,
                             int array_coord, int width, size_t slice_pitch,
-                            int channel_type, int order, void *data)
+                            int channel_type, int order, global void *data)
 {
   // 1D image
   size_t base_index = 0;
@@ -1196,7 +1245,7 @@ read_pixel_linear_1d_float (float4 abc, float4 one_m, int ijk0, int ijk1,
 _CL_READONLY static uint4
 read_pixel_linear_1d_uint (float4 abc, float4 one_m, int ijk0, int ijk1,
                            int array_coord, int width, size_t slice_pitch,
-                           int order, int elem_size, void *data)
+                           int order, int elem_size, global void *data)
 {
   // 1D image
   size_t base_index = 0;
@@ -1229,7 +1278,7 @@ read_pixel_linear_1d_uint (float4 abc, float4 one_m, int ijk0, int ijk1,
 _CL_READONLY static int4
 read_pixel_linear_1d_int (float4 abc, float4 one_m, int ijk0, int ijk1,
                           int array_coord, int width, size_t slice_pitch,
-                          int order, int elem_size, void *data)
+                          int order, int elem_size, global void *data)
 {
   // 1D image
   size_t base_index = 0;
@@ -1262,7 +1311,7 @@ read_pixel_linear_1d_int (float4 abc, float4 one_m, int ijk0, int ijk1,
 _CL_READONLY static uint4
 read_pixel_linear_1d (float4 abc, float4 one_m, int ijk0, int ijk1,
                       int array_coord, int width, size_t slice_pitch,
-                      int channel_type, int order, int elem_size, void *data)
+                      int channel_type, int order, int elem_size, global void *data)
 {
   // TODO unsupported channel types
   if ((channel_type == CLK_SIGNED_INT8) || (channel_type == CLK_SIGNED_INT16)
@@ -1300,19 +1349,17 @@ nonrepeat_filter (global dev_image_t *img, float4 orig_coord,
       coord *= imgsize;
     }
 
-  int num_channels = img->_num_channels;
   int elem_size = img->_elem_size;
   int a_index = 0;
-  size_t elem_bytes = num_channels * elem_size;
-  size_t row_pitch = img->_row_pitch / elem_bytes;
-  size_t slice_pitch = img->_slice_pitch / elem_bytes;
+  size_t row_pitch = img->_row_pitch_pixels;
+  size_t slice_pitch = img->_slice_pitch_pixels;
 
   if (samp & CLK_FILTER_NEAREST)
     {
       int4 final_coord
           = pocl_address_mode (img, convert_int4 (floor (coord)), samp);
       int4 array_coord = get_image_array_offset_float (img, final_coord, coord);
-      return pocl_read_pixel (img, array_coord);
+      return pocl_read_pixel (img, array_coord, POCL_IMAGE_RESULT_ANY);
     }
   else if (samp & CLK_FILTER_LINEAR)
     {
@@ -1363,10 +1410,8 @@ _CL_READONLY static uint4
 repeat_filter (global dev_image_t *img, float4 coord, const dev_sampler_t samp)
 {
   int array_size = img->_image_array_size;
-  int num_channels = img->_num_channels;
-  size_t elem_bytes = num_channels * img->_elem_size;
-  size_t row_pitch = img->_row_pitch / elem_bytes;
-  size_t slice_pitch = img->_slice_pitch / elem_bytes;
+  size_t row_pitch = img->_row_pitch_pixels;
+  size_t slice_pitch = img->_slice_pitch_pixels;
 
   if (samp & CLK_FILTER_NEAREST)
     {
@@ -1385,7 +1430,7 @@ repeat_filter (global dev_image_t *img, float4 coord, const dev_sampler_t samp)
       int4 array_coord
           = get_image_array_offset_float (img, final_coord, (coord * whd));
 
-      return pocl_read_pixel (img, array_coord);
+      return pocl_read_pixel (img, array_coord, POCL_IMAGE_RESULT_ANY);
     }
   else if (samp & CLK_FILTER_LINEAR)
     {
@@ -1454,10 +1499,8 @@ mirrored_repeat_filter (global dev_image_t *img, float4 coord,
                         const dev_sampler_t samp)
 {
   int array_size = img->_image_array_size;
-  int num_channels = img->_num_channels;
-  size_t elem_bytes = num_channels * img->_elem_size;
-  size_t row_pitch = img->_row_pitch / elem_bytes;
-  size_t slice_pitch = img->_slice_pitch / elem_bytes;
+  size_t row_pitch = img->_row_pitch_pixels;
+  size_t slice_pitch = img->_slice_pitch_pixels;
 
   if (samp & CLK_FILTER_NEAREST)
     {
@@ -1479,7 +1522,7 @@ mirrored_repeat_filter (global dev_image_t *img, float4 coord,
       int4 final_coord = select (ijk, wdt, (ijk > wdt));
       int4 array_coord
           = get_image_array_offset_float (img, final_coord, (coord * whd));
-      return pocl_read_pixel (img, array_coord);
+      return pocl_read_pixel (img, array_coord, POCL_IMAGE_RESULT_ANY);
     }
   else if (samp & CLK_FILTER_LINEAR)
     {
@@ -1545,16 +1588,25 @@ mirrored_repeat_filter (global dev_image_t *img, float4 coord,
 
 /*************************************************************************/
 /* read pixel with float coordinates */
-_CL_READONLY static uint4
+#ifdef POCL_CUDA_SOFTWARE_IMAGES
+#include "pocl_cuda_image_sampling.h"
+#endif
+
+_CL_READONLY static inline __attribute__ ((always_inline)) uint4
 pocl_read_pixel_floatc (global dev_image_t *img, float4 coord,
-                        const dev_sampler_t samp)
+                        const dev_sampler_t samp, pocl_image_result kind)
 {
+#ifdef POCL_CUDA_SOFTWARE_IMAGES
+  const pocl_cuda_sample sample = { img, coord, samp };
+  return pocl_cuda_read_pixel_floatc (sample, kind);
+#else
   if ((samp & CLK_ADDRESS_MASK) == CLK_ADDRESS_REPEAT)
     return repeat_filter (img, coord, samp);
   else if ((samp & CLK_ADDRESS_MASK) == CLK_ADDRESS_MIRRORED_REPEAT)
     return mirrored_repeat_filter (img, coord, samp);
   else
     return nonrepeat_filter (img, coord, samp);
+#endif
 }
 
 /*************************************************************************/
@@ -1568,9 +1620,9 @@ pocl_read_pixel_floatc (global dev_image_t *img, float4 coord,
  * otherwise the values returned are undefined.
 */
 
-_CL_READONLY static uint4
+_CL_READONLY static inline __attribute__ ((always_inline)) uint4
 pocl_read_pixel_intc (global dev_image_t *img, int4 coord,
-                      const dev_sampler_t samp)
+                      const dev_sampler_t samp, pocl_image_result kind)
 {
   if (samp & CLK_NORMALIZED_COORDS_TRUE)
     return INVALID_SAMPLER_NORMAL;
@@ -1580,7 +1632,7 @@ pocl_read_pixel_intc (global dev_image_t *img, int4 coord,
 
   int4 final_coord = pocl_address_mode (img, coord, samp);
   int4 array_coord = get_image_array_offset (img, final_coord, coord);
-  return pocl_read_pixel (img, array_coord);
+  return pocl_read_pixel (img, array_coord, kind);
 }
 
 /******************* DONE *************************************************/
@@ -1593,15 +1645,16 @@ pocl_read_pixel_intc (global dev_image_t *img, int4 coord,
  * CLK_NORMALIZED_COORDS_FALSE and addressing mode to CLK_ADDRESS_NONE.
  */
 
-_CL_READONLY static uint4
-pocl_read_pixel_intc_samplerless (global dev_image_t *img, int4 coord)
+_CL_READONLY static inline __attribute__ ((always_inline)) uint4
+pocl_read_pixel_intc_samplerless (global dev_image_t *img, int4 coord,
+                                  pocl_image_result kind)
 {
   const dev_sampler_t samp
       = CLK_FILTER_NEAREST | CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_NONE;
 
   int4 final_coord = pocl_address_mode (img, coord, samp);
   int4 array_coord = get_image_array_offset (img, final_coord, coord);
-  return pocl_read_pixel (img, array_coord);
+  return pocl_read_pixel (img, array_coord, kind);
 }
 
 /*************************************************************************/
@@ -1630,7 +1683,8 @@ pocl_read_pixel_intc_samplerless (global dev_image_t *img, int4 coord)
       = __builtin_astype (image, global dev_image_t *);                       \
     const dev_sampler_t s                                                     \
       = (dev_sampler_t)(__builtin_astype (sampler, uintptr_t));               \
-    uint4 color = pocl_read_pixel_intc (i_ptr, coord4, s);                    \
+    uint4 color = pocl_read_pixel_intc (i_ptr, coord4, s,                     \
+               POCL_IMAGE_RESULT_##__POSTFIX__);                              \
     return as_##__RETVAL__ (color);                                           \
   }
 
@@ -1644,7 +1698,8 @@ pocl_read_pixel_intc_samplerless (global dev_image_t *img, int4 coord)
         = __builtin_astype (image, global dev_image_t *);                     \
     const dev_sampler_t s                                                     \
         = (dev_sampler_t) (__builtin_astype (sampler, uintptr_t));            \
-    uint4 color = pocl_read_pixel_intc (i_ptr, coord4, s);                    \
+    uint4 color = pocl_read_pixel_intc (i_ptr, coord4, s,                     \
+               POCL_IMAGE_RESULT_f);                                          \
     return as_float4 (color);                                                 \
   }
 
@@ -1658,7 +1713,8 @@ pocl_read_pixel_intc_samplerless (global dev_image_t *img, int4 coord)
       = __builtin_astype (image, global dev_image_t *);                       \
     const dev_sampler_t s                                                     \
       = (dev_sampler_t)(__builtin_astype (sampler, uintptr_t));               \
-    uint4 color = pocl_read_pixel_intc (i_ptr, coord4, s);                    \
+    uint4 color = pocl_read_pixel_intc (i_ptr, coord4, s,                     \
+               POCL_IMAGE_RESULT_f);                                          \
     return convert_half4 (as_float4 (color));                                 \
   }
 
@@ -1672,7 +1728,8 @@ pocl_read_pixel_intc_samplerless (global dev_image_t *img, int4 coord)
         = __builtin_astype (image, global dev_image_t *);                     \
     const dev_sampler_t s                                                     \
         = (dev_sampler_t) (__builtin_astype (sampler, uintptr_t));            \
-    uint4 color = pocl_read_pixel_floatc (i_ptr, coord4, s);                  \
+    uint4 color = pocl_read_pixel_floatc (i_ptr, coord4, s,                   \
+               POCL_IMAGE_RESULT_f);                                          \
     return as_float4 (color);                                                 \
   }
 
@@ -1686,7 +1743,8 @@ pocl_read_pixel_intc_samplerless (global dev_image_t *img, int4 coord)
       = __builtin_astype (image, global dev_image_t *);                       \
     const dev_sampler_t s                                                     \
       = (dev_sampler_t)(__builtin_astype (sampler, uintptr_t));               \
-    uint4 color = pocl_read_pixel_floatc (i_ptr, coord4, s);                  \
+    uint4 color = pocl_read_pixel_floatc (i_ptr, coord4, s,                   \
+               POCL_IMAGE_RESULT_f);                                          \
     return convert_half4 (as_float4 (color));                                 \
   }
 
@@ -1701,7 +1759,8 @@ pocl_read_pixel_intc_samplerless (global dev_image_t *img, int4 coord)
         = __builtin_astype (image, global dev_image_t *);                     \
     const dev_sampler_t s                                                     \
         = (dev_sampler_t) (__builtin_astype (sampler, uintptr_t));            \
-    uint4 color = pocl_read_pixel_floatc (i_ptr, coord4, s);                  \
+    uint4 color = pocl_read_pixel_floatc (i_ptr, coord4, s,                   \
+               POCL_IMAGE_RESULT_##__POSTFIX__);                              \
     return as_##__RETVAL__ (color);                                           \
   }
 
@@ -1737,7 +1796,8 @@ pocl_read_pixel_intc_samplerless (global dev_image_t *img, int4 coord)
     INITCOORD##__COORD__ (coord4, coord);                                     \
     global dev_image_t *i_ptr                                                 \
         = __builtin_astype (image, global dev_image_t *);                     \
-    uint4 color = pocl_read_pixel_intc_samplerless (i_ptr, coord4);           \
+    uint4 color = pocl_read_pixel_intc_samplerless (i_ptr, coord4,            \
+               POCL_IMAGE_RESULT_##__POSTFIX__);                              \
     return as_##__RETVAL__ (color);                                           \
   }
 
@@ -1749,7 +1809,8 @@ pocl_read_pixel_intc_samplerless (global dev_image_t *img, int4 coord)
     INITCOORD##__COORD__ (coord4, coord);                                     \
     global dev_image_t *i_ptr                                                 \
         = __builtin_astype (image, global dev_image_t *);                     \
-    uint4 color = pocl_read_pixel_intc_samplerless (i_ptr, coord4);           \
+    uint4 color = pocl_read_pixel_intc_samplerless (i_ptr, coord4,            \
+               POCL_IMAGE_RESULT_f);                                          \
     return as_float4 (color);                                                 \
   }
 
@@ -1762,7 +1823,8 @@ pocl_read_pixel_intc_samplerless (global dev_image_t *img, int4 coord)
     INITCOORD##__COORD__ (coord4, coord);                                     \
     global dev_image_t *i_ptr                                                 \
       = __builtin_astype (image, global dev_image_t *);                       \
-    uint4 color = pocl_read_pixel_intc_samplerless (i_ptr, coord4);           \
+    uint4 color = pocl_read_pixel_intc_samplerless (i_ptr, coord4,            \
+               POCL_IMAGE_RESULT_f);                                          \
     return convert_half4 (as_float4 (color));                                 \
   }
 

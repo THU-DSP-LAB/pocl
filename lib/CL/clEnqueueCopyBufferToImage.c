@@ -55,11 +55,20 @@ pocl_copy_buffer_to_image_common (
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (dst_image)),
                           CL_INVALID_MEM_OBJECT);
 
-  if (IS_IMAGE1D_BUFFER (dst_image))
+  POCL_RETURN_ERROR_COND (
+      IS_IMAGE1D_BUFFER (dst_image) && dst_image->buffer == src_buffer,
+      CL_INVALID_MEM_OBJECT);
+
+  if (IS_IMAGE1D_BUFFER (dst_image)
+      && (command_buffer != NULL
+          || !command_queue->device->ops->image_buffer_commands))
     {
       /* If src_image is a 1D image or 1D image buffer object, src_origin[1]
        * and src_origin[2] must be 0 If src_image is a 1D image or 1D image
        * buffer object, region[1] and region[2] must be 1. */
+      errcode = pocl_check_image_origin_region (dst_image, dst_origin, region);
+      if (errcode != CL_SUCCESS)
+        return errcode;
       IMAGE1D_ORIG_REG_TO_BYTES (dst_image, dst_origin, region);
       if (command_buffer == NULL)
         {
@@ -110,6 +119,8 @@ pocl_copy_buffer_to_image_common (
   c->command.write_image.region[1] = region[1];
   c->command.write_image.region[2] = region[2];
 
+  if (command_buffer == NULL)
+    pocl_hold_image_wrappers (c, dst_image, NULL);
   return CL_SUCCESS;
 
 ERROR:

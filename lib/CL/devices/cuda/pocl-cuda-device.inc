@@ -1,6 +1,9 @@
 #include "pocl-cuda-gpidl-profile.h"
 
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+#include "pocl_image_util.h"
+#include "pocl-cuda-image-formats.inc"
+
 /* Optional private probe provided by the GPIDL shim, not by CUDA drivers. */
 extern CUresult cuGPIDLDeviceIsSm89Sbt (int *enabled, CUdevice device)
     __attribute__ ((weak));
@@ -21,6 +24,7 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
 
   dev->single_fp_config |= CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT;
   data->integer_dot_product = true;
+  pocl_cuda_setup_software_images (dev);
   const bool fp16 = !pocl_get_bool_option ("POCL_CUDA_DISABLE_FP16", 0);
 #define GPIDL_SBT_EXTENSIONS CUDA_DEVICE_EXTENSIONS \
   " cl_khr_extended_bit_ops cl_khr_integer_dot_product" \
@@ -28,7 +32,8 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
   " cl_khr_subgroup_extended_types cl_khr_subgroups" \
   " cl_khr_subgroup_clustered_reduce cl_khr_subgroup_non_uniform_arithmetic" \
   " cl_khr_subgroup_shuffle cl_khr_subgroup_shuffle_relative" \
-  " cl_khr_subgroup_rotate cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_ballot"
+  " cl_khr_subgroup_rotate cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_ballot" \
+  " cl_khr_3d_image_writes"
   dev->extensions
       = fp16 ? GPIDL_SBT_EXTENSIONS " cl_khr_fp16" : GPIDL_SBT_EXTENSIONS;
 #undef GPIDL_SBT_EXTENSIONS
@@ -36,7 +41,8 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
   dev->preferred_vector_width_half = fp16 ? 1 : 0;
   dev->native_vector_width_half = fp16 ? 1 : 0;
 #define GPIDL_SBT_C_FEATURES CUDA_DEVICE_FEATURES_30 " " CUDA_DOT_VECTOR_FEATURE " " \
-                            CUDA_DOT_PACKED_FEATURE " __opencl_c_subgroups"
+                            CUDA_DOT_PACKED_FEATURE " __opencl_c_subgroups" \
+  " __opencl_c_images __opencl_c_read_write_images __opencl_c_3d_image_writes"
 #define GPIDL_SBT_GENERIC_FEATURES GPIDL_SBT_C_FEATURES \
   " __opencl_c_program_scope_global_variables __opencl_c_generic_address_space"
   dev->features
@@ -97,17 +103,12 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
   dev->constant_as_id = 4;
   dev->device_aux_functions = cuda_native_device_aux_funcs;
 
-  /* TODO: Get images working */
+  /* Software images are published by the verified SM89/SBT profile. */
   dev->image_support = CL_FALSE;
   dev->max_read_image_args = 0;
   dev->max_write_image_args = 0;
   dev->max_read_write_image_args = 0;
-  dev->num_image_formats[0] = 0;
-  dev->num_image_formats[1] = 0;
-  dev->num_image_formats[2] = 0;
-  dev->num_image_formats[3] = 0;
-  dev->num_image_formats[4] = 0;
-  dev->num_image_formats[5] = 0;
+  memset (dev->num_image_formats, 0, sizeof (dev->num_image_formats));
   dev->version_of_latest_passed_cts = CUDA_LATEST_CONFORMANCE_VERSION;
 
   dev->autolocals_to_args

@@ -390,8 +390,9 @@ pocl_fill_dev_image_t (dev_image_t *di, struct pocl_argument *parg,
   di->_width = mem->image_width;
   di->_height = mem->image_height;
   di->_depth = mem->image_depth;
-  di->_row_pitch = mem->image_row_pitch;
-  di->_slice_pitch = mem->image_slice_pitch;
+  const size_t pixel_bytes = mem->image_channels * mem->image_elem_size;
+  di->_row_pitch_pixels = mem->image_row_pitch / pixel_bytes;
+  di->_slice_pitch_pixels = mem->image_slice_pitch / pixel_bytes;
   di->_order = mem->image_channel_order;
   di->_image_array_size = mem->image_array_size;
   di->_data_type = mem->image_channel_data_type;
@@ -671,7 +672,7 @@ pocl_exec_command (_cl_command_node *node)
       assert (dev->ops->fill_image);
       dev->ops->fill_image (
         dev->data, cmd->fill_image.dst,
-        &cmd->fill_image.dst->device_ptrs[dev->global_mem_id],
+        &POCL_MEM_BS (cmd->fill_image.dst)->device_ptrs[dev->global_mem_id],
         cmd->fill_image.origin, cmd->fill_image.region,
         cmd->fill_image.orig_pixel, cmd->fill_image.fill_pixel,
         cmd->fill_image.pixel_size);
@@ -682,7 +683,7 @@ pocl_exec_command (_cl_command_node *node)
       pocl_update_event_running (event);
       assert (dev->ops->map_image != NULL);
       dev->ops->map_image (dev->data,
-                           &cmd->map.buffer->device_ptrs[dev->global_mem_id],
+                           &POCL_MEM_BS (cmd->map.buffer)->device_ptrs[dev->global_mem_id],
                            cmd->map.buffer, cmd->map.mapping);
       POCL_UPDATE_EVENT_COMPLETE_MSG (event, "Event Map Image             ");
       break;

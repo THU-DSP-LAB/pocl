@@ -34,13 +34,18 @@
 typedef uintptr_t dev_sampler_t;
 
 typedef struct dev_image_t {
+#ifdef __CBUILD__
   void *_data;
+#else
+  global void *_data;
+#endif
   INTTYPE _width;
   INTTYPE _height;
   INTTYPE _depth;
   INTTYPE _image_array_size;
-  INTTYPE _row_pitch;
-  INTTYPE _slice_pitch;
+  /* The host divides byte strides by pixel size once per descriptor. */
+  uintptr_t _row_pitch_pixels;
+  uintptr_t _slice_pitch_pixels;
   INTTYPE _num_mip_levels; /* maybe not needed */
   INTTYPE _num_samples;    /* maybe not needed */
   INTTYPE _order;

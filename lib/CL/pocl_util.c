@@ -71,6 +71,7 @@
 #include "pocl_shared.h"
 #include "pocl_timing.h"
 #include "pocl_util.h"
+#include "pocl_image_layout.h"
 #include "utlist.h"
 #include "utlist_addon.h"
 
@@ -881,22 +882,55 @@ pocl_command_push (_cl_command_node *node,
 }
 
 static void
+pocl_remove_mapping_locked (cl_device_id dev, cl_mem backing,
+                             mem_mapping_t *mapping)
+{
+  if (dev->ops->free_mapping_ptr)
+    dev->ops->free_mapping_ptr (dev->data,
+                                &backing->device_ptrs[dev->global_mem_id],
+                                backing, mapping);
+  DL_DELETE (backing->mappings, mapping);
+  --backing->map_count;
+  free (mapping);
+}
+
+static void
 pocl_unmap_command_finished (cl_device_id dev, _cl_command_t *cmd)
 {
-  pocl_mem_identifier *mem_id = NULL;
-  cl_mem mem = NULL;
-  mem = POCL_MEM_BS (cmd->unmap.buffer);
-  mem_id = &POCL_MEM_BS (mem)->device_ptrs[dev->global_mem_id];
+  cl_mem backing = POCL_MEM_BS (cmd->unmap.buffer);
+  POCL_LOCK_OBJ (backing);
+  assert (cmd->unmap.mapping->unmap_requested);
+  pocl_remove_mapping_locked (dev, backing, cmd->unmap.mapping);
+  POCL_UNLOCK_OBJ (backing);
+}
 
-  mem_mapping_t *map = cmd->unmap.mapping;
-  POCL_LOCK_OBJ (mem);
-  assert (map->unmap_requested > 0);
-  if (dev->ops->free_mapping_ptr)
-    dev->ops->free_mapping_ptr (dev->data, mem_id, mem, map);
-  DL_DELETE (mem->mappings, map);
-  mem->map_count--;
-  POCL_MEM_FREE (map);
-  POCL_UNLOCK_OBJ (mem);
+void
+pocl_cancel_unmap (cl_device_id dev, cl_mem backing, mem_mapping_t *mapping)
+{
+  POCL_LOCK_OBJ (backing);
+  const int failed = mapping->command_failed;
+  if (failed)
+    pocl_remove_mapping_locked (dev, backing, mapping);
+  else
+    mapping->unmap_requested = 0;
+  POCL_UNLOCK_OBJ (backing);
+  if (failed)
+    POname (clReleaseMemObject) (backing);
+}
+
+static void
+pocl_failed_image_map (_cl_command_node *node)
+{
+  cl_mem backing = POCL_MEM_BS (node->command.map.buffer);
+  mem_mapping_t *mapping = node->command.map.mapping;
+  POCL_LOCK_OBJ (backing);
+  mapping->command_failed = 1;
+  const int unmap_owns_mapping = mapping->unmap_requested;
+  if (!unmap_owns_mapping)
+    pocl_remove_mapping_locked (node->device, backing, mapping);
+  POCL_UNLOCK_OBJ (backing);
+  if (!unmap_owns_mapping)
+    POname (clReleaseMemObject) (backing);
 }
 
 void
@@ -904,13 +938,14 @@ pocl_ndrange_node_cleanup (_cl_command_node *node)
 {
   if (node == NULL)
     return;
-  cl_uint i;
-  for (i = 0; i < node->command.run.kernel->meta->num_args; ++i)
-    {
-      pocl_aligned_free (node->command.run.arguments[i].value);
-    }
-  POCL_MEM_FREE (node->command.run.arguments);
-  POname(clReleaseKernel)(node->command.run.kernel);
+  _cl_command_run *run = &node->command.run;
+  if (run->owns_opaque_argument_refs)
+    pocl_kernel_opaque_argument_refs (run, CL_FALSE);
+  if (run->arguments)
+    for (cl_uint i = 0; i < run->kernel->meta->num_args; ++i)
+      pocl_aligned_free (run->arguments[i].value);
+  POCL_MEM_FREE (run->arguments);
+  POname (clReleaseKernel) (run->kernel);
 }
 
 
@@ -1273,11 +1308,33 @@ image_format_union (const cl_image_format *dev_formats,
     }
 }
 
+static void
+pocl_collect_context_image_formats (cl_context context, cl_device_id dev)
+{
+  for (unsigned index = 0; index < NUM_OPENCL_IMAGE_TYPES; ++index)
+    {
+      image_format_union (dev->image_formats[index],
+                          dev->num_image_formats[index],
+                          &context->image_formats[index],
+                          &context->num_image_formats[index]);
+      const pocl_image_formats rw
+          = pocl_image_device_formats (dev, index, CL_MEM_KERNEL_READ_AND_WRITE);
+      image_format_union (rw.entries, rw.count,
+                          &context->image_rw_formats[index],
+                          &context->num_image_rw_formats[index]);
+      cl_image_format **read_write_mem = &context->image_read_write_mem_formats[index];
+      cl_uint *read_write_count = &context->num_image_read_write_mem_formats[index];
+      image_format_union (dev->image_formats[index], dev->num_image_formats[index],
+                          read_write_mem, read_write_count);
+      image_format_union (rw.entries, rw.count, read_write_mem, read_write_count);
+    }
+}
+
 /* Setup certain info about context that comes up later in API calls */
 int
 pocl_setup_context (cl_context context)
 {
-  unsigned i, j;
+  unsigned i;
   int err;
   size_t alignment = context->devices[0]->mem_base_addr_align;
   context->max_mem_alloc_size = 0;
@@ -1287,6 +1344,13 @@ pocl_setup_context (cl_context context)
   memset (context->image_formats, 0, sizeof (void *) * NUM_OPENCL_IMAGE_TYPES);
   memset (context->num_image_formats, 0,
           sizeof (cl_uint) * NUM_OPENCL_IMAGE_TYPES);
+  memset (context->image_rw_formats, 0, sizeof (context->image_rw_formats));
+  memset (context->num_image_rw_formats, 0, sizeof (context->num_image_rw_formats));
+
+  memset (context->image_read_write_mem_formats, 0,
+          sizeof (context->image_read_write_mem_formats));
+  memset (context->num_image_read_write_mem_formats, 0,
+          sizeof (context->num_image_read_write_mem_formats));
 
   unsigned num_devices_support_bda_ext = 0;
   for(i=0; i<context->num_devices; i++)
@@ -1315,13 +1379,7 @@ pocl_setup_context (cl_context context)
             dev->max_mem_alloc_size;
 
       if (dev->image_support == CL_TRUE)
-        {
-          for (j = 0; j < NUM_OPENCL_IMAGE_TYPES; ++j)
-            image_format_union (
-                dev->image_formats[j],
-                dev->num_image_formats[j],
-                &context->image_formats[j], &context->num_image_formats[j]);
-        }
+        pocl_collect_context_image_formats (context, dev);
 
       if (dev->ops->init_context)
         dev->ops->init_context (dev, context);
@@ -1602,6 +1660,10 @@ static void pocl_free_event_node (_cl_command_node *node)
       POCL_MEM_FREE (node->command.svm_free.svm_pointers);
       break;
     }
+  for (size_t slot = 0; slot < sizeof (node->retained_image_wrappers)
+                                      / sizeof (cl_mem); ++slot)
+    if (node->retained_image_wrappers[slot])
+      POname (clReleaseMemObject) (node->retained_image_wrappers[slot]);
   pocl_mem_manager_free_command (node);
 }
 
@@ -1748,7 +1810,11 @@ pocl_cleanup_finished_command (cl_event event,
                                const pocl_event_finish_state *state)
 {
   if (state->node != NULL)
-    pocl_free_event_node (state->node);
+    {
+      if (event->status < CL_COMPLETE && state->node->type == CL_COMMAND_MAP_IMAGE)
+        pocl_failed_image_map (state->node);
+      pocl_free_event_node (state->node);
+    }
   if (!event->reset_command_buffer)
     return;
 

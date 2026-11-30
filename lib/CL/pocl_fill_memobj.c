@@ -196,7 +196,9 @@ pocl_fill_image_common (cl_command_buffer_khr command_buffer,
    * image channel format and order associated with image.
    */
 
-  if (IS_IMAGE1D_BUFFER (image))
+  if (IS_IMAGE1D_BUFFER (image)
+      && (command_buffer != NULL
+          || !command_queue->device->ops->image_buffer_commands))
     {
       if (command_buffer == NULL)
         {
@@ -247,5 +249,7 @@ pocl_fill_image_common (cl_command_buffer_khr command_buffer,
   c->command.fill_image.region[2] = region[2];
   c->command.fill_image.dst = image;
 
+  if (command_buffer == NULL)
+    pocl_hold_image_wrappers (c, image, NULL);
   return CL_SUCCESS;
 }

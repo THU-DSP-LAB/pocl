@@ -120,6 +120,7 @@ typedef struct mem_mapping
      will find the same mapping (the first one in mappings LL), which will lead
      to memory double-free corruption later. */
   int unmap_requested;
+  int command_failed;
 
   cl_map_flags map_flags;
   /* image mapping data */
@@ -215,6 +216,8 @@ typedef struct
   int force_generic_wg_func;
   /* If set to 1, disallow "small grid" WG function specialization. */
   int force_large_grid_wg_func;
+  /* The immediate command holds handles whose wrapper is not in migrations. */
+  cl_bool owns_opaque_argument_refs;
 } _cl_command_run;
 
 /* For clEnqueueCommandBufferKHR(). */
@@ -584,6 +587,9 @@ struct _cl_command_node
   cl_uint queue_idx;
   /* List of buffers this command accesses, used for inserting migrations */
   pocl_buffer_migration_info *migr_infos;
+
+  /* Linear backing is used for migration, while image commands need metadata. */
+  cl_mem retained_image_wrappers[2];
 
   /* Planning ownership ends when this immediate command is enqueued. */
   pocl_buffer_migration_info *locked_buffer_roots;

@@ -27,6 +27,13 @@ include("bitcode_rules")
 
 set(KERNEL_SOURCES ${SOURCES_GENERIC})
 
+if(GPIDL_CUDA_FUNCTIONAL_MODEL AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  list(APPEND KERNEL_SOURCES
+    read_image.cl write_image.cl get_image_array_size.cl get_image_channel_data_type.cl
+    get_image_channel_order.cl get_image_depth.cl get_image_dim.cl get_image_height.cl
+    get_image_width.cl)
+endif()
+
 list(REMOVE_ITEM KERNEL_SOURCES printf_base.c)
 list(APPEND KERNEL_SOURCES
   half_cos.cl half_divide.cl half_exp.cl half_exp2.cl half_exp10.cl
@@ -130,6 +137,12 @@ set(DEVICE_CL_FLAGS
 if(GPIDL_CUDA_FUNCTIONAL_MODEL)
   string(APPEND DEVICE_CL_FLAGS
     " -Dcl_khr_fp16 -D__opencl_c_fp16 -DGPIDL_CUDA_FUNCTIONAL_MODEL=1")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    string(APPEND DEVICE_CL_FLAGS
+      " -DPOCL_CUDA_SOFTWARE_IMAGES=1"
+      " -D__IMAGE_SUPPORT__=1 -D__opencl_c_images=1 -Dcl_khr_3d_image_writes=1"
+      " -D__opencl_c_read_write_images=1 -D__opencl_c_3d_image_writes=1")
+  endif()
 endif()
 separate_arguments(CUDA_DEVICE_EXTENSIONS)
 foreach(EXT ${CUDA_DEVICE_EXTENSIONS})

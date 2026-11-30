@@ -191,6 +191,27 @@ static void test_nonlocal_and_static_auto (void)
   check_implicit (&f);
 }
 
+static void test_image_sampler_bindings (void)
+{
+  Fixture f;
+  initialize (&f);
+  f.meta.num_args = 3;
+  f.data.alignment_capacity = 3;
+  f.info[0].type = POCL_ARG_TYPE_IMAGE;
+  f.info[1].type = POCL_ARG_TYPE_SAMPLER;
+  f.info[2].type = POCL_ARG_TYPE_IMAGE;
+  CUdeviceptr images[] = { 0x10000, 0, 0x10040 };
+  uintptr_t samplers[] = { 0, 0x14, 0 };
+  f.frame.image_pointers = images;
+  f.frame.sampler_values = samplers;
+  const pocl_cuda_argument_context context = context_for (&f);
+  prepare (&f, &context);
+  require (f.params[0] == &images[0] && f.params[2] == &images[2],
+           "image arguments must refer to caller-owned device pointer slots");
+  require (f.params[1] == &samplers[1], "sampler must refer to its by-value slot");
+  check_implicit (&f);
+}
+
 static void test_constant_bindings (void)
 {
   Fixture f; initialize (&f);
@@ -268,6 +289,7 @@ int main (void)
 {
   test_explicit_and_automatic ();
   test_nonlocal_and_static_auto ();
+  test_image_sampler_bindings ();
   test_constant_bindings ();
   test_absent_constant_region ();
   test_invalid_metadata_and_overflow ();

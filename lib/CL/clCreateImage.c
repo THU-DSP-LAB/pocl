@@ -23,6 +23,7 @@
 
 #include "pocl_cl.h"
 #include "pocl_image_util.h"
+#include "pocl_image_layout.h"
 #include "pocl_shared.h"
 #include "pocl_util.h"
 
@@ -81,6 +82,52 @@ pocl_fill_memobj_image_metadata (cl_mem mem, const pocl_image_metadata_t *meta)
     }
 }
 
+static cl_int
+pocl_image_creation_layout (pocl_image_metadata_t *meta, void *host_ptr,
+                            size_t *size)
+{
+  const cl_image_desc *desc = meta->desc;
+  const cl_mem_object_type type = desc->image_type;
+  const int array = type == CL_MEM_OBJECT_IMAGE1D_ARRAY
+                    || type == CL_MEM_OBJECT_IMAGE2D_ARRAY;
+  const int has_height = type == CL_MEM_OBJECT_IMAGE2D
+                         || type == CL_MEM_OBJECT_IMAGE2D_ARRAY
+                         || type == CL_MEM_OBJECT_IMAGE3D;
+  const int has_slices = pocl_image_has_slice_pitch (type);
+  const size_t height = has_height ? desc->image_height : 1;
+  const size_t slices = array ? desc->image_array_size
+                       : type == CL_MEM_OBJECT_IMAGE3D ? desc->image_depth : 1;
+  const size_t pixel = (size_t)meta->elem_size * meta->channels;
+
+  size_t minimum_row, minimum_slice;
+  if (!desc->image_width || !height || !slices || !pixel
+      || __builtin_mul_overflow (desc->image_width, pixel, &minimum_row))
+    return CL_INVALID_IMAGE_SIZE;
+
+  if (!host_ptr && !meta->is_gl_texture
+      && (desc->image_row_pitch || desc->image_slice_pitch))
+    return CL_INVALID_IMAGE_DESCRIPTOR;
+
+  meta->row_pitch = desc->image_row_pitch ? desc->image_row_pitch : minimum_row;
+  if (meta->row_pitch < minimum_row || meta->row_pitch % pixel)
+    return CL_INVALID_IMAGE_DESCRIPTOR;
+  if (__builtin_mul_overflow (meta->row_pitch, height, &minimum_slice))
+    return CL_INVALID_IMAGE_SIZE;
+
+  meta->slice_pitch = desc->image_slice_pitch
+                          ? desc->image_slice_pitch
+                          : has_slices ? minimum_slice : 0;
+  if (meta->slice_pitch
+      && (!has_slices || meta->slice_pitch < minimum_slice
+          || meta->slice_pitch % meta->row_pitch))
+    return CL_INVALID_IMAGE_DESCRIPTOR;
+
+  if (__builtin_mul_overflow (has_slices ? meta->slice_pitch : minimum_slice,
+                              slices, size))
+    return CL_INVALID_IMAGE_SIZE;
+  return CL_SUCCESS;
+}
+
 cl_mem
 pocl_create_image_internal (cl_context context, cl_mem_flags flags,
                             const cl_image_format *image_format,
@@ -99,7 +146,6 @@ pocl_create_image_internal (cl_context context, cl_mem_flags flags,
     pocl_image_metadata_t meta
       = { image_format, image_desc,  0,          0,           0,        0, 0,
           gl_target,    gl_miplevel, gl_texture, egl_display, egl_image };
-    size_t elem_bytes;
     cl_int image_type_idx;
     cl_mem_object_type image_type;
 
@@ -124,7 +170,8 @@ pocl_create_image_internal (cl_context context, cl_mem_flags flags,
      * the minimum maximum image dimensions described in the table of allowed
      * values for param_name for clGetDeviceInfo FOR ALL DEVICES IN CONTEXT.
      */
-    device_image_support = (int *)calloc (context->num_devices, sizeof (int));
+    device_image_support = calloc (context->num_devices, sizeof (int));
+    POCL_GOTO_ERROR_COND (!device_image_support, CL_OUT_OF_HOST_MEMORY);
 
 #ifdef ENABLE_OPENGL_INTEROP
     meta.is_gl_texture
@@ -135,6 +182,8 @@ pocl_create_image_internal (cl_context context, cl_mem_flags flags,
       |= (unsigned)((intptr_t)egl_display | (intptr_t)egl_image);
 #endif
 
+    const pocl_image_access access = { image_type_idx, meta.is_gl_texture,
+                                       flags };
     for (i = 0; i < context->num_devices; i++)
       {
         cl_device_id dev = context->devices[i];
@@ -143,8 +192,7 @@ pocl_create_image_internal (cl_context context, cl_mem_flags flags,
         else
           {
             if (pocl_check_device_supports_image (
-                  dev, image_format, image_desc, image_type_idx,
-                  meta.is_gl_texture, &device_image_support[i])
+                  dev, image_format, image_desc, &access, &device_image_support[i])
                 == CL_SUCCESS)
               {
                 /* can't break here as we need device_image_support[]
@@ -161,82 +209,20 @@ pocl_create_image_internal (cl_context context, cl_mem_flags flags,
     pocl_get_image_information (image_format->image_channel_order,
                                 image_format->image_channel_data_type,
                                 &meta.channels, &meta.elem_size);
-    elem_bytes = (size_t)meta.elem_size * (size_t)meta.channels;
-    meta.row_pitch = image_desc->image_row_pitch;
-    meta.slice_pitch = image_desc->image_slice_pitch;
-
-    /* This must be 0 if host_ptr is NULL and can be either 0 or ≥
-     * image_width * size of element in bytes if host_ptr is not NULL.
-     * If host_ptr is not NULL and image_row_pitch = 0, image_row_pitch
-     * is calculated as image_width * size of element in bytes. If
-     * image_row_pitch is not 0, it must be a multiple of the
-     * image element size in bytes.
-     */
-    if (meta.row_pitch == 0)
-      {
-        meta.row_pitch = image_desc->image_width * elem_bytes;
-      }
-    else
-      {
-        POCL_GOTO_ERROR_COND ((meta.row_pitch % elem_bytes), CL_INVALID_VALUE);
-      }
-
-    /* The size in bytes of each 2D slice in the 3D image or the size in bytes
-     * of each image in a 1D or 2D image array. This must be 0 if host_ptr is
-     * NULL. If host_ptr is not NULL, image_slice_pitch can be either 0 or ≥
-     * image_row_pitch * image_height for a 2D image array or 3D image and can
-     * be either 0 or ≥ image_row_pitch for a 1D image array. If host_ptr is
-     * not NULL and image_slice_pitch = 0, image_slice_pitch is calculated as
-     * image_row_pitch * image_height for a 2D image array or 3D image and
-     * image_row_pitch for a 1D image array. If image_slice_pitch is not 0,
-     * it must be a multiple of the image_row_pitch.
-     */
-
-    if (meta.slice_pitch == 0)
-      {
-        if (image_desc->image_type == CL_MEM_OBJECT_IMAGE3D ||
-            image_desc->image_type == CL_MEM_OBJECT_IMAGE2D_ARRAY)
-          {
-            meta.slice_pitch = meta.row_pitch * image_desc->image_height;
-          }
-        if (image_desc->image_type == CL_MEM_OBJECT_IMAGE1D_ARRAY)
-          {
-            meta.slice_pitch = meta.row_pitch;
-          }
-      }
-    else
-      {
-        POCL_GOTO_ERROR_COND ((meta.slice_pitch % meta.row_pitch),
-                              CL_INVALID_VALUE);
-      }
-
-    if (image_desc->image_type == CL_MEM_OBJECT_IMAGE3D)
-      size = meta.slice_pitch * image_desc->image_depth;
-
-    if (image_desc->image_type == CL_MEM_OBJECT_IMAGE2D)
-      size = meta.row_pitch * image_desc->image_height;
-
-    /* "For a 1D image buffer created from a buffer object, the
-        image_width * size of element in bytes must be <= size of the buffer
-        object. The image data in the buffer object is stored as a single
-        scanline which is a linear sequence of adjacent elements."
-        clCreateImage:
-          Table 2. Required host_ptr buffer sizes for images
-          CL_MEM_OBJECT_IMAGE1D_BUFFER ≥ image_row_pitch
-     */
-    if (image_desc->image_type == CL_MEM_OBJECT_IMAGE1D
-        || image_desc->image_type == CL_MEM_OBJECT_IMAGE1D_BUFFER)
-      size = meta.row_pitch;
-
-    if (image_desc->image_type == CL_MEM_OBJECT_IMAGE2D_ARRAY
-        || image_desc->image_type == CL_MEM_OBJECT_IMAGE1D_ARRAY)
-      size = meta.slice_pitch * image_desc->image_array_size;
+    errcode = pocl_image_creation_layout (&meta, host_ptr, &size);
+    if (errcode != CL_SUCCESS)
+      goto ERROR;
 
     /* Create buffer and fill in missing parts */
     if (image_desc->image_type == CL_MEM_OBJECT_IMAGE1D_BUFFER)
       {
-        POCL_GOTO_ERROR_COND ((image_desc->buffer == NULL),
+        POCL_GOTO_ERROR_COND (!IS_CL_OBJECT_VALID (image_desc->buffer)
+                              || image_desc->buffer->type != CL_MEM_OBJECT_BUFFER,
                               CL_INVALID_MEM_OBJECT);
+
+        POCL_GOTO_ERROR_COND (image_desc->buffer->context != context,
+                              CL_INVALID_CONTEXT);
+        POCL_GOTO_ERROR_COND ((host_ptr != NULL), CL_INVALID_HOST_PTR);
 
         POCL_GOTO_ERROR_ON   ((image_desc->buffer->parent != NULL),
                               CL_INVALID_MEM_OBJECT,
@@ -264,7 +250,6 @@ pocl_create_image_internal (cl_context context, cl_mem_flags flags,
         mem->origin = 0;
 
         mem->context = context;
-        assert (mem->context == b->context);
 
         mem->parent = b;
         pocl_cl_mem_inherit_flags (mem, b, flags);

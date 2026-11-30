@@ -75,7 +75,11 @@ pocl_validate_read_image (cl_command_queue command_queue,
         "1D Image buffer has been created with CL_MEM_HOST_WRITE_ONLY "
         "or CL_MEM_HOST_NO_ACCESS\n");
 
-  return pocl_check_image_origin_region (image, origin, region);
+  cl_int layout_status = pocl_check_image_origin_region (image, origin, region);
+  if (layout_status != CL_SUCCESS)
+    return layout_status;
+  return pocl_check_image_host_layout (image, region,
+                                       (size_t[]){ row_pitch, slice_pitch });
 }
 
 cl_int
@@ -167,8 +171,12 @@ POname (clEnqueueReadImage) (cl_command_queue command_queue,
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (image)),
                           CL_INVALID_MEM_OBJECT);
 
-  if (IS_IMAGE1D_BUFFER (image))
+  if (IS_IMAGE1D_BUFFER (image) && !command_queue->device->ops->image_buffer_commands)
     {
+      errcode = pocl_validate_read_image (
+          command_queue, image, origin, region, row_pitch, slice_pitch, ptr);
+      if (errcode != CL_SUCCESS)
+        return errcode;
       IMAGE1D_ORIG_REG_TO_BYTES (image, origin, region);
       assert (image->buffer);
       return POname (clEnqueueReadBuffer) (
@@ -176,17 +184,18 @@ POname (clEnqueueReadImage) (cl_command_queue command_queue,
         i1d_region[0], ptr, num_events_in_wait_list, event_wait_list, event);
     }
 
+  cl_event blocking_event = NULL;
   errcode = pocl_read_image_common (
       NULL, command_queue, image, origin, region, row_pitch, slice_pitch, ptr,
-      num_events_in_wait_list, event_wait_list, event, NULL, NULL, &cmd);
+      num_events_in_wait_list, event_wait_list, blocking_read ? &blocking_event : event,
+      NULL, NULL, &cmd);
   if (errcode != CL_SUCCESS)
     return errcode;
 
+  pocl_hold_image_wrappers (cmd, image, NULL);
   pocl_command_enqueue (command_queue, cmd);
-
   if (blocking_read)
-    POname(clFinish) (command_queue);
-  
-  return errcode;
+    return pocl_wait_image_command (blocking_event, event);
+  return CL_SUCCESS;
 }
 POsym(clEnqueueReadImage)
