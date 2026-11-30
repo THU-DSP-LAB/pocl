@@ -53,6 +53,7 @@ struct _pocl_raw_ptr
 
   /* The raw pointer/buffer API used for the allocation. */
   pocl_raw_pointer_kind kind;
+  cl_bool bda_svm_alias;
 
   struct
   {

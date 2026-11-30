@@ -109,6 +109,9 @@ int pocl_create_migration_commands (cl_device_id dev,
 cl_int pocl_store_kernel_pointer_list (pocl_kernel_pointer_list **target,
                                         size_t byte_size, const void *values);
 cl_int pocl_clone_kernel_pointer_lists (cl_kernel destination, cl_kernel source);
+cl_int pocl_store_kernel_device_pointer_list (
+    pocl_kernel_pointer_list **target, size_t count,
+    const cl_mem_device_address_ext *values);
 
  /* Sets the indirect_raw_ptrs of the kernel to the given list array
  * of pointers.

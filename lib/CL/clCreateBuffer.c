@@ -83,6 +83,10 @@ pocl_create_memobject (cl_context context,
         "in the context supports the 'cl_ext_buffer_device_address' "
         "extension.");
     }
+  if ((flags & CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT) && context->num_devices > 1)
+    for (unsigned dev = 0; dev < context->num_devices; ++dev)
+      POCL_GOTO_ERROR_COND (context->devices[dev]->bda_single_device, CL_INVALID_DEVICE);
+
   if (flags & CL_MEM_IMMUTABLE_EXT)
     {
       POCL_GOTO_ERROR_ON (
@@ -269,6 +273,8 @@ pocl_create_memobject (cl_context context,
           item->vm_ptr = NULL;
           item->dev_ptr = ptr;
           item->device = dev;
+          item->kind = POCL_RAW_PTR_DEVICE_BUFFER;
+          item->bda_svm_alias = dev->bda_single_device && host_ptr_is_svm && ptr == host_ptr;
           item->size = mem_size;
           item->shadow_cl_mem = mem;
           int inserted = pocl_raw_ptr_set_insert (context->raw_ptrs, item);
@@ -277,6 +283,7 @@ pocl_create_memobject (cl_context context,
           if (!inserted)
             {
               POCL_MEM_FREE (item);
+              errcode = CL_OUT_OF_RESOURCES;
               goto ERROR;
             }
 
@@ -309,6 +316,12 @@ pocl_create_memobject (cl_context context,
 ERROR:
   if (mem)
   {
+    if (mem->has_device_address)
+      {
+        POCL_LOCK_OBJ (context);
+        pocl_raw_ptr_set_erase_all_by_shadow_mem (context->raw_ptrs, mem);
+        POCL_UNLOCK_OBJ (context);
+      }
     if (mem->device_ptrs)
     {
       for (i = 0; i < context->num_devices; ++i)
@@ -400,11 +413,13 @@ ERROR:
 POsym (clCreateBuffer);
 
 static cl_int
-pocl_parse_cl_mem_properties (const cl_mem_properties *prop_ptr,
+pocl_parse_cl_mem_properties (const cl_mem_properties *properties,
                               const cl_tensor_desc_exp **tdesc,
                               cl_mem_properties *device_address_ext)
 {
+  const cl_mem_properties *prop_ptr = properties;
   *device_address_ext = 0;
+  int has_bda = 0;
 
   if (!prop_ptr)
     {
@@ -421,7 +436,10 @@ pocl_parse_cl_mem_properties (const cl_mem_properties *prop_ptr,
       switch (*prop_ptr)
         {
         case CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT:
-          if (prop_ptr[1])
+          POCL_RETURN_ERROR_COND (has_bda || (prop_ptr[1] != CL_TRUE && prop_ptr[1] != CL_FALSE),
+                                  CL_INVALID_PROPERTY);
+          has_bda = 1;
+          if (prop_ptr[1] == CL_TRUE)
             {
               *device_address_ext = CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT;
             }
@@ -443,6 +461,9 @@ pocl_parse_cl_mem_properties (const cl_mem_properties *prop_ptr,
         }
     }
 
+  POCL_RETURN_ERROR_COND (has_bda && (size_t)(prop_ptr + 1 - properties)
+                            > sizeof (((struct _cl_mem *)0)->properties) / sizeof (*prop_ptr),
+                          CL_INVALID_PROPERTY);
   return CL_SUCCESS;
 }
 
@@ -475,13 +496,28 @@ CL_API_SUFFIX__VERSION_3_0
     mem->num_properties = 1;
     mem->properties[0] = 0;
   }
+  else if (properties && (properties[0] == CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT
+                          || bda_props != 0))
+    {
+      size_t count = 0;
+      while (properties[count] != 0)
+        count += 2;
+      mem->num_properties = count + 1;
+      memcpy (mem->properties, properties, mem->num_properties * sizeof (*properties));
+    }
   if (tdesc)
     {
-      mem->num_properties = 1;
-      mem->properties[0] = CL_MEM_TENSOR_EXP;
-      POCL_GOTO_ERROR_ON ((pocl_copy_tensor_desc2mem (mem, tdesc)),
-                          CL_OUT_OF_HOST_MEMORY,
-                          "Couldn't allocate space for tensor description.");
+      if (mem->num_properties == 0)
+        {
+          mem->num_properties = 1;
+          mem->properties[0] = CL_MEM_TENSOR_EXP;
+        }
+      if (pocl_copy_tensor_desc2mem (mem, tdesc))
+        {
+          POname (clReleaseMemObject) (mem);
+          errcode = CL_OUT_OF_HOST_MEMORY;
+          goto ERROR;
+        }
     }
 
   return mem;

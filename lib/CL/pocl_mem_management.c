@@ -705,6 +705,25 @@ pocl_store_kernel_pointer_list (pocl_kernel_pointer_list **target,
   return CL_SUCCESS;
 }
 
+cl_int
+pocl_store_kernel_device_pointer_list (pocl_kernel_pointer_list **target,
+                                       size_t count,
+                                       const cl_mem_device_address_ext *values)
+{
+  if (count == 0)
+    return pocl_store_kernel_pointer_list (target, 0, NULL);
+  POCL_RETURN_ERROR_COND (count > (SIZE_MAX - sizeof (pocl_kernel_pointer_list)) / sizeof (void *),
+                          CL_OUT_OF_HOST_MEMORY);
+  pocl_kernel_pointer_list *snapshot = malloc (sizeof (*snapshot) + count * sizeof (void *));
+  POCL_RETURN_ERROR_COND (snapshot == NULL, CL_OUT_OF_HOST_MEMORY);
+  snapshot->count = count;
+  for (size_t i = 0; i < count; ++i)
+    snapshot->pointers[i] = (void *)(uintptr_t)values[i];
+  free (*target);
+  *target = snapshot;
+  return CL_SUCCESS;
+}
+
 static cl_int
 clone_pointer_list (pocl_kernel_pointer_list **destination,
                     const pocl_kernel_pointer_list *source)

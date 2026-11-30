@@ -75,6 +75,8 @@ POname (clGetMemObjectInfo) (
       cl_context context = memobj->context;
       POCL_RETURN_GETINFO_SIZE_CHECK (context->num_devices
                                       * sizeof (cl_mem_device_address_ext));
+      if (param_value == NULL)
+        return CL_SUCCESS;
       cl_mem_device_address_ext *addresses
         = (cl_mem_device_address_ext *)param_value;
       for (size_t i = 0; i < context->num_devices; ++i)

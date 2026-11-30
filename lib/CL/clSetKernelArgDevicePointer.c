@@ -43,6 +43,14 @@ POname (clSetKernelArgDevicePointerEXT) (cl_kernel kernel, cl_uint arg_index,
                         "None of the devices in the context support the "
                         "cl_ext_buffer_device_address extension\n");
 
-  return pocl_set_kernel_arg_pointer (kernel, arg_index, (void *)dev_addr);
+  POCL_RETURN_ERROR_COND (arg_index >= kernel->meta->num_args
+                          || kernel->meta->arg_info[arg_index].address_qualifier
+                                 != CL_KERNEL_ARG_ADDRESS_GLOBAL,
+                          CL_INVALID_ARG_INDEX);
+  cl_int status = pocl_set_kernel_arg_pointer (kernel, arg_index,
+                                                (void *)(uintptr_t)dev_addr);
+  if (status == CL_SUCCESS)
+    kernel->dyn_arguments[arg_index].is_raw_ptr = POCL_KERNEL_ARGUMENT_BDA_POINTER;
+  return status;
 }
 POsym(clSetKernelArgDevicePointerEXT)

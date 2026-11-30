@@ -118,17 +118,17 @@ POname(clSetKernelExecInfo)(cl_kernel kernel,
                               "None of devices in the context support "
                               "cl_ext_buffer_device_address\n");
 
-        void **ptrs = (void **)param_value;
-        for (size_t i = 0; i < param_value_size / sizeof (void *); ++i)
+        POCL_RETURN_ERROR_COND (
+            param_value_size % sizeof (cl_mem_device_address_ext) != 0
+                || (param_value_size != 0 && param_value == NULL), CL_INVALID_VALUE);
+        const cl_mem_device_address_ext *ptrs = param_value;
+        const size_t count = param_value_size / sizeof (*ptrs);
+        for (size_t i = 0; i < count; ++i)
           {
-            void *dev_ptr = ptrs[i];
-            /* TODO: cl_ext_buffer_device_address 1.0.1 allows invalid
-               pointers in clSetKernelArgDevicePointerEXT - does it
-               apply on CL_KERNEL_EXEC_INFO_DEVICE_PTRS_EXT too? */
-            int aliases = ptr_aliases_any_bda (kernel->context, dev_ptr);
-            POCL_RETURN_ERROR_ON (!aliases, CL_INVALID_VALUE,
-                                  "The device pointer %p was not found\n",
-                                  dev_ptr);
+            const void *dev_ptr = (void *)(uintptr_t)ptrs[i];
+            POCL_RETURN_ERROR_ON (!ptr_aliases_any_bda (kernel->context, dev_ptr),
+                                  CL_INVALID_VALUE,
+                                  "The device pointer %p was not found\n", dev_ptr);
           }
 
         /* USM implements the device ptrs via USM device. We can
@@ -147,29 +147,19 @@ POname(clSetKernelExecInfo)(cl_kernel kernel,
                     break;
                   }
               }
-            if (program_device_i == CL_UINT_MAX)
+            if (program_device_i != CL_UINT_MAX)
               {
-                pocl_reset_indirect_ptrs (
-                  kernel, ptrs, param_value_size / sizeof (void *));
-                return CL_SUCCESS;
+                POCL_RETURN_ERROR_COND (realdev->ops->set_kernel_exec_info_ext == NULL,
+                                        CL_INVALID_OPERATION);
+                cl_int ret = realdev->ops->set_kernel_exec_info_ext (
+                    realdev, program_device_i, kernel, CL_KERNEL_EXEC_INFO_DEVICE_PTRS_EXT,
+                    param_value_size, param_value);
+                if (ret != CL_SUCCESS)
+                  return ret;
               }
-            POCL_RETURN_ERROR_ON (
-                (realdev->ops->set_kernel_exec_info_ext == NULL),
-                CL_INVALID_OPERATION,
-                "This device doesn't support clSetKernelExecInfo\n");
-            cl_int ret = realdev->ops->set_kernel_exec_info_ext (
-                realdev, program_device_i, kernel,
-                CL_KERNEL_EXEC_INFO_DEVICE_PTRS_EXT, param_value_size,
-                param_value);
-            if (ret == CL_SUCCESS)
-              pocl_reset_indirect_ptrs (
-                kernel, ptrs, param_value_size / sizeof (void *));
-            return ret;
           }
 
-        pocl_reset_indirect_ptrs (
-          kernel, ptrs, param_value_size / sizeof (void *));
-        return CL_SUCCESS;
+        return pocl_store_kernel_device_pointer_list (&kernel->bda_exec_info, count, ptrs);
       }
 
     default:

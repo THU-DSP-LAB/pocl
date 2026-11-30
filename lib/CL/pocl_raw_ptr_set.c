@@ -132,13 +132,18 @@ pocl_raw_ptr_set_insert (pocl_raw_ptr_set *set, pocl_raw_ptr *raw_ptr)
       }
     }
 
-  if (raw_ptr->dev_ptr)
+  if (raw_ptr->dev_ptr && !raw_ptr->bda_svm_alias)
     {
       bda_range_t key
         = { { raw_ptr->dev_ptr, raw_ptr->size }, raw_ptr->device };
       bda_ptr_map_t_result result
         = bda_ptr_map_t_insert (&set->bda_ptr_map, key, raw_ptr);
       if (!result.inserted) {
+          if (raw_ptr->vm_ptr != NULL)
+            {
+              addr_range_t vm_key = { raw_ptr->vm_ptr, raw_ptr->size };
+              vm_ptr_map_t_erase (&set->vm_ptr_map, vm_key);
+            }
           POCL_MSG_ERR("Overlapping BDA pointer!");
           return 0;
       }
@@ -166,7 +171,20 @@ pocl_raw_ptr_set_lookup_with_dev_ptr (pocl_raw_ptr_set *set,
   assert (set && "Invalid pocl_raw_ptr_set argument!");
   bda_range_t key = { { dev_ptr, 1 }, dev };
   bda_ptr_map_t_iter it = bda_ptr_map_t_find (&set->bda_ptr_map, key);
-  return it.ref ? it.ref->second : NULL;
+  if (it.ref != NULL)
+    return it.ref->second;
+
+  /* BDA views of one SVM allocation may overlap without owning GPU storage. */
+  const uintptr_t address = (uintptr_t)dev_ptr;
+  pocl_raw_ptr *item;
+  DL_FOREACH (set->head, item)
+    {
+      const uintptr_t base = (uintptr_t)item->dev_ptr;
+      if (item->bda_svm_alias && item->device == dev
+          && address >= base && address - base < item->size)
+        return item;
+    }
+  return NULL;
 }
 
 POCL_EXPORT pocl_raw_ptr *
@@ -202,7 +220,7 @@ pocl_raw_ptr_set_remove (pocl_raw_ptr_set *set, pocl_raw_ptr *ptr)
       vm_ptr_map_t_erase (&set->vm_ptr_map, key);
     }
 
-  if (ptr->dev_ptr)
+  if (ptr->dev_ptr && !ptr->bda_svm_alias)
     {
       bda_range_t key = { { ptr->dev_ptr, 1 }, ptr->device };
       bda_ptr_map_t_erase (&set->bda_ptr_map, key);

@@ -275,28 +275,41 @@ SKIP_WG_SIZE_CALCULATION:
   return CL_SUCCESS;
 }
 
-static void *
-find_raw_ptr (void *value, cl_context context, cl_device_id dev)
+static cl_mem
+find_raw_ptr (const pocl_argument *argument, cl_context context, cl_device_id dev)
 {
-  /* Find the shadow cl_mem wrapper which is used for tracking
-               migrations. */
-  void *ptr = *(void **)(value);
-  pocl_raw_ptr *raw_ptr = pocl_find_raw_ptr_with_vm_ptr (context, ptr);
+  void *value = *(void **)argument->value;
+  pocl_raw_ptr *raw_ptr = NULL;
+  if (argument->is_raw_ptr != POCL_KERNEL_ARGUMENT_BDA_POINTER)
+    raw_ptr = pocl_find_raw_ptr_with_vm_ptr (context, value);
+  if (raw_ptr == NULL)
+    raw_ptr = pocl_find_raw_ptr_with_dev_ptr (context, dev, value);
+  return raw_ptr == NULL ? NULL : raw_ptr->shadow_cl_mem;
+}
 
-  /* TODO: The case where some of the args are SVM-allocated VM
-               pointers, some device pointers. These address spaces are
-               allowed to overlap and we could have the SVM and dev buffer
-               having the same addr in theory. */
-  if (raw_ptr == NULL)
-    raw_ptr = pocl_find_raw_ptr_with_dev_ptr (context, dev, ptr);
-  if (raw_ptr == NULL)
+typedef struct
+{
+  cl_context context;
+  cl_device_id device;
+} pointer_resolution;
+
+static pocl_buffer_migration_info *
+add_pointer_snapshot (pocl_buffer_migration_info *migrations,
+                      const pocl_kernel_pointer_list *snapshot,
+                      pointer_resolution resolution)
+{
+  if (snapshot == NULL)
+    return migrations;
+  for (size_t i = 0; i < snapshot->count; ++i)
     {
-      POCL_MSG_PRINT_MEMORY ("Couldn't find the shadow cl_mem for an SVM ptr, "
-                             "assuming system SVM.\n");
-      return NULL;
+      void *value = snapshot->pointers[i];
+      pocl_raw_ptr *ptr = resolution.device == NULL
+          ? pocl_find_raw_ptr_with_vm_ptr (resolution.context, value)
+          : pocl_find_raw_ptr_with_dev_ptr (resolution.context, resolution.device, value);
+      if (ptr != NULL)
+        migrations = pocl_append_unique_migration_info (migrations, ptr->shadow_cl_mem, 0);
     }
-  else
-    return raw_ptr->shadow_cl_mem;
+  return migrations;
 }
 
 /**
@@ -331,7 +344,7 @@ pocl_kernel_collect_mem_objs (
               && al->value != NULL))
         {
           if (al->is_raw_ptr)
-            bufs[i] = buf = find_raw_ptr (al->value, context, realdev);
+            bufs[i] = buf = find_raw_ptr (al, context, realdev);
           else
             bufs[i] = buf = *(cl_mem *)(al->value);
 
@@ -417,16 +430,10 @@ pocl_kernel_collect_mem_objs (
           migr_infos, svm_ptr->shadow_cl_mem, 0);
       }
     }
-  const pocl_kernel_pointer_list *svm_exec_info = kernel->svm_exec_info;
-  if (svm_exec_info != NULL)
-    for (size_t i = 0; i < svm_exec_info->count; ++i)
-      {
-        pocl_raw_ptr *ptr = pocl_find_raw_ptr_with_vm_ptr (
-            context, svm_exec_info->pointers[i]);
-        if (ptr != NULL)
-          migr_infos = pocl_append_unique_migration_info (
-              migr_infos, ptr->shadow_cl_mem, 0);
-      }
+  migr_infos = add_pointer_snapshot (migr_infos, kernel->svm_exec_info,
+                                      (pointer_resolution){ context, NULL });
+  migr_infos = add_pointer_snapshot (migr_infos, kernel->bda_exec_info,
+                                      (pointer_resolution){ context, realdev });
   *dst_migr_infos = migr_infos;
   return CL_SUCCESS;
 }

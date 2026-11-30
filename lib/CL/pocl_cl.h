@@ -1361,6 +1361,7 @@ struct _cl_device_id {
   cl_command_queue_properties on_host_queue_props;
   cl_bool mutable_host_queue_properties;
   cl_bool binary_semaphores;
+  cl_bool bda_single_device;
   /* OpenCL 2.1 */
 
   cl_uint max_num_sub_groups;
@@ -2242,6 +2243,8 @@ struct _cl_sampler {
   cl_uint             num_properties;
   void**              device_data;
 };
+
+#define POCL_KERNEL_ARGUMENT_BDA_POINTER 2
 
 #define CL_FAILED (-1)
 

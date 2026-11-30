@@ -1961,7 +1961,7 @@ static const cl_name_version OPENCL_EXTENSIONS[]
       { CL_MAKE_VERSION (0, 9, 1), "cl_khr_command_buffer_multi_device" },
       { CL_MAKE_VERSION (0, 9, 3), "cl_khr_command_buffer_mutable_dispatch" },
       { CL_MAKE_VERSION (1, 0, 0), "cl_ext_float_atomics" },
-      { CL_MAKE_VERSION (1, 0, 2), "cl_ext_buffer_device_address" },
+      { CL_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_VERSION, CL_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME },
       { CL_MAKE_VERSION (0, 9, 0), "cl_pocl_svm_rect" },
       { CL_MAKE_VERSION (0, 9, 0), "cl_pocl_command_buffer_svm" },
       { CL_MAKE_VERSION (0, 9, 0), "cl_pocl_command_buffer_host_buffer" },

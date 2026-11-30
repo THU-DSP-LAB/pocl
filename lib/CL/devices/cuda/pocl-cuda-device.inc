@@ -390,14 +390,20 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
   pocl_setup_features_with_version (dev);
 
 #if GPIDL_CUDA_FUNCTIONAL_MODEL
-  if (ret == CL_SUCCESS && data->use_queue_threads)
+  if (ret == CL_SUCCESS)
     {
-      const char *strings[] = { dev->extensions, " " CL_KHR_SEMAPHORE_EXTENSION_NAME };
-      data->wave3b_extensions = pocl_strcatdup_v (2, strings);
+      dev->binary_semaphores = data->use_queue_threads;
+      dev->bda_single_device = sizeof (void *) == sizeof (cl_mem_device_address_ext)
+                                && !pocl_get_bool_option ("POCL_CUDA_DISABLE_BUFFER_DEVICE_ADDRESS", 0);
+      const char *strings[] = {
+        dev->extensions,
+        dev->binary_semaphores ? " " CL_KHR_SEMAPHORE_EXTENSION_NAME : "",
+        dev->bda_single_device ? " " CL_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME : ""
+      };
+      data->wave3b_extensions = pocl_strcatdup_v (sizeof (strings) / sizeof (strings[0]), strings);
       if (data->wave3b_extensions == NULL)
         return CL_OUT_OF_HOST_MEMORY;
       dev->extensions = data->wave3b_extensions;
-      dev->binary_semaphores = CL_TRUE;
     }
 #endif
   pocl_setup_extensions_with_version (dev);

@@ -145,6 +145,13 @@ destroy_mem_object (cl_mem memobj)
   cl_mem svm_backing = memobj->svm_host_backing;
   void *owned_svm = memobj->owns_svm_host_ptr ? memobj->mem_host_ptr : NULL;
 
+  if (memobj->has_device_address)
+    {
+      POCL_LOCK_OBJ (context);
+      pocl_raw_ptr_set_erase_all_by_shadow_mem (context->raw_ptrs, memobj);
+      POCL_UNLOCK_OBJ (context);
+    }
+
   if (parent == NULL)
     release_root_mem_data (memobj);
   else
@@ -155,13 +162,6 @@ destroy_mem_object (cl_mem memobj)
   if (memobj->is_image)
     POCL_MEM_FREE (memobj->device_supports_this_image);
   unlink_content_size_buffers (memobj);
-
-  if (memobj->has_device_address)
-    {
-      POCL_LOCK_OBJ (context);
-      pocl_raw_ptr_set_erase_all_by_shadow_mem (context->raw_ptrs, memobj);
-      POCL_UNLOCK_OBJ (context);
-    }
 
   POCL_MEM_FREE (memobj->tensor_layout);
   POCL_DESTROY_OBJECT (memobj);

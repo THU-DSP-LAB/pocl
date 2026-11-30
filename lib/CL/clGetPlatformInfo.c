@@ -148,7 +148,6 @@ static const cl_name_version pocl_platform_extensions[] = {
   { CL_MAKE_VERSION (1, 0, 0), "cl_khr_throttle_hints" },
   { CL_MAKE_VERSION (1, 0, 0), "cl_khr_create_command_queue" },
   { CL_MAKE_VERSION (1, 0, 0), "cl_pocl_content_size" },
-  { CL_MAKE_VERSION (0, 9, 1), "cl_ext_buffer_device_address" },
 };
 static const size_t pocl_platform_extensions_num
     = sizeof (pocl_platform_extensions) / sizeof (cl_name_version);
@@ -159,31 +158,57 @@ static const cl_version pocl_numeric_version
                        POCL_PLATFORM_VERSION_PATCH);
 
 static int
-platform_binary_semaphores (cl_platform_id platform)
+platform_supports_device_extension (cl_platform_id platform, const char *name)
 {
   if (pocl_init_devices (platform) != CL_SUCCESS)
     return 0;
   cl_device_id device;
   LL_FOREACH_ATOMIC (pocl_devices, device)
-    if (device->binary_semaphores)
+    if (device->available != NULL && *device->available && device->extensions != NULL
+        && strstr (device->extensions, name) != NULL)
       return 1;
   return 0;
 }
 
+static const cl_name_version device_extensions[] = {
+  { CL_KHR_SEMAPHORE_EXTENSION_VERSION, CL_KHR_SEMAPHORE_EXTENSION_NAME },
+  { CL_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_VERSION, CL_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME }
+};
+
+#define PLATFORM_EXTENSION_CAPACITY (sizeof (pocl_platform_extensions) / sizeof (pocl_platform_extensions[0]) \
+                                     + sizeof (device_extensions) / sizeof (device_extensions[0]))
+
+typedef struct
+{
+  size_t count;
+  cl_name_version versions[PLATFORM_EXTENSION_CAPACITY];
+} platform_extensions;
+
+static platform_extensions
+collect_platform_extensions (cl_platform_id platform)
+{
+  platform_extensions result = { .count = pocl_platform_extensions_num };
+  memcpy (result.versions, pocl_platform_extensions, sizeof (pocl_platform_extensions));
+  for (size_t i = 0; i < sizeof (device_extensions) / sizeof (device_extensions[0]); ++i)
+    if (platform_supports_device_extension (platform, device_extensions[i].name))
+      result.versions[result.count++] = device_extensions[i];
+  return result;
+}
+
 static void
-pocl_cl_name_version_to_str (char *output, size_t limit)
+pocl_cl_name_version_to_str (char *output, size_t limit, const platform_extensions *extensions)
 {
   output[0] = 0;
-  if (pocl_platform_extensions_num == 0)
+  if (extensions->count == 0)
     {
       return;
     }
   char *str_ptr = output;
   size_t i, remain = limit;
-  for (i = 0; i < pocl_platform_extensions_num; ++i)
+  for (i = 0; i < extensions->count; ++i)
     {
       // space + NULL
-      size_t len = strlen (pocl_platform_extensions[i].name);
+      size_t len = strlen (extensions->versions[i].name);
       if (len + 2 > remain)
         {
           assert (!"platform extension name does not fit into output array");
@@ -196,7 +221,7 @@ pocl_cl_name_version_to_str (char *output, size_t limit)
           str_ptr++;
           remain--;
         }
-      strcat (str_ptr, pocl_platform_extensions[i].name);
+      strcat (str_ptr, extensions->versions[i].name);
       str_ptr += len;
       remain -= len;
     }
@@ -240,31 +265,20 @@ POname(clGetPlatformInfo)(cl_platform_id   platform,
       POCL_RETURN_GETINFO_STR("The pocl project");
 
     case CL_PLATFORM_EXTENSIONS:
+    case CL_PLATFORM_EXTENSIONS_WITH_VERSION:
       {
+        const platform_extensions extensions = collect_platform_extensions (platform);
+        if (param_name == CL_PLATFORM_EXTENSIONS_WITH_VERSION)
+          POCL_RETURN_GETINFO_ARRAY (cl_name_version, extensions.count, extensions.versions);
         char result[2048];
-        pocl_cl_name_version_to_str (result, sizeof (result));
-        if (platform_binary_semaphores (platform))
-          strncat (result, " " CL_KHR_SEMAPHORE_EXTENSION_NAME,
-                   sizeof (result) - strlen (result) - 1);
+        pocl_cl_name_version_to_str (result, sizeof (result), &extensions);
         POCL_RETURN_GETINFO_STR (result);
       }
 
-    case CL_PLATFORM_EXTENSIONS_WITH_VERSION:
-      {
-        cl_name_version versions[sizeof (pocl_platform_extensions)
-                                     / sizeof (pocl_platform_extensions[0])
-                                 + 1];
-        memcpy (versions, pocl_platform_extensions, sizeof (pocl_platform_extensions));
-        size_t count = pocl_platform_extensions_num;
-        if (platform_binary_semaphores (platform))
-          versions[count++] = (cl_name_version){
-            CL_KHR_SEMAPHORE_EXTENSION_VERSION, CL_KHR_SEMAPHORE_EXTENSION_NAME
-          };
-        POCL_RETURN_GETINFO_ARRAY (cl_name_version, count, versions);
-      }
-
     case CL_PLATFORM_SEMAPHORE_TYPES_KHR:
-      POCL_RETURN_ERROR_COND (!platform_binary_semaphores (platform), CL_INVALID_VALUE);
+      POCL_RETURN_ERROR_COND (
+          !platform_supports_device_extension (platform, CL_KHR_SEMAPHORE_EXTENSION_NAME),
+          CL_INVALID_VALUE);
       POCL_RETURN_GETINFO (cl_semaphore_type_khr, CL_SEMAPHORE_TYPE_BINARY_KHR);
 
     case CL_PLATFORM_ICD_SUFFIX_KHR:

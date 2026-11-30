@@ -62,6 +62,7 @@ POname (clCloneKernel) (cl_kernel source_kernel,
 
   kernel->meta = source_kernel->meta;
   kernel->data = (void **)calloc (program->num_devices, sizeof (void *));
+  POCL_GOTO_ERROR_COND (kernel->data == NULL, CL_OUT_OF_HOST_MEMORY);
   kernel->name = source_kernel->meta->name;
   kernel->context = program->context;
   kernel->program = program;
@@ -77,6 +78,8 @@ POname (clCloneKernel) (cl_kernel source_kernel,
    * but we must still properly set the "value" pointer. */
   memcpy (kernel->dyn_arguments, source_kernel->dyn_arguments,
           (kernel->meta->num_args) * sizeof (struct pocl_argument));
+  for (i = 0; i < kernel->meta->num_args; ++i)
+    kernel->dyn_arguments[i].value = NULL;
 
   if (kernel->meta->total_argument_storage_size)
     {
@@ -84,6 +87,9 @@ POname (clCloneKernel) (cl_kernel source_kernel,
           = (char *)calloc (1, kernel->meta->total_argument_storage_size);
       kernel->dyn_argument_offsets
           = (void **)malloc (kernel->meta->num_args * sizeof (void *));
+      POCL_GOTO_ERROR_COND (kernel->dyn_argument_storage == NULL
+                            || kernel->dyn_argument_offsets == NULL,
+                            CL_OUT_OF_HOST_MEMORY);
 
       /* copy the content of arguments */
       memcpy (kernel->dyn_argument_storage,
@@ -130,6 +136,7 @@ POname (clCloneKernel) (cl_kernel source_kernel,
 
               assert (arg_alloc_size > 0);
               p->value = pocl_aligned_malloc (arg_alignment, arg_alloc_size);
+              POCL_GOTO_ERROR_COND (p->value == NULL, CL_OUT_OF_HOST_MEMORY);
               memcpy (p->value, sp->value, p->size);
             }
           else

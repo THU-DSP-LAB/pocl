@@ -81,7 +81,7 @@ pocl_cuda_bind_pointer_argument (const pocl_cuda_argument_context *context,
   const pocl_argument *argument = &context->run->arguments[index];
   if (ARG_IS_LOCAL (meta->arg_info[index]))
     frame->params[index] = frame->local_offsets + index;
-  else if (argument->is_raw_ptr == 1)
+  else if (argument->is_raw_ptr)
     frame->params[index] = argument->value;
 #if !GPIDL_CUDA_FUNCTIONAL_MODEL
   else if (meta->arg_info[index].address_qualifier == CL_KERNEL_ARG_ADDRESS_CONSTANT)
