@@ -413,20 +413,23 @@ static inline uint4
 pocl_cuda_read_storage_bits (global dev_image_t *image, size_t index)
 {
   const uint bytes = (uint)image->_elem_size;
-  const uint count = bytes * (uint)image->_num_channels;
-  const uint component_shift = __builtin_ctz (bytes);
-  global const uchar *pixel = (global const uchar *)image->_data + index * count;
-  uint4 bits = (uint4)(0);
-#pragma clang loop unroll(disable)
-  for (uint i = 0; i < count; ++i)
+  global const void *data = image->_data;
+  if (image->_num_channels == 1)
     {
-      const uint component = i >> component_shift;
-      const uint shift = 8 * (i & (bytes - 1));
-      const uint byte = (uint)pixel[i] << shift;
-      const int4 lane = (uint4)component == (uint4)(0, 1, 2, 3);
-      bits |= select ((uint4)(0), (uint4)byte, lane);
+      uint red;
+      if (bytes == 1)
+        red = ((global const uchar *)data)[index];
+      else if (bytes == 2)
+        red = ((global const ushort *)data)[index];
+      else
+        red = ((global const uint *)data)[index];
+      return (uint4)(red, 0, 0, 0);
     }
-  return bits;
+  if (bytes == 1)
+    return convert_uint4 (((global const uchar4 *)data)[index]);
+  if (bytes == 2)
+    return convert_uint4 (((global const ushort4 *)data)[index]);
+  return ((global const uint4 *)data)[index];
 }
 
 static inline __attribute__ ((always_inline)) uint4
@@ -449,11 +452,13 @@ pocl_cuda_decode_pixel (global dev_image_t *image, uint4 bits,
       return as_uint4 (select (value, (float4)(value.x, 0, 0, 1),
                                (int4)single_channel));
     }
-  if (kind == POCL_IMAGE_RESULT_i)
-    {
-      const uint shift = 32 - 8 * (uint)image->_elem_size;
-      bits = as_uint4 (as_int4 (bits << shift) >> shift);
-    }
+  /* SPIR-V Kernel image operations do not encode integer signedness in
+     the result type. Sign-extend according to the actual storage format. */
+  const int type = image->_data_type;
+  const int is_signed = -((type >= CLK_SIGNED_INT8) & (type <= CLK_SIGNED_INT32));
+  const uint shift = 32 - 8 * (uint)image->_elem_size;
+  const uint4 extended = as_uint4 (as_int4 (bits << shift) >> shift);
+  bits = select (bits, extended, (int4)is_signed);
   return select (bits, (uint4)(bits.x, 0, 0, 1), (int4)single_channel);
 }
 #endif
@@ -472,21 +477,27 @@ pocl_read_pixel (global dev_image_t *img, int4 coord, pocl_image_result kind)
   if (kind == POCL_IMAGE_RESULT_ANY)
     kind = pocl_image_result_for_format (data_type);
 
-  if (pocl_image_out_of_bounds (coord, (int4)(width, height, depth, 0)))
+  const bool outside = pocl_image_out_of_bounds (
+      coord, (int4)(width, height, depth, 0));
+  const bool array1d = (height == 0) & (img->_image_array_size != 0);
+  const size_t row = array1d ? img->_slice_pitch_pixels : img->_row_pitch_pixels;
+  const size_t index = coord.x + coord.y * row + coord.z * img->_slice_pitch_pixels;
+#ifdef POCL_CUDA_SOFTWARE_IMAGES
+  /* Every image has a pixel at index 0. An out-of-range coordinate uses
+     that safe address while the resulting lane returns its border value. */
+  const uint4 loaded = pocl_cuda_decode_pixel (
+      img, pocl_cuda_read_storage_bits (img, outside ? 0 : index), kind);
+  const uint alpha = kind == POCL_IMAGE_RESULT_f ? as_uint (1.0f) : 1;
+  const uint border_alpha = order == CLK_R ? alpha : 0;
+  return select (loaded, (uint4)(0, 0, 0, border_alpha), (int4)-(int)outside);
+#else
+  if (outside)
     {
       if (order == CLK_R || order == CLK_RG)
         return kind == POCL_IMAGE_RESULT_f ? as_uint4 ((float4)(0, 0, 0, 1))
                                           : (uint4)(0, 0, 0, 1);
       return (uint4)(0);
     }
-
-  const bool array1d = (height == 0) & (img->_image_array_size != 0);
-  const size_t row = array1d ? img->_slice_pitch_pixels : img->_row_pitch_pixels;
-  const size_t index = coord.x + coord.y * row + coord.z * img->_slice_pitch_pixels;
-#ifdef POCL_CUDA_SOFTWARE_IMAGES
-  return pocl_cuda_decode_pixel (img, pocl_cuda_read_storage_bits (img, index),
-                                 kind);
-#else
   uint4 color;
   if (kind == POCL_IMAGE_RESULT_i)
     color = as_uint4 (pocl_read_pixel_fast_i (index, order, elem_size, data));
@@ -1624,6 +1635,26 @@ _CL_READONLY static inline __attribute__ ((always_inline)) uint4
 pocl_read_pixel_intc (global dev_image_t *img, int4 coord,
                       const dev_sampler_t samp, pocl_image_result kind)
 {
+#ifdef POCL_CUDA_SOFTWARE_IMAGES
+  const int mode = samp & CLK_ADDRESS_MASK;
+  const int4 limits = max (
+      (int4)(img->_width - 1, img->_height - 1, img->_depth - 1, 0),
+      (int4)(0));
+  const int4 spatial = select (coord, clamp (coord, (int4)(0), limits),
+                               (int4)-(mode == CLK_ADDRESS_CLAMP_TO_EDGE));
+  const int layers = img->_image_array_size;
+  const int4 layer = clamp (coord, (int4)(0), (int4)max (layers - 1, 0));
+  const int is_layer_y = (layers > 0) & (img->_height == 0);
+  const int is_layer_z = (layers > 0) & (img->_height > 0);
+  const int4 use_layer = -(int4)(0, is_layer_y, is_layer_z, 0);
+  const uint4 value = pocl_read_pixel (
+      img, select (spatial, layer, use_layer), kind);
+  const int repeat = (mode == CLK_ADDRESS_REPEAT)
+                     | (mode == CLK_ADDRESS_MIRRORED_REPEAT);
+  return select (select (value, INVALID_SAMPLER_ADDRMODE, (int4)-repeat),
+                 INVALID_SAMPLER_NORMAL,
+                 (int4)-((samp & CLK_NORMALIZED_COORDS_TRUE) != 0));
+#else
   if (samp & CLK_NORMALIZED_COORDS_TRUE)
     return INVALID_SAMPLER_NORMAL;
   if (((samp & CLK_ADDRESS_MASK) == CLK_ADDRESS_REPEAT)
@@ -1633,6 +1664,7 @@ pocl_read_pixel_intc (global dev_image_t *img, int4 coord,
   int4 final_coord = pocl_address_mode (img, coord, samp);
   int4 array_coord = get_image_array_offset (img, final_coord, coord);
   return pocl_read_pixel (img, array_coord, kind);
+#endif
 }
 
 /******************* DONE *************************************************/

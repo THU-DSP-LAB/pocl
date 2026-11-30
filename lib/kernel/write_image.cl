@@ -372,25 +372,42 @@ pocl_write_pixel_index (global dev_image_t *img, pocl_image_write_location loc,
 }
 
 #ifdef POCL_CUDA_SOFTWARE_IMAGES
-/* All published integer formats use one or four components of 1, 2 or
-   4 bytes. Emit a single little-endian store loop for those layouts. */
+/* A row and slice contain whole pixels. Component vectors are therefore
+   naturally aligned for every advertised one- and four-channel layout. */
 static inline void
-pocl_write_image_integer_bytes (uint4 color, global dev_image_t *image,
-                                size_t index)
+pocl_cuda_store_pixel (uint4 color, global dev_image_t *image, size_t index)
 {
   const uint bytes = (uint)image->_elem_size;
-  const uint count = bytes * (uint)image->_num_channels;
-  const uint component_shift = __builtin_ctz (bytes);
-  global uchar *pixel = (global uchar *)image->_data + index * count;
-  for (uint i = 0; i < count; ++i)
+  global void *data = image->_data;
+  if (image->_num_channels == 1)
     {
-      const uint component = i >> component_shift;
-      const uint bit = 8 * (i & (bytes - 1));
-      const uint low = select (color.x, color.y, -(component & 1U));
-      const uint high = select (color.z, color.w, -(component & 1U));
-      const uint value = select (low, high, -(component >> 1));
-      pixel[i] = (uchar)(value >> bit);
+      if (bytes == 1)
+        ((global uchar *)data)[index] = (uchar)color.x;
+      else if (bytes == 2)
+        ((global ushort *)data)[index] = (ushort)color.x;
+      else
+        ((global uint *)data)[index] = color.x;
     }
+  else if (bytes == 1)
+    ((global uchar4 *)data)[index] = convert_uchar4 (color);
+  else if (bytes == 2)
+    ((global ushort4 *)data)[index] = convert_ushort4 (color);
+  else
+    ((global uint4 *)data)[index] = color;
+}
+static inline void
+pocl_write_image_integer_pixel (uint4 color, global dev_image_t *image,
+                                size_t index)
+{
+  const int type = image->_data_type;
+  const int is_signed = -((type >= CLK_SIGNED_INT8) & (type <= CLK_SIGNED_INT32));
+  const uint limit = UINT_MAX >> (32 - 8 * (uint)image->_elem_size);
+  const int signed_limit = (int)(limit >> 1);
+  const int4 signed_color = clamp (as_int4 (color), (int4)(-signed_limit - 1),
+                                   (int4)signed_limit);
+  const uint4 saturate = select (min (color, (uint4)limit),
+                                  as_uint4 (signed_color), (int4)is_signed);
+  pocl_cuda_store_pixel (saturate, image, index);
 }
 #endif
 
@@ -402,8 +419,7 @@ pocl_write_pixel_ui (uint4 color, global dev_image_t *img,
   if (!pocl_write_pixel_index (img, loc, &index))
     return;
 #ifdef POCL_CUDA_SOFTWARE_IMAGES
-  const uint limit = UINT_MAX >> (32 - 8 * (uint)img->_elem_size);
-  pocl_write_image_integer_bytes (min (color, (uint4)limit), img, index);
+  pocl_write_image_integer_pixel (color, img, index);
 #else
   pocl_write_pixel_fast_ui (map_channels (color, img->_order), index,
                             img->_order, img->_elem_size, img->_data);
@@ -418,9 +434,7 @@ pocl_write_pixel_i (uint4 color, global dev_image_t *img,
   if (!pocl_write_pixel_index (img, loc, &index))
     return;
 #ifdef POCL_CUDA_SOFTWARE_IMAGES
-  const int limit = INT_MAX >> (32 - 8 * (uint)img->_elem_size);
-  const int4 channels = clamp (as_int4 (color), (int4)(-limit - 1), (int4)limit);
-  pocl_write_image_integer_bytes (as_uint4 (channels), img, index);
+  pocl_write_image_integer_pixel (color, img, index);
 #else
   pocl_write_pixel_fast_i (as_int4 (map_channels (color, img->_order)),
                            index, img->_order, img->_elem_size, img->_data);
@@ -446,7 +460,7 @@ pocl_write_pixel_f (uint4 color, global dev_image_t *img,
   const uint4 bits = select (
       select (normalized, fp16, (int4)-(data_type == CLK_HALF_FLOAT)),
       as_uint4 (mapped), (int4)-(data_type == CLK_FLOAT));
-  pocl_write_image_integer_bytes (bits, img, index);
+  pocl_cuda_store_pixel (bits, img, index);
 #else
   pocl_write_pixel_fast_f (as_float4 (map_channels (color, img->_order)),
                            index, img->_data_type, img->_order, img->_data);

@@ -104,7 +104,9 @@ pocl_image_creation_layout (pocl_image_metadata_t *meta, void *host_ptr,
       || __builtin_mul_overflow (desc->image_width, pixel, &minimum_row))
     return CL_INVALID_IMAGE_SIZE;
 
-  if (!host_ptr && !meta->is_gl_texture
+  /* Keep PoCL's legacy explicit scanline pitch for a 1D buffer image.
+     The single logical row remains bounded by its associated backing buffer. */
+  if (!host_ptr && !meta->is_gl_texture && type != CL_MEM_OBJECT_IMAGE1D_BUFFER
       && (desc->image_row_pitch || desc->image_slice_pitch))
     return CL_INVALID_IMAGE_DESCRIPTOR;
 
