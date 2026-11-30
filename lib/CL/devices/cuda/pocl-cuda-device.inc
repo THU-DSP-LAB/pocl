@@ -1,4 +1,5 @@
 #include "pocl-cuda-gpidl-profile.h"
+#include "pocl_version.h"
 
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
 /* Optional private probe provided by the GPIDL shim, not by CUDA drivers. */
@@ -20,32 +21,39 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
     return;
 
   data->integer_dot_product = true;
-  dev->extensions
-      = CUDA_DEVICE_EXTENSIONS " cl_khr_extended_bit_ops cl_khr_integer_dot_product"
-                               " cl_khr_async_work_group_copy_fence cl_khr_extended_async_copies"
-                               " cl_khr_subgroup_extended_types cl_khr_subgroups"
-                               " cl_khr_subgroup_clustered_reduce"
-                               " cl_khr_subgroup_non_uniform_arithmetic"
-                               " cl_khr_subgroup_shuffle cl_khr_subgroup_shuffle_relative"
-                               " cl_khr_subgroup_rotate cl_khr_subgroup_non_uniform_vote"
-                               " cl_khr_subgroup_ballot";
-#define GPIDL_SBT_C_FEATURES CUDA_DEVICE_FEATURES_30 " " CUDA_DOT_VECTOR_FEATURE " " \
-                            CUDA_DOT_PACKED_FEATURE " __opencl_c_subgroups"
+#define GPIDL_SBT_EXTENSIONS CUDA_DEVICE_EXTENSIONS \
+  " cl_khr_extended_bit_ops cl_khr_integer_dot_product" \
+  " cl_khr_async_work_group_copy_fence cl_khr_extended_async_copies"
+#define GPIDL_SBT_C_FEATURES CUDA_DEVICE_FEATURES_30 " " CUDA_DOT_VECTOR_FEATURE \
+  " " CUDA_DOT_PACKED_FEATURE
+
+  dev->extensions = GPIDL_SBT_EXTENSIONS;
   dev->features = GPIDL_SBT_C_FEATURES;
-  if (sizeof (void *) == 8)
+  if (!pocl_get_bool_option ("POCL_CUDA_WAVE1_OPTIONAL_FEATURES_DISABLED", 0))
     {
-      dev->features = GPIDL_SBT_C_FEATURES " __opencl_c_program_scope_global_variables"
-                                          " __opencl_c_generic_address_space";
-      dev->generic_as_support = CL_TRUE;
-      dev->global_var_max_size = GPIDL_CUDA_PROGRAM_GLOBAL_MAX_BYTES;
-      dev->kernellib_name = GPIDL_CUDA_GENERIC_KERNEL_LIBRARY;
-      dev->kernellib_fallback_name = NULL;
+      dev->extensions
+        = GPIDL_SBT_EXTENSIONS " cl_khr_subgroup_extended_types cl_khr_subgroups"
+          " cl_khr_subgroup_clustered_reduce cl_khr_subgroup_non_uniform_arithmetic"
+          " cl_khr_subgroup_shuffle cl_khr_subgroup_shuffle_relative"
+          " cl_khr_subgroup_rotate cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_ballot";
+      dev->features = GPIDL_SBT_C_FEATURES " __opencl_c_subgroups";
+      if (sizeof (void *) == 8)
+        {
+          dev->features = GPIDL_SBT_C_FEATURES
+            " __opencl_c_subgroups __opencl_c_program_scope_global_variables"
+            " __opencl_c_generic_address_space";
+          dev->generic_as_support = CL_TRUE;
+          dev->global_var_max_size = GPIDL_CUDA_PROGRAM_GLOBAL_MAX_BYTES;
+          dev->kernellib_name = GPIDL_CUDA_GENERIC_KERNEL_LIBRARY;
+          dev->kernellib_fallback_name = NULL;
+        }
+      /* GPIDL yields to other warps in this CTA at taken loop back edges. */
+      dev->sub_group_independent_forward_progress = CL_TRUE;
+      dev->max_num_sub_groups
+        = (dev->max_work_group_size + data->warp_size - 1) / data->warp_size;
     }
 #undef GPIDL_SBT_C_FEATURES
-  /* GPIDL yields to other warps in this CTA at taken loop back edges. */
-  dev->sub_group_independent_forward_progress = CL_TRUE;
-  dev->max_num_sub_groups
-      = (dev->max_work_group_size + data->warp_size - 1) / data->warp_size;
+#undef GPIDL_SBT_EXTENSIONS
   // The device library provides a generic implementation.
   dev->dot_product_caps = CL_DEVICE_INTEGER_DOT_PRODUCT_INPUT_4x8BIT_KHR
                           | CL_DEVICE_INTEGER_DOT_PRODUCT_INPUT_4x8BIT_PACKED_KHR;
@@ -397,6 +405,10 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
   dev->run_program_scope_variables_pass = CL_FALSE;
   dev->generic_as_support = GPIDL_EXPERIMENTAL_CUDA_GENERIC_AS;
   dev->non_uniform_work_group_support = CL_TRUE;
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+  if (pocl_get_bool_option ("POCL_CUDA_WAVE1_OPTIONAL_FEATURES_DISABLED", 0))
+    dev->non_uniform_work_group_support = CL_FALSE;
+#endif
 
 #endif
 #if GPIDL_CUDA_FUNCTIONAL_MODEL
