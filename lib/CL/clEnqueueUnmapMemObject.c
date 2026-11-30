@@ -22,6 +22,7 @@
    THE SOFTWARE.
 */
 
+#include "pocl_buffer_aliases.h"
 #include "pocl_cl.h"
 #include "pocl_compiler_macros.h"
 #include "pocl_mem_management.h"
@@ -42,6 +43,7 @@ POname(clEnqueueUnmapMemObject)(cl_command_queue command_queue,
   unsigned i;
   mem_mapping_t *mapping = NULL;
   _cl_command_node *cmd = NULL;
+  pocl_buffer_migration_info *usage = NULL;
 
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (command_queue)),
                           CL_INVALID_COMMAND_QUEUE);
@@ -91,13 +93,15 @@ POname(clEnqueueUnmapMemObject)(cl_command_queue command_queue,
 
   char rdonly = (mapping->map_flags == CL_MAP_READ);
 
-  errcode = pocl_create_command (
-    &cmd, command_queue, CL_COMMAND_UNMAP_MEM_OBJECT, event,
-    num_events_in_wait_list, event_wait_list,
-    pocl_append_unique_migration_info (NULL, memobj, rdonly));
-
-  if (errcode != CL_SUCCESS && memobj->mem_host_ptr_is_svm)
+  errcode = pocl_append_buffer_usage (&usage, memobj, rdonly);
+  if (errcode == CL_SUCCESS)
+    errcode = pocl_create_command (&cmd, command_queue,
+                                    CL_COMMAND_UNMAP_MEM_OBJECT, event,
+                                    num_events_in_wait_list, event_wait_list,
+                                    usage);
+  if (errcode != CL_SUCCESS)
     {
+      pocl_discard_alias_migrations (usage);
       pocl_cancel_svm_unmap (memobj, mapping);
       return errcode;
     }
@@ -108,18 +112,11 @@ POname(clEnqueueUnmapMemObject)(cl_command_queue command_queue,
   int newrefc;
   POCL_RELEASE_OBJECT (memobj, newrefc);
 
-  if (errcode != CL_SUCCESS)
-    goto ERROR;
-
   cmd->command.unmap.mapping = mapping;
   cmd->command.unmap.buffer = memobj;
 
   pocl_command_enqueue(command_queue, cmd);
 
   return CL_SUCCESS;
-
-ERROR:
-  POCL_MEM_FREE(cmd);
-  return errcode;
 }
 POsym(clEnqueueUnmapMemObject)

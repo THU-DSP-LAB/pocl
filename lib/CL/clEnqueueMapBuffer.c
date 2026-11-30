@@ -22,6 +22,7 @@
    THE SOFTWARE.
 */
 
+#include "pocl_buffer_aliases.h"
 #include "pocl_cl.h"
 #include "pocl_mem_management.h"
 #include "pocl_shared.h"
@@ -46,6 +47,7 @@ POname(clEnqueueMapBuffer)(cl_command_queue command_queue,
   mem_mapping_t *mapping_info = NULL;
   unsigned i;
   _cl_command_node *cmd = NULL;
+  pocl_buffer_migration_info *usage = NULL;
   /* need to release the memobject before returning? */
   int must_release = 0;
 
@@ -130,12 +132,13 @@ POname(clEnqueueMapBuffer)(cl_command_queue command_queue,
 
   char rdonly = (map_flags == CL_MAP_READ);
 
-  errcode = pocl_create_command (
-    &cmd, command_queue, CL_COMMAND_MAP_BUFFER, event, num_events_in_wait_list,
-    event_wait_list, pocl_append_unique_migration_info (NULL, buffer, rdonly));
-
+  errcode = pocl_append_buffer_usage (&usage, buffer, rdonly);
+  if (errcode == CL_SUCCESS)
+    errcode = pocl_create_command (&cmd, command_queue, CL_COMMAND_MAP_BUFFER,
+                                    event, num_events_in_wait_list,
+                                    event_wait_list, usage);
   if (errcode != CL_SUCCESS)
-      goto ERROR;
+    goto ERROR;
 
   cmd->command.map.mapping = mapping_info;
   cmd->command.map.buffer = buffer;
@@ -170,7 +173,7 @@ ERROR:
       POname (clReleaseMemObject) (buffer);
     }
   POCL_MEM_FREE (mapping_info);
-  POCL_MEM_FREE (cmd);
+  pocl_discard_alias_migrations (usage);
   if (errcode_ret)
     *errcode_ret = errcode;
 
