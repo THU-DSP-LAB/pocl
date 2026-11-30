@@ -346,7 +346,7 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
   // group-partition parameters.
   dev->max_parameter_size
       = POCL_CUDA_KERNEL_PARAMETER_BYTES
-        - POCL_CUDA_IMPLICIT_PARAMETER_COUNT * sizeof (cl_uint);
+        - POCL_CUDA_IMPLICIT_PARAMETER_BYTES;
 
 #if (CUDA_DEVICE_CL_VERSION_MAJOR >= 3)
   dev->features = CUDA_DEVICE_FEATURES_30;

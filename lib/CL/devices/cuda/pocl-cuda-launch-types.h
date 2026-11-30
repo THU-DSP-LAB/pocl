@@ -5,7 +5,10 @@
 enum
 {
   POCL_CUDA_KERNEL_PARAMETER_BYTES = 4352,
-  POCL_CUDA_IMPLICIT_PARAMETER_COUNT = 16
+  POCL_CUDA_IMPLICIT_PARAMETER_COUNT = 16,
+  /* Align work_dim up to the first size_t offset. */
+  POCL_CUDA_IMPLICIT_PARAMETER_BYTES =
+      4 * sizeof (size_t) + 12 * sizeof (cl_uint)
 };
 
 typedef struct
