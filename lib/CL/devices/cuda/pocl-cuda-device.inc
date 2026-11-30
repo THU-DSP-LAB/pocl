@@ -289,7 +289,11 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
   dev->max_mem_alloc_size = max (memfree, 128 * 1024 * 1024);
   dev->global_mem_size = memtotal;
 
-  if (data->supports_managed_memory)
+  int coarse_svm = data->supports_managed_memory;
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+  coarse_svm &= !pocl_get_bool_option ("POCL_CUDA_DISABLE_COARSE_GRAIN_SVM", 0);
+#endif
+  if (coarse_svm)
     {
       dev->svm_allocation_priority = 2;
       dev->svm_caps = CL_DEVICE_SVM_COARSE_GRAIN_BUFFER;

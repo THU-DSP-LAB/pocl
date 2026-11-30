@@ -1651,6 +1651,10 @@ static void pocl_free_event_node (_cl_command_node *node)
       break;
 
     case CL_COMMAND_SVM_MIGRATE_MEM:
+      for (cl_uint i = 0; i < node->command.svm_migrate.num_svm_pointers; ++i)
+        if (node->command.svm_migrate.backings[i] != NULL)
+          POname (clReleaseMemObject) (node->command.svm_migrate.backings[i]);
+      POCL_MEM_FREE (node->command.svm_migrate.backings);
       POCL_MEM_FREE (node->command.svm_migrate.sizes);
       POCL_MEM_FREE (node->command.svm_migrate.svm_pointers);
       break;

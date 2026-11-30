@@ -427,6 +427,7 @@ typedef struct
   unsigned num_svm_pointers;
   size_t *sizes;
   void **svm_pointers;
+  cl_mem *backings;
 } _cl_command_svm_migrate;
 
 typedef struct
