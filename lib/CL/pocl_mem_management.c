@@ -683,6 +683,49 @@ pocl_cpu_get_ptr (struct pocl_argument *arg, unsigned global_mem_id)
   return (void *)ptr;
 }
 
+cl_int
+pocl_store_kernel_pointer_list (pocl_kernel_pointer_list **target,
+                                size_t byte_size, const void *values)
+{
+  POCL_RETURN_ERROR_COND (byte_size % sizeof (void *) != 0
+                          || (byte_size != 0 && values == NULL),
+                          CL_INVALID_VALUE);
+  pocl_kernel_pointer_list *snapshot = NULL;
+  if (byte_size != 0)
+    {
+      POCL_RETURN_ERROR_COND (byte_size > SIZE_MAX - sizeof (*snapshot),
+                              CL_OUT_OF_HOST_MEMORY);
+      snapshot = malloc (sizeof (*snapshot) + byte_size);
+      POCL_RETURN_ERROR_COND (snapshot == NULL, CL_OUT_OF_HOST_MEMORY);
+      snapshot->count = byte_size / sizeof (void *);
+      memcpy (snapshot->pointers, values, byte_size);
+    }
+  free (*target);
+  *target = snapshot;
+  return CL_SUCCESS;
+}
+
+static cl_int
+clone_pointer_list (pocl_kernel_pointer_list **destination,
+                    const pocl_kernel_pointer_list *source)
+{
+  if (source == NULL)
+    return CL_SUCCESS;
+  return pocl_store_kernel_pointer_list (destination,
+                                         source->count * sizeof (void *),
+                                         source->pointers);
+}
+
+cl_int
+pocl_clone_kernel_pointer_lists (cl_kernel destination, cl_kernel source)
+{
+  cl_int status = clone_pointer_list (&destination->svm_exec_info,
+                                      source->svm_exec_info);
+  if (status != CL_SUCCESS)
+    return status;
+  return clone_pointer_list (&destination->bda_exec_info, source->bda_exec_info);
+}
+
 void
 pocl_reset_indirect_ptrs (cl_kernel kernel, void **ptrs, size_t n)
 {

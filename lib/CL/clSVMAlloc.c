@@ -108,6 +108,7 @@ POname(clSVMAlloc)(cl_context context,
 
   POCL_LOCK_OBJ (context);
   /* Register the pointer as a SVM pointer so clCreateBuffer() detects it. */
+  item->kind = POCL_RAW_PTR_SVM;
   item->vm_ptr = ptr;
   item->size = size;
   int inserted = pocl_raw_ptr_set_insert (context->raw_ptrs, item);
@@ -123,16 +124,17 @@ POname(clSVMAlloc)(cl_context context,
      allocation and to implement automated migrations, cl_pocl_content_size,
      etc. for CG SVM using the same code as with non-SVM cl_mems. */
 
-  /* For remote devices using CL_MEM_DEVICE_ADDRESS actually allocates storage
-     from the remote as well. */
-  cl_int errcode = CL_SUCCESS;
-  cl_mem clmem_shadow
-    = POname (clCreateBuffer) (context,
-                               CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT
-                                 | CL_MEM_USE_HOST_PTR | CL_MEM_READ_WRITE,
-                               size, ptr, &errcode);
+  /* The remote allocator uses the address flag to provision server storage.
+     Local SVM already has a backing and is independent of BDA support. */
+  cl_mem_flags shadow_flags = CL_MEM_USE_HOST_PTR | CL_MEM_READ_WRITE;
+  if (strcmp (context->svm_allocdev->ops->device_name, "remote") == 0)
+    shadow_flags |= CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT;
 
-  if (errcode != CL_SUCCESS)
+  cl_int errcode = CL_SUCCESS;
+  cl_mem clmem_shadow = POname (clCreateBuffer) (
+      context, shadow_flags, size, ptr, &errcode);
+
+  if (clmem_shadow == NULL)
     {
       POCL_LOCK_OBJ (context);
       pocl_raw_ptr_set_erase (context->raw_ptrs, item);
@@ -143,9 +145,10 @@ POname(clSVMAlloc)(cl_context context,
       return NULL;
     }
 
+  clmem_shadow->owns_svm_host_ptr = CL_TRUE;
+  POCL_LOCK_OBJ (context);
   item->shadow_cl_mem = clmem_shadow;
-
-  POname (clRetainContext) (context);
+  POCL_UNLOCK_OBJ (context);
 
   POCL_MSG_PRINT_MEMORY ("Allocated SVM: PTR %p, SIZE %zu, FLAGS %" PRIu64
                          " \n",

@@ -417,6 +417,16 @@ pocl_kernel_collect_mem_objs (
           migr_infos, svm_ptr->shadow_cl_mem, 0);
       }
     }
+  const pocl_kernel_pointer_list *svm_exec_info = kernel->svm_exec_info;
+  if (svm_exec_info != NULL)
+    for (size_t i = 0; i < svm_exec_info->count; ++i)
+      {
+        pocl_raw_ptr *ptr = pocl_find_raw_ptr_with_vm_ptr (
+            context, svm_exec_info->pointers[i]);
+        if (ptr != NULL)
+          migr_infos = pocl_append_unique_migration_info (
+              migr_infos, ptr->shadow_cl_mem, 0);
+      }
   *dst_migr_infos = migr_infos;
   return CL_SUCCESS;
 }

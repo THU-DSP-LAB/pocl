@@ -196,6 +196,10 @@ initialize_subbuffer_device_aliases (cl_mem mem)
           = (char *)parent->device_ptrs[dev->global_mem_id].mem_ptr
             + info->origin;
 
+      if (parent->mem_host_ptr_is_svm && parent->device_ptrs[dev->global_mem_id].extra_ptr)
+        mem->device_ptrs[dev->global_mem_id].extra_ptr
+          = (char *)parent->device_ptrs[dev->global_mem_id].extra_ptr + info->origin;
+
       /* Allocate/register the sub-parent with such devices which need to do
          something device-specific with them. */
       if (dev->ops->alloc_subbuffer != NULL)
@@ -249,6 +253,7 @@ configure_subbuffer_description (cl_mem mem,
   pocl_cl_mem_inherit_flags (mem, parent, description->flags);
   mem->flags |= parent->flags & (CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT | CL_MEM_IMMUTABLE_EXT);
   mem->has_device_address = parent->has_device_address;
+  mem->mem_host_ptr_is_svm = parent->mem_host_ptr_is_svm;
   /* All other struct members are NULL (not valid). */
 
   if (tr_info)

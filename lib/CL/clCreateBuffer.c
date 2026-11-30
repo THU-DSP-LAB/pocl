@@ -346,19 +346,29 @@ CL_API_ENTRY cl_mem CL_API_CALL POname (clCreateBuffer) (
   cl_mem mem = NULL;
   int errcode = CL_SUCCESS;
   int host_ptr_is_svm = CL_FALSE;
+  cl_mem svm_host_backing = NULL;
+  POCL_GOTO_ERROR_COND (!IS_CL_OBJECT_VALID (context), CL_INVALID_CONTEXT);
 
   if ((flags & CL_MEM_USE_HOST_PTR) && host_ptr != NULL)
     {
-      pocl_raw_ptr *item = pocl_find_raw_ptr_with_vm_ptr (context, host_ptr);
-      if (item)
+      POCL_LOCK_OBJ (context);
+      pocl_raw_ptr *item = pocl_raw_ptr_set_lookup_with_vm_ptr (context->raw_ptrs, host_ptr);
+      if (item != NULL)
         {
-          POCL_GOTO_ERROR_ON ((item->size < size), CL_INVALID_BUFFER_SIZE,
-                              "The provided host_ptr is SVM pointer, "
-                              "but the allocated SVM size (%zu) is smaller "
-                              "then requested size (%zu)",
-                              item->size, size);
-          host_ptr_is_svm = CL_TRUE;
+          const size_t offset = (uintptr_t)host_ptr - (uintptr_t)item->vm_ptr;
+          if (size > item->size - offset)
+            errcode = CL_INVALID_BUFFER_SIZE;
+          else
+            {
+              host_ptr_is_svm = CL_TRUE;
+              svm_host_backing = item->shadow_cl_mem;
+              if (svm_host_backing != NULL)
+                POname (clRetainMemObject) (svm_host_backing);
+            }
         }
+      POCL_UNLOCK_OBJ (context);
+      if (errcode != CL_SUCCESS)
+        goto ERROR;
     }
 
   mem
@@ -367,6 +377,7 @@ CL_API_ENTRY cl_mem CL_API_CALL POname (clCreateBuffer) (
   if (mem == NULL)
     goto ERROR;
 
+  mem->svm_host_backing = svm_host_backing;
   TP_CREATE_BUFFER (context->id, mem->id);
 
   POname(clRetainContext)(context);
@@ -379,6 +390,8 @@ CL_API_ENTRY cl_mem CL_API_CALL POname (clCreateBuffer) (
   POCL_ATOMIC_INC (buffer_c);
 
 ERROR:
+  if (mem == NULL && svm_host_backing != NULL)
+    POname (clReleaseMemObject) (svm_host_backing);
   if (errcode_ret)
     *errcode_ret = errcode;
 

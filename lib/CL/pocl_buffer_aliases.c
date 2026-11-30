@@ -127,6 +127,8 @@ initialize_device_aliases (cl_mem alias, cl_mem source)
       target->mem_ptr = (char *)original->mem_ptr + alias->origin;
       target->device_addr = original->device_addr + alias->origin;
       target->extra_ptr = original->extra_ptr;
+      if (root->mem_host_ptr_is_svm && target->extra_ptr != NULL)
+        target->extra_ptr = (char *)target->extra_ptr + alias->origin;
       if (device->ops->alloc_subbuffer != NULL)
         {
           cl_int status = device->ops->alloc_subbuffer (device, alias);

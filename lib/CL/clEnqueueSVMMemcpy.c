@@ -154,7 +154,8 @@ pocl_svm_memcpy_common (cl_command_buffer_khr command_buffer,
       c->command.svm_memcpy.size = size;
     }
 
-  // TODO this is likely very wrong
+  if (errcode != CL_SUCCESS)
+    return errcode;
   if (event != NULL)
     (*event)->command_type = command_type;
 
@@ -170,10 +171,12 @@ POname (clEnqueueSVMMemcpy) (cl_command_queue command_queue, cl_bool blocking,
 {
   cl_int errcode;
   _cl_command_node *cmd = NULL;
+  cl_event temporary = NULL;
+  cl_event *completion = blocking && event == NULL ? &temporary : event;
 
   errcode = pocl_svm_memcpy_common (
       NULL, command_queue, CL_COMMAND_SVM_MEMCPY, dst_ptr, src_ptr, size,
-      num_events_in_wait_list, event_wait_list, event, NULL, NULL, &cmd);
+      num_events_in_wait_list, event_wait_list, completion, NULL, NULL, &cmd);
   if (errcode != CL_SUCCESS)
     return errcode;
 
@@ -181,9 +184,10 @@ POname (clEnqueueSVMMemcpy) (cl_command_queue command_queue, cl_bool blocking,
     pocl_command_enqueue (command_queue, cmd);
 
   if (blocking)
-    POname (clFinish) (command_queue);
-
-  return CL_SUCCESS;
+    errcode = POname (clWaitForEvents) (1, completion);
+  if (temporary != NULL)
+    POname (clReleaseEvent) (temporary);
+  return errcode;
 }
 POsym(clEnqueueSVMMemcpy)
 

@@ -67,6 +67,10 @@ pocl_cuda_alloc_mem_obj (cl_device_id device, cl_mem mem, void *host_ptr)
           p->version = mem->mem_host_ptr_version;
           p->mem_ptr = mem->mem_host_ptr;
           p->device_addr = p->mem_ptr;
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+          /* An ordered map/unmap on the managed backing needs no data copy. */
+          p->extra_ptr = mem->mem_host_ptr;
+#endif
           return CL_SUCCESS;
         }
 
@@ -170,6 +174,7 @@ pocl_cuda_free (cl_device_id device, cl_mem mem_obj)
       if (mem_obj->mem_host_ptr_is_svm)
         {
           p->device_addr = NULL;
+          p->extra_ptr = NULL;
         }
       else if (((pocl_cuda_device_data_t *)device->data)
                    ->supports_cu_mem_host_register)

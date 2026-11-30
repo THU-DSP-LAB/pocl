@@ -1485,6 +1485,12 @@ struct _cl_platform_id {
   POCL_ICD_OBJECT_PLATFORM_ID
 };
 
+typedef struct pocl_kernel_pointer_list
+{
+  size_t count;
+  void *pointers[];
+} pocl_kernel_pointer_list;
+
 typedef struct _context_destructor_callback context_destructor_callback_t;
 struct _context_destructor_callback
 {
@@ -1793,6 +1799,8 @@ struct _cl_mem {
    * the mem_host_ptr is automatically freed */
   uint mem_host_ptr_refcount;
   int mem_host_ptr_is_svm;
+  cl_bool owns_svm_host_ptr;
+  cl_mem svm_host_backing;
 
   /* Array of device-specific memory allocation bookkeeping structs.
      The location of some device's struct is determined by
@@ -2083,6 +2091,8 @@ struct _cl_kernel {
   /* The SVM, USM or device allocations accessed by the kernel which were set
      explicitly using clSetKernelExecInfo(). */
   pocl_ptr_list *indirect_raw_ptrs;
+  pocl_kernel_pointer_list *svm_exec_info;
+  pocl_kernel_pointer_list *bda_exec_info;
 
   /* Set to true, in case the kernel might access any of the raw buffers
      indirectly. All USM indirect access flags will set this currently.

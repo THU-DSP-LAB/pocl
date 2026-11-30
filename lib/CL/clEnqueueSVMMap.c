@@ -36,6 +36,8 @@ POname(clEnqueueSVMMap) (cl_command_queue command_queue,
                  cl_event *event) CL_API_SUFFIX__VERSION_2_0
 {
   cl_int errcode;
+  cl_event temporary = NULL;
+  cl_event *completion = blocking_map == CL_TRUE && event == NULL ? &temporary : event;
 
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (command_queue)),
                           CL_INVALID_COMMAND_QUEUE);
@@ -72,11 +74,16 @@ POname(clEnqueueSVMMap) (cl_command_queue command_queue,
       POname (clEnqueueMapBuffer (
           command_queue, svm_ptr_pocl->shadow_cl_mem, CL_FALSE, map_flags,
           (char *)svm_ptr - (char *)svm_ptr_pocl->vm_ptr, size,
-          num_events_in_wait_list, event_wait_list, event, &errcode));
+          num_events_in_wait_list, event_wait_list, completion, &errcode));
       if (errcode != CL_SUCCESS)
         return errcode;
-      if (event != NULL)
-        (*event)->command_type = CL_COMMAND_SVM_MAP;
+      if (completion != NULL)
+        (*completion)->command_type = CL_COMMAND_SVM_MAP;
+      if (blocking_map == CL_TRUE)
+        errcode = POname (clWaitForEvents) (1, completion);
+      if (temporary != NULL)
+        POname (clReleaseEvent) (temporary);
+      return errcode;
     }
 
   if (blocking_map == CL_TRUE)

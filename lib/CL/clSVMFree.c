@@ -51,21 +51,17 @@ POname(clSVMFree)(cl_context context,
   POCL_LOCK_OBJ (context);
   pocl_raw_ptr *item
     = pocl_raw_ptr_set_lookup_with_vm_ptr (context->raw_ptrs, svm_pointer);
-  pocl_raw_ptr_set_remove (context->raw_ptrs, item);
-  POCL_UNLOCK_OBJ (context);
-
-  if (item == NULL)
+  if (item == NULL || item->vm_ptr != svm_pointer || item->kind != POCL_RAW_PTR_SVM
+      || item->shadow_cl_mem == NULL)
     {
-      POCL_MSG_ERR ("can't find pointer in list of allocated SVM pointers");
+      POCL_UNLOCK_OBJ (context);
+      POCL_MSG_ERR ("clSVMFree requires the base of a live SVM allocation\n");
       return;
     }
-
-  POname (clReleaseMemObject) (item->shadow_cl_mem);
-  POCL_MEM_FREE (item);
-
-  POname (clReleaseContext) (context);
-
-  context->svm_allocdev->ops->svm_free (context->svm_allocdev, svm_pointer);
+  cl_mem backing = item->shadow_cl_mem;
+  pocl_raw_ptr_set_erase (context->raw_ptrs, item);
+  POCL_UNLOCK_OBJ (context);
+  POname (clReleaseMemObject) (backing);
 
   POCL_ATOMIC_DEC (svm_buffer_c);
 }

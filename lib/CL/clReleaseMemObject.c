@@ -142,6 +142,8 @@ destroy_mem_object (cl_mem memobj)
   cl_context context = memobj->context;
   cl_event last_updater = memobj->last_updater;
   cl_mem parent = memobj->parent;
+  cl_mem svm_backing = memobj->svm_host_backing;
+  void *owned_svm = memobj->owns_svm_host_ptr ? memobj->mem_host_ptr : NULL;
 
   if (parent == NULL)
     release_root_mem_data (memobj);
@@ -166,6 +168,10 @@ destroy_mem_object (cl_mem memobj)
   POCL_MEM_FREE (memobj);
   if (parent != NULL)
     POname (clReleaseMemObject) (parent);
+  if (svm_backing != NULL)
+    POname (clReleaseMemObject) (svm_backing);
+  if (owned_svm != NULL)
+    context->svm_allocdev->ops->svm_free (context->svm_allocdev, owned_svm);
   POname (clReleaseContext) (context);
   if (last_updater != NULL)
     POname (clReleaseEvent) (last_updater);

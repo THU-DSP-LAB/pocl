@@ -76,11 +76,10 @@ POname(clSetKernelExecInfo)(cl_kernel kernel,
           realdev, program_device_i, kernel, param_name, param_value_size,
           param_value);
 
-        if (ret_val == CL_SUCCESS)
-          pocl_reset_indirect_ptrs (kernel, (void **)param_value,
-                                    param_value_size / sizeof (void *));
-
-        return ret_val;
+        if (ret_val != CL_SUCCESS || param_name != CL_KERNEL_EXEC_INFO_SVM_PTRS)
+          return ret_val;
+        return pocl_store_kernel_pointer_list (&kernel->svm_exec_info,
+                                               param_value_size, param_value);
       }
 
     case CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL:

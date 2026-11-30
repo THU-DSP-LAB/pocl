@@ -289,10 +289,6 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
   dev->max_mem_alloc_size = max (memfree, 128 * 1024 * 1024);
   dev->global_mem_size = memtotal;
 
-#if GPIDL_CUDA_FUNCTIONAL_MODEL
-  dev->svm_allocation_priority = 0;
-  dev->svm_caps = 0;
-#else
   if (data->supports_managed_memory)
     {
       dev->svm_allocation_priority = 2;
@@ -303,7 +299,6 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
       dev->svm_allocation_priority = 0;
       dev->svm_caps = 0;
     }
-#endif
 
 #ifdef ENABLE_SPIRV
 #if GPIDL_CUDA_FUNCTIONAL_MODEL

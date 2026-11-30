@@ -25,6 +25,7 @@
 #include "pocl_cache.h"
 #include "pocl_cl.h"
 #include "pocl_file_util.h"
+#include "pocl_mem_management.h"
 #include "pocl_util.h"
 #include "utlist.h"
 
@@ -64,6 +65,9 @@ POname (clCloneKernel) (cl_kernel source_kernel,
   kernel->name = source_kernel->meta->name;
   kernel->context = program->context;
   kernel->program = program;
+  errcode = pocl_clone_kernel_pointer_lists (kernel, source_kernel);
+  if (errcode != CL_SUCCESS)
+    goto ERROR;
 
   kernel->dyn_arguments = (pocl_argument *)calloc (
       (kernel->meta->num_args), sizeof (struct pocl_argument));
@@ -161,21 +165,21 @@ POname (clCloneKernel) (cl_kernel source_kernel,
 ERROR:
   if (kernel)
     {
-      POCL_MEM_FREE (kernel->dyn_arguments);
+      POCL_MEM_FREE (kernel->svm_exec_info);
+      POCL_MEM_FREE (kernel->bda_exec_info);
       POCL_MEM_FREE (kernel->data);
       if (kernel->meta->total_argument_storage_size)
         {
           POCL_MEM_FREE (kernel->dyn_argument_storage);
           POCL_MEM_FREE (kernel->dyn_argument_offsets);
         }
-      else
+      else if (kernel->dyn_arguments != NULL)
         {
           for (i = 0; i < kernel->meta->num_args; ++i)
-            {
-              struct pocl_argument *p = &kernel->dyn_arguments[i];
-              pocl_aligned_free (p->value);
-            }
+            pocl_aligned_free (kernel->dyn_arguments[i].value);
         }
+      POCL_MEM_FREE (kernel->dyn_arguments);
+      POCL_DESTROY_OBJECT (kernel);
     }
   POCL_MEM_FREE (kernel);
   kernel = NULL;

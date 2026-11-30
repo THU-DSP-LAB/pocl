@@ -81,6 +81,8 @@ POname(clReleaseKernel)(cl_kernel kernel) CL_API_SUFFIX__VERSION_1_0
       struct _pocl_ptr_list_node *n, *tmp;
       DL_FOREACH_SAFE (kernel->indirect_raw_ptrs, n, tmp) { free (n); }
       kernel->indirect_raw_ptrs = NULL;
+      POCL_MEM_FREE (kernel->svm_exec_info);
+      POCL_MEM_FREE (kernel->bda_exec_info);
 
       POCL_MEM_FREE (kernel->data);
       POCL_MEM_FREE (kernel->dyn_arguments);

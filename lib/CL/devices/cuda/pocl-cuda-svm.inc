@@ -12,6 +12,9 @@ pocl_cuda_svm_alloc (cl_device_id dev, cl_svm_mem_flags flags, size_t size)
 
   CUdeviceptr dptr;
   CUresult res;
+  res = cuCtxSetCurrent (((pocl_cuda_device_data_t *)dev->data)->context);
+  if (CUDA_CHECK_ERROR (res, "pocl_cuda_svm_alloc cuCtxSetCurrent"))
+    return NULL;
   res = cuMemAllocManaged (&dptr, size, CU_MEM_ATTACH_GLOBAL);
   CUDA_CHECK_ERROR (res, "pocl_cuda_svm_alloc cuMemAllocManaged");
   if (res != CUDA_SUCCESS)
@@ -24,8 +27,10 @@ pocl_cuda_svm_free (cl_device_id dev, void *svm_ptr)
 {
   POCL_MSG_PRINT_CUDA ("SVM cuMemFree %p\n", svm_ptr);
   CUresult res;
+  res = cuCtxSetCurrent (((pocl_cuda_device_data_t *)dev->data)->context);
+  CUDA_CHECK_ABORT (res, "pocl_cuda_svm_free cuCtxSetCurrent");
   res = cuMemFree ((CUdeviceptr)svm_ptr);
-  CUDA_CHECK_ERROR (res, "pocl_cuda_svm_free cuMemFree");
+  CUDA_CHECK_ABORT (res, "pocl_cuda_svm_free cuMemFree");
 }
 
 void
@@ -45,9 +50,16 @@ pocl_cuda_svm_copy_async (CUstream stream, void *__restrict__ dst,
   POCL_MSG_PRINT_CUDA ("SVM cuMemcpyAsync %p -> %p, %lu bytes\n", src, dst,
                        size);
 
-  CUresult res;
-  res = cuMemcpyAsync ((CUdeviceptr)dst, (CUdeviceptr)src, size, stream);
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+  /* The core routes managed copies through shadow buffers. This path is
+     the enqueue of a pure host copy. */
+  CUresult res = cuStreamSynchronize (stream);
+  CUDA_CHECK_ABORT (res, "SVM host copy synchronization");
+  memmove (dst, src, size);
+#else
+  CUresult res = cuMemcpyAsync ((CUdeviceptr)dst, (CUdeviceptr)src, size, stream);
   CUDA_CHECK_ABORT (res, "cuMemcpyAsync");
+#endif
 }
 
 void
@@ -75,7 +87,10 @@ pocl_cuda_set_kernel_exec_info_ext (cl_device_id dev,
                  ? CL_SUCCESS
                  : CL_INVALID_OPERATION;
     case CL_KERNEL_EXEC_INFO_SVM_FINE_GRAIN_SYSTEM:
-      return (dev->svm_caps & CL_DEVICE_SVM_FINE_GRAIN_SYSTEM)
+      if (param_value_size != sizeof (cl_bool) || param_value == NULL)
+        return CL_INVALID_VALUE;
+      return *(const cl_bool *)param_value == CL_FALSE
+                     || (dev->svm_caps & CL_DEVICE_SVM_FINE_GRAIN_SYSTEM)
                  ? CL_SUCCESS
                  : CL_INVALID_OPERATION;
     case CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL:
