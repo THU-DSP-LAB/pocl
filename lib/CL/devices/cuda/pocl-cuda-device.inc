@@ -1,66 +1,7 @@
 #include "pocl-cuda-gpidl-profile.h"
+#include "pocl_version.h"
 
-#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
-/* Optional private probe provided by the GPIDL shim, not by CUDA drivers. */
-extern CUresult cuGPIDLDeviceIsSm89Sbt (int *enabled, CUdevice device)
-    __attribute__ ((weak));
-
-static void
-pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
-                                  pocl_cuda_device_data_t *data)
-{
-  int sm89_sbt = 0;
-  if (data->sm != 89 || cuGPIDLDeviceIsSm89Sbt == NULL
-      || cuGPIDLDeviceIsSm89Sbt (&sm89_sbt, data->device) != CUDA_SUCCESS
-      || sm89_sbt != 1)
-    return;
-
-  dev->extensions = CUDA_DEVICE_EXTENSIONS " cl_khr_extended_bit_ops";
-  if (!dev->compiler_available)
-    return;
-
-  dev->single_fp_config |= CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT;
-  data->integer_dot_product = true;
-  const bool fp16 = !pocl_get_bool_option ("POCL_CUDA_DISABLE_FP16", 0);
-#define GPIDL_SBT_EXTENSIONS CUDA_DEVICE_EXTENSIONS \
-  " cl_khr_extended_bit_ops cl_khr_integer_dot_product" \
-  " cl_khr_async_work_group_copy_fence cl_khr_extended_async_copies" \
-  " cl_khr_subgroup_extended_types cl_khr_subgroups" \
-  " cl_khr_subgroup_clustered_reduce cl_khr_subgroup_non_uniform_arithmetic" \
-  " cl_khr_subgroup_shuffle cl_khr_subgroup_shuffle_relative" \
-  " cl_khr_subgroup_rotate cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_ballot"
-  dev->extensions
-      = fp16 ? GPIDL_SBT_EXTENSIONS " cl_khr_fp16" : GPIDL_SBT_EXTENSIONS;
-#undef GPIDL_SBT_EXTENSIONS
-  dev->half_fp_config = fp16 ? (CL_FP_ROUND_TO_NEAREST | CL_FP_INF_NAN) : 0;
-  dev->preferred_vector_width_half = fp16 ? 1 : 0;
-  dev->native_vector_width_half = fp16 ? 1 : 0;
-#define GPIDL_SBT_C_FEATURES CUDA_DEVICE_FEATURES_30 " " CUDA_DOT_VECTOR_FEATURE " " \
-                            CUDA_DOT_PACKED_FEATURE " __opencl_c_subgroups"
-#define GPIDL_SBT_GENERIC_FEATURES GPIDL_SBT_C_FEATURES \
-  " __opencl_c_program_scope_global_variables __opencl_c_generic_address_space"
-  dev->features
-      = fp16 ? GPIDL_SBT_C_FEATURES " __opencl_c_fp16" : GPIDL_SBT_C_FEATURES;
-  if (sizeof (void *) == 8)
-    {
-      dev->features = fp16 ? GPIDL_SBT_GENERIC_FEATURES " __opencl_c_fp16"
-                           : GPIDL_SBT_GENERIC_FEATURES;
-      dev->generic_as_support = CL_TRUE;
-      dev->global_var_max_size = GPIDL_CUDA_PROGRAM_GLOBAL_MAX_BYTES;
-      dev->kernellib_name = GPIDL_CUDA_GENERIC_KERNEL_LIBRARY;
-      dev->kernellib_fallback_name = NULL;
-    }
-#undef GPIDL_SBT_GENERIC_FEATURES
-#undef GPIDL_SBT_C_FEATURES
-  /* GPIDL yields to other warps in this CTA at taken loop back edges. */
-  dev->sub_group_independent_forward_progress = CL_TRUE;
-  dev->max_num_sub_groups
-      = (dev->max_work_group_size + data->warp_size - 1) / data->warp_size;
-  // The device library provides a generic implementation.
-  dev->dot_product_caps = CL_DEVICE_INTEGER_DOT_PRODUCT_INPUT_4x8BIT_KHR
-                          | CL_DEVICE_INTEGER_DOT_PRODUCT_INPUT_4x8BIT_PACKED_KHR;
-}
-#endif
+#include "pocl-cuda-gpidl-features.inc"
 
 cl_int
 pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
@@ -367,10 +308,6 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
 #ifdef ENABLE_SPIRV
 #if GPIDL_CUDA_FUNCTIONAL_MODEL
   dev->supported_spir_v_versions = "SPIR-V_1.0 SPIR-V_1.1 SPIR-V_1.2 SPIR-V_1.3";
-  dev->supported_spirv_extensions
-      = "+SPV_KHR_expect_assume,+SPV_KHR_no_integer_wrap_decoration,"
-        "+SPV_KHR_linkonce_odr,+SPV_KHR_bit_instructions,"
-        "+SPV_KHR_integer_dot_product,+SPV_KHR_subgroup_rotate";
 #else
   dev->supported_spir_v_versions = "SPIR-V_1.0";
 #endif
@@ -415,11 +352,37 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
   dev->run_program_scope_variables_pass = CL_FALSE;
   dev->generic_as_support = GPIDL_EXPERIMENTAL_CUDA_GENERIC_AS;
   dev->non_uniform_work_group_support = CL_TRUE;
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+  if (pocl_get_bool_option ("POCL_CUDA_WAVE1_OPTIONAL_FEATURES_DISABLED", 0))
+    dev->non_uniform_work_group_support = CL_FALSE;
+#endif
 
 #endif
-#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
   if (ret == CL_SUCCESS)
-    pocl_cuda_setup_sm89_sbt_features (dev, data);
+    {
+      pocl_set_device_uuid (dev->device_uuid, j, "GPIDL CUDA simulator");
+      pocl_set_driver_uuid (dev->driver_uuid, POCL_VERSION_FULL);
+      dev->luid_is_valid = CL_FALSE;
+      dev->mutable_host_queue_properties = CL_TRUE;
+      if (!pocl_get_bool_option ("POCL_CUDA_DISABLE_QUEUE_THREADS", 0)
+          && !pocl_get_bool_option ("POCL_CUDA_WAVE1_OUT_OF_ORDER_DISABLED", 0))
+        dev->on_host_queue_props |= CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE;
+#if defined(__linux__)
+      pocl_cuda_setup_sm89_sbt_features (dev, data);
+#endif
+#ifdef ENABLE_SPIRV
+#define GPIDL_SPIRV_TRANSLATOR_EXTENSIONS \
+  "+SPV_KHR_expect_assume,+SPV_KHR_no_integer_wrap_decoration," \
+  "+SPV_KHR_linkonce_odr,+SPV_KHR_bit_instructions," \
+  "+SPV_KHR_integer_dot_product,+SPV_KHR_subgroup_rotate"
+      dev->supported_spirv_extensions
+          = data->kernel_clock
+                ? GPIDL_SPIRV_TRANSLATOR_EXTENSIONS ",+SPV_KHR_shader_clock"
+                : GPIDL_SPIRV_TRANSLATOR_EXTENSIONS;
+#undef GPIDL_SPIRV_TRANSLATOR_EXTENSIONS
+#endif
+    }
 #endif
 
   pocl_setup_opencl_c_with_version (dev);
@@ -453,16 +416,19 @@ pocl_cuda_build_hash (cl_device_id device)
 {
   char *res = calloc (1000, sizeof (char));
   const char *dot_suffix = "";
+  const char *clock_suffix = "";
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
   /* Separate the source cache and PoCL program binaries by DOT support. */
   const pocl_cuda_device_data_t *data = device->data;
+  if (data->kernel_clock)
+    clock_suffix = "-kernel-clock";
   if (data->integer_dot_product)
     dot_suffix = device->generic_as_support
       ? "-integer-dot-product-copy-fence-subgroups-ifp-extended-types-arithmetic-generic-extended-copy-subgroup-shuffle-rotate-vote-ballot"
       : "-integer-dot-product-copy-fence-subgroups-ifp-extended-types-arithmetic-extended-copy-subgroup-shuffle-rotate-vote-ballot";
 #endif
-  snprintf (res, 1000, "CUDA-%s-v%s%s%s", device->llvm_cpu,
-            CUDA_BINARY_FORMAT_VERSION, dot_suffix,
+  snprintf (res, 1000, "CUDA-%s-v%s%s%s%s", device->llvm_cpu,
+            CUDA_BINARY_FORMAT_VERSION, dot_suffix, clock_suffix,
             device->device_side_printf ? "-buffered-printf" : "");
   return res;
 }

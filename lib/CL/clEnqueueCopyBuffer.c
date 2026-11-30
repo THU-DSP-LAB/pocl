@@ -43,6 +43,9 @@ pocl_validate_copy_buffer (cl_command_queue command_queue,
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (dst_buffer)),
                           CL_INVALID_MEM_OBJECT);
 
+  POCL_RETURN_ERROR_ON ((dst_buffer->flags & CL_MEM_IMMUTABLE_EXT),
+                        CL_INVALID_OPERATION, "Cannot modify immutable buffer\n");
+
   POCL_RETURN_ERROR_ON ((src_buffer->type != CL_MEM_OBJECT_BUFFER),
                         CL_INVALID_MEM_OBJECT,
                         "src_buffer is not a CL_MEM_OBJECT_BUFFER\n");

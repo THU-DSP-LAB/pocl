@@ -402,6 +402,17 @@ POname(clSetKernelArg)(cl_kernel kernel,
     }
   }
 
+  if (pi->type == POCL_ARG_TYPE_POINTER && ptr_value)
+    {
+      cl_mem buffer = (cl_mem)ptr_value;
+      POCL_RETURN_ERROR_ON (
+          (buffer->flags & CL_MEM_IMMUTABLE_EXT)
+          && pi->address_qualifier != CL_KERNEL_ARG_ADDRESS_CONSTANT,
+          CL_INVALID_ARG_VALUE,
+          "Immutable buffer passed to non-constant kernel argument %u\n",
+          arg_index);
+    }
+
   p = &(kernel->dyn_arguments[arg_index]);
   if (kernel->dyn_argument_storage == NULL)
     pocl_aligned_free (p->value);

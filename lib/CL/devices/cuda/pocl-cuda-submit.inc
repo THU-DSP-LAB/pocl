@@ -34,34 +34,14 @@ pocl_cuda_enqueue_native_dependency (cl_event dependency, cl_command_queue queue
 static void
 pocl_cuda_wait_dependencies (_cl_command_node *node, cl_command_queue queue)
 {
-  pocl_cuda_event_data_t *data = node->sync.event.event->data;
-  unsigned dependency_count = 0;
   event_node *dependency;
-  LL_FOREACH (node->sync.event.event->wait_list, dependency)
-    ++dependency_count;
-  cl_event *host_wait_events = alloca (dependency_count * sizeof (cl_event));
-  data->host_wait_events = host_wait_events;
-  data->host_wait_slots = 0;
   LL_FOREACH (node->sync.event.event->wait_list, dependency)
     {
       cl_event event = dependency->event;
-      if (event->status <= CL_COMPLETE)
-        continue;
-      if (pocl_cuda_enqueue_native_dependency (event, queue))
-        continue;
-      host_wait_events[data->host_wait_slots++] = event;
-      ++data->num_ext_events;
-    }
-  if (data->num_ext_events)
-    {
-      if (!((pocl_cuda_queue_data_t *)queue->data)->use_threads)
+      if (event->status > CL_COMPLETE
+          && !pocl_cuda_enqueue_native_dependency (event, queue))
         POCL_ABORT ("Can't handle non-CUDA dependencies without queue threads\n");
-      while (data->num_ext_events)
-        PTHREAD_CHECK (pthread_cond_wait (&data->event_cond,
-                                          &node->sync.event.event->pocl_lock));
     }
-  data->host_wait_events = NULL;
-  data->host_wait_slots = 0;
 }
 
 void
@@ -76,10 +56,11 @@ pocl_cuda_submit_node (_cl_command_node *node, cl_command_queue cq, int locked)
   pocl_cuda_event_data_t *event_data
       = (pocl_cuda_event_data_t *)node->sync.event.event->data;
 
-  pocl_cuda_wait_dependencies (node, cq);
+  if (!event_data->use_threads && !node->sync.event.event->failed_dependency)
+    pocl_cuda_wait_dependencies (node, cq);
 
   /* Create and record event for command start if profiling enabled */
-  if (cq->properties & CL_QUEUE_PROFILING_ENABLE)
+  if (node->sync.event.event->profiling_available)
     {
       result = cuEventCreate (&event_data->start, CU_EVENT_DEFAULT);
       CUDA_CHECK_ABORT (result, "cuEventCreate");
@@ -276,7 +257,7 @@ pocl_cuda_submit_node (_cl_command_node *node, cl_command_queue cq, int locked)
     }
 
   /* Create and record event for command end */
-  if (cq->properties & CL_QUEUE_PROFILING_ENABLE)
+  if (node->sync.event.event->profiling_available)
     result = cuEventCreate (&event_data->end, CU_EVENT_DEFAULT);
   else
     result = cuEventCreate (&event_data->end, CU_EVENT_DISABLE_TIMING);

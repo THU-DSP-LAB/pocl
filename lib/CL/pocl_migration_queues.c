@@ -49,7 +49,7 @@ pocl_prepare_migration_queues (cl_command_queue queue)
     {
       cl_device_id device = queue->context->devices[i];
       cl_command_queue_properties properties
-          = queue->properties & device->on_host_queue_props
+          = POCL_ATOMIC_LOAD (queue->properties) & device->on_host_queue_props
             & CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE;
       candidate[i] = POname (clCreateCommandQueue) (queue->context, device,
                                                     properties, &error);

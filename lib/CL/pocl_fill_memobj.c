@@ -90,6 +90,9 @@ pocl_fill_buffer_common (cl_command_buffer_khr command_buffer,
   if (errcode != CL_SUCCESS)
     return errcode;
 
+  POCL_RETURN_ERROR_ON ((buffer->flags & CL_MEM_IMMUTABLE_EXT),
+                        CL_INVALID_OPERATION, "Cannot modify immutable buffer\n");
+
   POCL_RETURN_ERROR_ON (
       (buffer->size > command_queue->device->max_mem_alloc_size),
       CL_OUT_OF_RESOURCES,

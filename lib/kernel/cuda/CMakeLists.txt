@@ -50,7 +50,8 @@ if(GPIDL_CUDA_FUNCTIONAL_MODEL OR CUDA_DEVICE_EXTENSIONS MATCHES "cl_khr_extende
   list(APPEND KERNEL_SOURCES extended_bitops.cl)
 endif()
 
-if(CUDA_DEVICE_EXTENSIONS MATCHES "cl_khr_kernel_clock")
+if((GPIDL_CUDA_FUNCTIONAL_MODEL AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+   OR CUDA_DEVICE_EXTENSIONS MATCHES "cl_khr_kernel_clock")
   list(APPEND KERNEL_SOURCES cuda/kernel_clock.ll)
 endif()
 

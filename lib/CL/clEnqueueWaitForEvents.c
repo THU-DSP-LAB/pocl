@@ -30,19 +30,11 @@ POname(clEnqueueWaitForEvents)(cl_command_queue  command_queue,
                        const cl_event *  event_list) 
 CL_API_SUFFIX__VERSION_1_0
 {
-  cl_int errcode;
-
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (command_queue)),
                           CL_INVALID_COMMAND_QUEUE);
-
-  POCL_RETURN_ERROR_COND ((*(command_queue->device->available) == CL_FALSE),
-                          CL_DEVICE_NOT_AVAILABLE);
-
-  errcode = pocl_check_event_wait_list (command_queue, num_events, event_list);
-  if (errcode != CL_SUCCESS)
-    return errcode;
-
-  POCL_RETURN_ERROR (CL_INVALID_OPERATION,
-                     "clEnqueueWaitForEvents is not implemented\n");
+  POCL_RETURN_ERROR_COND ((num_events == 0 || event_list == NULL),
+                          CL_INVALID_VALUE);
+  return POname (clEnqueueBarrierWithWaitList) (
+      command_queue, num_events, event_list, NULL);
 }
 POsym(clEnqueueWaitForEvents)

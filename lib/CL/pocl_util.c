@@ -290,7 +290,8 @@ pocl_create_event (cl_event *event,
   (*event)->queue = command_queue;
   if (command_queue)
     (*event)->profiling_available
-      = (command_queue->properties & CL_QUEUE_PROFILING_ENABLE) ? 1 : 0;
+      = (POCL_ATOMIC_LOAD (command_queue->properties)
+         & CL_QUEUE_PROFILING_ENABLE) != 0;
 
   /* user events have a NULL command queue, don't retain it */
   if (command_queue)
@@ -767,13 +768,23 @@ void pocl_command_enqueue (cl_command_queue command_queue,
   POCL_LOCK_OBJ (command_queue);
 
   ++command_queue->command_count;
+  if (command_queue->device->mutable_host_queue_properties
+      && node->sync.event.event->command_buffer == NULL)
+    node->sync.event.event->profiling_available
+      = (command_queue->properties & CL_QUEUE_PROFILING_ENABLE) != 0;
 
   /* In case of in-order queue, synchronize to the previously enqueued command,
      if available. */
   if (!(command_queue->properties & CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE))
     {
       POCL_MSG_PRINT_EVENTS ("In-order Q; adding event syncs\n");
-      if (command_queue->last_event.event)
+      if (command_queue->join_on_next_enqueue)
+        {
+          DL_FOREACH (command_queue->events, event)
+            pocl_create_event_sync (event, node->sync.event.event);
+          command_queue->join_on_next_enqueue = CL_FALSE;
+        }
+      else if (command_queue->last_event.event)
         {
           pocl_create_event_sync (command_queue->last_event.event,
                                   node->sync.event.event);
@@ -793,16 +804,10 @@ void pocl_command_enqueue (cl_command_queue command_queue,
         }
     }
 
+  if (command_queue->barrier)
+    pocl_create_event_sync (command_queue->barrier, node->sync.event.event);
   if (node->type == CL_COMMAND_BARRIER)
     command_queue->barrier = node->sync.event.event;
-  else
-    {
-      if (command_queue->barrier)
-        {
-          pocl_create_event_sync (command_queue->barrier,
-                                  node->sync.event.event);
-        }
-    }
   DL_APPEND (command_queue->events, node->sync.event.event);
 
   POCL_MSG_PRINT_EVENTS ("Pushed Event %" PRIu64 " to CQ %" PRIu64 ".\n",
@@ -1505,7 +1510,7 @@ pocl_update_event_queued (cl_event event)
 
   event->status = CL_QUEUED;
   cl_command_queue cq = event->queue;
-  if ((cq->properties & CL_QUEUE_PROFILING_ENABLE)
+  if (event->profiling_available
       && (cq->device->has_own_timer == 0))
     event->time_queue = pocl_gettimemono_ns ();
 
@@ -1525,7 +1530,7 @@ pocl_update_event_submitted (cl_event event)
 
   cl_command_queue cq = event->queue;
   event->status = CL_SUBMITTED;
-  if ((cq->properties & CL_QUEUE_PROFILING_ENABLE)
+  if (event->profiling_available
       && (cq->device->has_own_timer == 0))
     event->time_submit = pocl_gettimemono_ns ();
 
@@ -1544,7 +1549,7 @@ pocl_update_event_running_unlocked (cl_event event)
 
   cl_command_queue cq = event->queue;
   event->status = CL_RUNNING;
-  if ((cq->properties & CL_QUEUE_PROFILING_ENABLE)
+  if (event->profiling_available
       && (cq->device->has_own_timer == 0))
     event->time_start = pocl_gettimemono_ns ();
 
@@ -1707,7 +1712,7 @@ pocl_prepare_event_finish (cl_event event, cl_int status)
     }
   assert (event->status > CL_COMPLETE);
 
-  if ((state.queue->properties & CL_QUEUE_PROFILING_ENABLE)
+  if (event->profiling_available
       && state.queue->device->has_own_timer == 0)
     event->time_end = pocl_gettimemono_ns ();
 

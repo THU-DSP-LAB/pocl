@@ -96,6 +96,9 @@ POP_COMPILER_DIAGS
 #include "ProgramScopeVariables.h"
 #include "linker.h"
 #include "pocl_llvm_address_spaces.hh"
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(ENABLE_SPIRV)
+#include "pocl_llvm_spirv_clock.hh"
+#endif
 
 //#define DEBUG_POCL_LLVM_API
 
@@ -1003,6 +1006,15 @@ int pocl_llvm_link_program(cl_program program, unsigned device_i,
         F.setLinkage(llvm::GlobalValue::WeakODRLinkage);
       }
     }
+
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(ENABLE_SPIRV)
+    if (program->program_il && strcmp(device->ops->device_name, "cuda") == 0 &&
+        !pocl::lowerSpirvClockCalls(*TempModule, device->kernel_clock_caps)) {
+      std::string Log = "Invalid or unsupported SPIR-V clock read\n";
+      appendToProgramBuildLog(program, device_i, Log);
+      return CL_LINK_PROGRAM_FAILURE;
+    }
+#endif
 
     error = pocl_convert_spir_bitcode_to_target(TempModule.get(), LibraryModule,
                                                 device);

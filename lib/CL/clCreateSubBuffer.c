@@ -65,6 +65,12 @@ static cl_int
 validate_subbuffer_device_flags (cl_mem_flags parent, cl_mem_flags flags)
 {
   POCL_RETURN_ERROR_ON (
+      ((flags & CL_MEM_IMMUTABLE_EXT) && !(parent & CL_MEM_IMMUTABLE_EXT))
+      || ((parent & CL_MEM_IMMUTABLE_EXT)
+          && (flags & (CL_MEM_READ_WRITE | CL_MEM_WRITE_ONLY
+                       | CL_MEM_HOST_WRITE_ONLY))),
+      CL_INVALID_VALUE, "sub-buffer access conflicts with immutable parent\n");
+  POCL_RETURN_ERROR_ON (
       parent & CL_MEM_WRITE_ONLY
           && flags & (CL_MEM_READ_WRITE | CL_MEM_READ_ONLY),
       CL_INVALID_VALUE,
@@ -241,7 +247,7 @@ configure_subbuffer_description (cl_mem mem,
   mem->size = description->region.size;
   mem->origin = description->region.origin;
   pocl_cl_mem_inherit_flags (mem, parent, description->flags);
-  mem->flags |= parent->flags & CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT;
+  mem->flags |= parent->flags & (CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT | CL_MEM_IMMUTABLE_EXT);
   mem->has_device_address = parent->has_device_address;
   /* All other struct members are NULL (not valid). */
 

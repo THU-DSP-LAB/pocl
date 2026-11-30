@@ -1,0 +1,78 @@
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+/* Optional private probe provided by the GPIDL shim, not by CUDA drivers. */
+extern CUresult cuGPIDLDeviceIsSm89Sbt (int *enabled, CUdevice device)
+    __attribute__ ((weak));
+
+static void
+pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
+                                  pocl_cuda_device_data_t *data)
+{
+  int sm89_sbt = 0;
+  if (data->sm != 89 || cuGPIDLDeviceIsSm89Sbt == NULL
+      || cuGPIDLDeviceIsSm89Sbt (&sm89_sbt, data->device) != CUDA_SUCCESS
+      || sm89_sbt != 1)
+    return;
+
+  dev->extensions = CUDA_DEVICE_EXTENSIONS " cl_khr_extended_bit_ops";
+  if (!dev->compiler_available)
+    return;
+
+  dev->single_fp_config |= CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT;
+  data->integer_dot_product = true;
+  const bool fp16 = !pocl_get_bool_option ("POCL_CUDA_DISABLE_FP16", 0);
+  const bool optional = !pocl_get_bool_option (
+      "POCL_CUDA_WAVE1_OPTIONAL_FEATURES_DISABLED", 0);
+#define GPIDL_SBT_EXTENSIONS CUDA_DEVICE_EXTENSIONS \
+  " cl_khr_extended_bit_ops cl_khr_integer_dot_product" \
+  " cl_khr_async_work_group_copy_fence cl_khr_extended_async_copies"
+#define GPIDL_OPTIONAL_EXTENSIONS GPIDL_SBT_EXTENSIONS \
+  " cl_khr_kernel_clock cl_khr_subgroup_extended_types cl_khr_subgroups" \
+  " cl_khr_subgroup_clustered_reduce cl_khr_subgroup_non_uniform_arithmetic" \
+  " cl_khr_subgroup_shuffle cl_khr_subgroup_shuffle_relative" \
+  " cl_khr_subgroup_rotate cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_ballot"
+#define GPIDL_SBT_C_FEATURES CUDA_DEVICE_FEATURES_30 " " CUDA_DOT_VECTOR_FEATURE \
+  " " CUDA_DOT_PACKED_FEATURE
+#define GPIDL_OPTIONAL_C_FEATURES GPIDL_SBT_C_FEATURES " __opencl_c_subgroups " \
+  CUDA_CLOCK_DEVICE_FEATURE " " CUDA_CLOCK_GROUP_FEATURE " " CUDA_CLOCK_SUBGROUP_FEATURE
+#define GPIDL_GENERIC_C_FEATURES GPIDL_OPTIONAL_C_FEATURES \
+  " __opencl_c_program_scope_global_variables __opencl_c_generic_address_space"
+
+  dev->extensions = fp16 ? GPIDL_SBT_EXTENSIONS " cl_khr_fp16" : GPIDL_SBT_EXTENSIONS;
+  dev->features = fp16 ? GPIDL_SBT_C_FEATURES " __opencl_c_fp16" : GPIDL_SBT_C_FEATURES;
+  dev->half_fp_config = fp16 ? (CL_FP_ROUND_TO_NEAREST | CL_FP_INF_NAN) : 0;
+  dev->preferred_vector_width_half = fp16 ? 1 : 0;
+  dev->native_vector_width_half = fp16 ? 1 : 0;
+  if (optional)
+    {
+      data->kernel_clock = true;
+      dev->kernel_clock_caps = CL_DEVICE_KERNEL_CLOCK_SCOPE_DEVICE_KHR
+                               | CL_DEVICE_KERNEL_CLOCK_SCOPE_WORK_GROUP_KHR
+                               | CL_DEVICE_KERNEL_CLOCK_SCOPE_SUB_GROUP_KHR;
+      dev->extensions = fp16 ? GPIDL_OPTIONAL_EXTENSIONS " cl_khr_fp16"
+                             : GPIDL_OPTIONAL_EXTENSIONS;
+      dev->features = fp16 ? GPIDL_OPTIONAL_C_FEATURES " __opencl_c_fp16"
+                           : GPIDL_OPTIONAL_C_FEATURES;
+      if (sizeof (void *) == 8)
+        {
+          dev->features = fp16 ? GPIDL_GENERIC_C_FEATURES " __opencl_c_fp16"
+                               : GPIDL_GENERIC_C_FEATURES;
+          dev->generic_as_support = CL_TRUE;
+          dev->global_var_max_size = GPIDL_CUDA_PROGRAM_GLOBAL_MAX_BYTES;
+          dev->kernellib_name = GPIDL_CUDA_GENERIC_KERNEL_LIBRARY;
+          dev->kernellib_fallback_name = NULL;
+        }
+      /* GPIDL yields to other warps in this CTA at taken loop back edges. */
+      dev->sub_group_independent_forward_progress = CL_TRUE;
+      dev->max_num_sub_groups
+          = (dev->max_work_group_size + data->warp_size - 1) / data->warp_size;
+    }
+#undef GPIDL_GENERIC_C_FEATURES
+#undef GPIDL_OPTIONAL_C_FEATURES
+#undef GPIDL_SBT_C_FEATURES
+#undef GPIDL_OPTIONAL_EXTENSIONS
+#undef GPIDL_SBT_EXTENSIONS
+  // The device library provides a generic implementation.
+  dev->dot_product_caps = CL_DEVICE_INTEGER_DOT_PRODUCT_INPUT_4x8BIT_KHR
+                          | CL_DEVICE_INTEGER_DOT_PRODUCT_INPUT_4x8BIT_PACKED_KHR;
+}
+#endif

@@ -22,6 +22,7 @@ pocl_cuda_launch_layout (const pocl_cuda_argument_context *context,
   return CL_SUCCESS;
 }
 
+#if !GPIDL_CUDA_FUNCTIONAL_MODEL
 static void
 pocl_cuda_copy_constant_argument (const pocl_cuda_argument_context *context,
                                   unsigned index,
@@ -53,6 +54,8 @@ pocl_cuda_copy_constant_argument (const pocl_cuda_argument_context *context,
   frame->constant_bytes += mem->size;
 }
 
+#endif
+
 static void
 pocl_cuda_bind_global_argument (const pocl_cuda_argument_context *context,
                                 unsigned index,
@@ -80,8 +83,10 @@ pocl_cuda_bind_pointer_argument (const pocl_cuda_argument_context *context,
     frame->params[index] = frame->local_offsets + index;
   else if (argument->is_raw_ptr == 1)
     frame->params[index] = argument->value;
+#if !GPIDL_CUDA_FUNCTIONAL_MODEL
   else if (meta->arg_info[index].address_qualifier == CL_KERNEL_ARG_ADDRESS_CONSTANT)
     pocl_cuda_copy_constant_argument (context, index, frame);
+#endif
   else
     pocl_cuda_bind_global_argument (context, index, frame);
 }

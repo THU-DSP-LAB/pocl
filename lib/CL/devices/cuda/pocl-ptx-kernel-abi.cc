@@ -242,7 +242,59 @@ static void replaceMemoryArguments(const MemoryRegion &Region) {
     Function->eraseFromParent();
 }
 
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+namespace {
+
+class ConstantArgumentAddressSpace : public llvm::ValueMapTypeRemapper {
+public:
+  llvm::Type *remapType(llvm::Type *Type) override {
+    if (Type->isPointerTy() && Type->getPointerAddressSpace() == 4)
+      return llvm::PointerType::get(Type->getContext(), 1);
+    return Type;
+  }
+};
+
+void bindConstantArgumentsToGlobalMemory(llvm::Function &Function) {
+  ConstantArgumentAddressSpace Remapper;
+  llvm::SmallVector<llvm::Type *, 8> Parameters;
+  bool Changed = false;
+  for (llvm::Argument &Argument : Function.args()) {
+    auto *Type = Remapper.remapType(Argument.getType());
+    Changed |= Type != Argument.getType();
+    Parameters.push_back(Type);
+  }
+  if (!Changed)
+    return;
+  auto *Type = llvm::FunctionType::get(Function.getReturnType(), Parameters, false);
+  auto *Replacement = llvm::Function::Create(
+      Type, Function.getLinkage(), "", Function.getParent());
+  Replacement->takeName(&Function);
+  llvm::ValueToValueMapTy Values;
+  auto ReplacementArgument = Replacement->arg_begin();
+  for (llvm::Argument &Argument : Function.args()) {
+    ReplacementArgument->takeName(&Argument);
+    Values[&Argument] = &*ReplacementArgument++;
+  }
+  llvm::SmallVector<llvm::ReturnInst *, 4> Returns;
+  CloneFunctionIntoAbs(Replacement, &Function, Values, Returns, true, "",
+                       nullptr, &Remapper);
+  Function.eraseFromParent();
+}
+
+} // namespace
+#endif
+
 void fixConstantMemArgs(llvm::Module *Module) {
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+  // API-level __constant qualifiers still determine which buffers a kernel may
+  // read. Back the arguments with ordinary device memory on the simulator.
+  llvm::SmallVector<llvm::Function *, 8> Kernels;
+  for (auto &Function : Module->functions())
+    if (pocl::isKernelToProcess(Function))
+      Kernels.push_back(&Function);
+  for (auto *Kernel : Kernels)
+    bindConstantArgumentsToGlobalMemory(*Kernel);
+#else
   static constexpr size_t ConstantMemorySize = 65536;
   size_t AutomaticSize = 0;
   for (auto &Global : Module->globals())
@@ -254,6 +306,7 @@ void fixConstantMemArgs(llvm::Module *Module) {
       createMemoryRegion(Module, {"_constant_memory_region_", 4,
                                   ConstantMemorySize - AutomaticSize});
   replaceMemoryArguments({Module, 4, Base});
+#endif
 }
 
 void fixLocalMemArgs(llvm::Module *Module) {

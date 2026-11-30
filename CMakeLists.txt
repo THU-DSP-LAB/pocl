@@ -2288,7 +2288,10 @@ if(ENABLE_CUDA)
   if(GPIDL_CUDA_FUNCTIONAL_MODEL)
     set(CUDA_DEVICE_EXTENSIONS "cl_khr_byte_addressable_store cl_khr_global_int32_base_atomics \
       cl_khr_global_int32_extended_atomics cl_khr_local_int32_base_atomics \
-      cl_khr_local_int32_extended_atomics cl_nv_device_attribute_query")
+      cl_khr_local_int32_extended_atomics cl_nv_device_attribute_query \
+      cl_khr_device_uuid cl_khr_suggested_local_work_size \
+      cl_khr_create_command_queue cl_khr_priority_hints cl_khr_throttle_hints \
+      cl_ext_immutable_memory_objects")
     set(CUDA_DEVICE_FEATURES_30 "__opencl_c_int64")
     set(CUDA_DEVICE_FEATURES_30
       "${CUDA_DEVICE_FEATURES_30} __opencl_c_work_group_collective_functions")

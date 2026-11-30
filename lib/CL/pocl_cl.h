@@ -1359,6 +1359,7 @@ struct _cl_device_id {
   cl_uint dev_queue_max_size;
   cl_command_queue_properties on_dev_queue_props;
   cl_command_queue_properties on_host_queue_props;
+  cl_bool mutable_host_queue_properties;
   /* OpenCL 2.1 */
 
   cl_uint max_num_sub_groups;
@@ -1593,6 +1594,9 @@ struct _cl_command_queue {
 
   /* Migration queues owned by this queue, indexed by context device. */
   cl_command_queue *migration_queues;
+
+  /* An in-order command must join outstanding work after leaving OOO mode. */
+  cl_bool join_on_next_enqueue;
 
   /* Events of the enqueued commands in enqueue order. */
   cl_event events;

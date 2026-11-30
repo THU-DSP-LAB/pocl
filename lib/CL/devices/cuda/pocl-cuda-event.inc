@@ -1,3 +1,20 @@
+/* Called with the event lock held. The worker releases the queue lock
+ * before entering the event or CUDA driver. */
+static void
+pocl_cuda_schedule_ready (cl_event event)
+{
+  pocl_cuda_event_data_t *data = event->data;
+  if (!data || !data->use_threads || data->scheduled
+      || event->wait_list)
+    return;
+  data->scheduled = 1;
+  pocl_cuda_queue_data_t *queue_data = event->queue->data;
+  PTHREAD_CHECK (pthread_mutex_lock (&queue_data->lock));
+  DL_APPEND (queue_data->pending_queue, event->command);
+  PTHREAD_CHECK (pthread_cond_signal (&queue_data->pending_cond));
+  PTHREAD_CHECK (pthread_mutex_unlock (&queue_data->lock));
+}
+
 void
 pocl_cuda_submit (_cl_command_node *node, cl_command_queue cq)
 {
@@ -12,12 +29,8 @@ pocl_cuda_submit (_cl_command_node *node, cl_command_queue cq)
     {
 
       PTHREAD_CHECK (pthread_cond_init (&p->event_cond, NULL));
-      /* Add command to work queue */
+      pocl_cuda_schedule_ready (node->sync.event.event);
       POCL_UNLOCK_OBJ (node->sync.event.event);
-      PTHREAD_CHECK (pthread_mutex_lock (&queue_data->lock));
-      DL_APPEND (queue_data->pending_queue, node);
-      PTHREAD_CHECK (pthread_cond_signal (&queue_data->pending_cond));
-      PTHREAD_CHECK (pthread_mutex_unlock (&queue_data->lock));
     }
   else
     {
@@ -30,21 +43,9 @@ pocl_cuda_submit (_cl_command_node *node, cl_command_queue cq)
 void
 pocl_cuda_notify (cl_device_id device, cl_event event, cl_event finished)
 {
-  pocl_cuda_event_data_t *data = (pocl_cuda_event_data_t *)event->data;
-  if (data == NULL || data->host_wait_events == NULL)
-    return;
-  /* Called with event locked. The submit thread's dependency snapshot stays
-   * live until all registered notifications have arrived, including failures. */
-  for (unsigned i = 0; i < data->host_wait_slots; ++i)
-    {
-      if (data->host_wait_events[i] != finished)
-        continue;
-      data->host_wait_events[i] = NULL;
-      assert (data->num_ext_events > 0);
-      if (--data->num_ext_events == 0)
-        PTHREAD_CHECK (pthread_cond_broadcast (&data->event_cond));
-      break;
-    }
+  (void)device;
+  (void)finished;
+  pocl_cuda_schedule_ready (event);
 }
 
 void
@@ -83,7 +84,7 @@ void
 pocl_cuda_update_event (cl_device_id device, cl_event event)
 {
   if ((event->status == CL_COMPLETE)
-      && (event->queue->properties & CL_QUEUE_PROFILING_ENABLE))
+      && event->profiling_available)
     {
       /* Update timing info with CUDA event timers if profiling enabled */
       /* CUDA doesn't provide a way to get event timestamps directly,
@@ -176,7 +177,7 @@ pocl_cuda_free_event_data (cl_event event)
           = (pocl_cuda_event_data_t *)event->data;
       if (event_data->use_threads)
         PTHREAD_CHECK (pthread_cond_destroy (&event_data->event_cond));
-      if (event->queue->properties & CL_QUEUE_PROFILING_ENABLE)
+      if (event->profiling_available)
         cuEventDestroy (event_data->start);
       cuEventDestroy (event_data->end);
       free (event->data);
@@ -189,6 +190,12 @@ char* pocl_cuda_init_build(void *data)
     const pocl_cuda_device_data_t *device_data = data;
     /* The shared compiler adds device features only in CL3.0 and later.
        DOT also needs these macros to expose its overloads under CL1.2. */
+    if (device_data->kernel_clock)
+      return strdup ("-mllvm --nvptx-short-ptr -D" CUDA_DOT_VECTOR_FEATURE
+                     "=1 -D" CUDA_DOT_PACKED_FEATURE "=1 -D"
+                     CUDA_CLOCK_DEVICE_FEATURE "=1 -D"
+                     CUDA_CLOCK_GROUP_FEATURE "=1 -D"
+                     CUDA_CLOCK_SUBGROUP_FEATURE "=1");
     if (device_data->integer_dot_product)
       return strdup ("-mllvm --nvptx-short-ptr -D" CUDA_DOT_VECTOR_FEATURE
                      "=1 -D" CUDA_DOT_PACKED_FEATURE "=1");

@@ -87,7 +87,11 @@ cudnnHandle_t cudnn;
 #else
 #define CUDA_LATEST_CONFORMANCE_VERSION "v2026-07-17-00"
 #endif
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+#define CUDA_BINARY_FORMAT_VERSION "10"
+#else
 #define CUDA_BINARY_FORMAT_VERSION "9"
+#endif
 static const char *cuda_builtin_kernels[CUDA_BUILTIN_KERNELS]
     = { "pocl.mul.i32",
         "pocl.add.i32",
@@ -162,13 +166,15 @@ typedef struct pocl_cuda_event_data_s
   CUevent end;
   int events_ready;
   pthread_cond_t event_cond;
-  unsigned num_ext_events;
-  unsigned host_wait_slots;
-  cl_event *host_wait_events;
+  int scheduled;
   int use_threads;
 } pocl_cuda_event_data_t;
 
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+#define CUDA_CLOCK_DEVICE_FEATURE "__opencl_c_kernel_clock_scope_device"
+#define CUDA_CLOCK_GROUP_FEATURE "__opencl_c_kernel_clock_scope_work_group"
+#define CUDA_CLOCK_SUBGROUP_FEATURE "__opencl_c_kernel_clock_scope_sub_group"
+
 #define CUDA_DOT_VECTOR_FEATURE "__opencl_c_integer_dot_product_input_4x8bit"
 #define CUDA_DOT_PACKED_FEATURE "__opencl_c_integer_dot_product_input_4x8bit_packed"
 #endif
@@ -189,6 +195,7 @@ typedef struct pocl_cuda_device_data_s
   cl_bool available;
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
   bool integer_dot_product;
+  bool kernel_clock;
 #endif
 
   pocl_cuda_kernel_data_t cuda_builtin_kernels_data[CUDA_BUILTIN_KERNELS];
@@ -244,6 +251,7 @@ pocl_cuda_init_device_ops (struct pocl_device_ops *ops)
   ops->get_synchronized_timestamps = pocl_driver_get_synchronized_timestamps;
   ops->free_event_data = pocl_cuda_free_event_data;
   ops->join = pocl_cuda_join;
+  ops->notify_cmdq_finished = pocl_cuda_notify_cmdq_finished;
   ops->flush = pocl_cuda_flush;
   ops->init_build = pocl_cuda_init_build;
   // TODO
