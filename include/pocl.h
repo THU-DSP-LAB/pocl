@@ -121,6 +121,8 @@ typedef struct mem_mapping
      to memory double-free corruption later. */
   int unmap_requested;
   cl_bool map_failed;
+  cl_bool map_pending;
+  cl_bool unmap_finished;
 
   cl_map_flags map_flags;
   /* image mapping data */

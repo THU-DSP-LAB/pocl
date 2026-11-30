@@ -38,8 +38,8 @@ pocl_discard_alias_migrations (pocl_buffer_migration_info *migrations)
   free_infos (migrations);
 }
 
-static cl_int
-append_info (pocl_buffer_migration_info **list, cl_mem buffer, char read_only)
+cl_int
+pocl_append_buffer_usage (pocl_buffer_migration_info **list, cl_mem buffer, char read_only)
 {
   pocl_buffer_migration_info *entry;
   LL_FOREACH (*list, entry)
@@ -73,7 +73,7 @@ pocl_lock_buffer_roots (pocl_buffer_migration_info *usage, cl_int *status)
     cl_mem root = buffer_root (entry->buffer);
     if (root->type != CL_MEM_OBJECT_BUFFER)
       continue;
-    *status = append_info (&roots, root, 1);
+    *status = pocl_append_buffer_usage (&roots, root, 1);
     if (*status != CL_SUCCESS)
       {
         free_infos (roots);
@@ -299,7 +299,7 @@ append_alias_migrations (pocl_buffer_migration_info **migrations,
 {
   cl_mem root = buffer_root (usage->buffer);
   if (root->implicit_sub_buffers == NULL)
-    return append_info (migrations, usage->buffer, usage->read_only);
+    return pocl_append_buffer_usage (migrations, usage->buffer, usage->read_only);
   size_t origin = usage->buffer->parent == NULL ? 0 : usage->buffer->origin;
   size_t end = origin + usage->buffer->size;
   cl_mem_list_item_t *item;
@@ -309,7 +309,7 @@ append_alias_migrations (pocl_buffer_migration_info **migrations,
     if (alias->implicit_sub_buffer != POCL_ALIAS_ACTIVE
         || alias->origin < origin || alias->origin >= end)
       continue;
-    cl_int error = append_info (migrations, alias, usage->read_only);
+    cl_int error = pocl_append_buffer_usage (migrations, alias, usage->read_only);
     if (error != CL_SUCCESS)
       return error;
   }

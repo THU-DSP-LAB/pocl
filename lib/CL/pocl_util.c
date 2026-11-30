@@ -955,19 +955,26 @@ pocl_cancel_svm_unmap (cl_mem mem, mem_mapping_t *map)
 }
 
 static void
-pocl_rollback_svm_map (const _cl_command_map *command)
+pocl_finish_svm_map (const _cl_command_map *command, cl_int status)
 {
   cl_mem mem = command->buffer;
   if (!mem->mem_host_ptr_is_svm)
     return;
   mem_mapping_t *map = command->mapping;
   POCL_LOCK_OBJ (mem);
-  map->map_failed = CL_TRUE;
-  const int unmap_owns_record = map->unmap_requested;
-  if (!unmap_owns_record)
+  map->map_pending = CL_FALSE;
+  if (map->unmap_finished)
+    {
+      free (map);
+      POCL_UNLOCK_OBJ (mem);
+      return;
+    }
+  map->map_failed = status < CL_COMPLETE;
+  const int discard = map->map_failed && !map->unmap_requested;
+  if (discard)
     remove_failed_svm_map_locked (mem, map);
   POCL_UNLOCK_OBJ (mem);
-  if (!unmap_owns_record)
+  if (discard)
     POname (clReleaseMemObject) (mem);
 }
 
@@ -986,7 +993,12 @@ pocl_unmap_command_finished (cl_device_id dev, _cl_command_t *cmd)
     dev->ops->free_mapping_ptr (dev->data, mem_id, mem, map);
   DL_DELETE (mem->mappings, map);
   mem->map_count--;
-  POCL_MEM_FREE (map);
+  /* A failed dependency can make UNMAP terminal before MAP's destructor
+     runs. The MAP command still holds its mapping record in that case. */
+  if (map->map_pending)
+    map->unmap_finished = CL_TRUE;
+  else
+    POCL_MEM_FREE (map);
   POCL_UNLOCK_OBJ (mem);
 }
 
@@ -1685,8 +1697,7 @@ static void pocl_free_event_node (_cl_command_node *node, cl_int status)
       break;
 
     case CL_COMMAND_MAP_BUFFER:
-      if (status < CL_COMPLETE)
-        pocl_rollback_svm_map (&node->command.map);
+      pocl_finish_svm_map (&node->command.map, status);
       break;
 
     case CL_COMMAND_UNMAP_MEM_OBJECT:

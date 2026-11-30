@@ -349,11 +349,18 @@ add_pointer_snapshot (kernel_memory_use *use,
     {
       cl_mem backing = retain_raw_backing (resolution, snapshot->pointers[i]);
       if (backing == NULL)
-        continue;
+        {
+          if (resolution.device == NULL
+              && resolution.context->svm_allocdev->svm_caps & CL_DEVICE_SVM_FINE_GRAIN_SYSTEM)
+            continue;
+          POCL_RETURN_ERROR (CL_INVALID_VALUE, "Indirect pointer %p has no live allocation", snapshot->pointers[i]);
+        }
       cl_int status = keep_raw_backing (use, backing);
       if (status != CL_SUCCESS)
         return status;
-      use->migrations = pocl_append_unique_migration_info (use->migrations, backing, 0);
+      status = pocl_append_buffer_usage (&use->migrations, backing, 0);
+      if (status != CL_SUCCESS)
+        return status;
     }
   return CL_SUCCESS;
 }
@@ -439,8 +446,17 @@ pocl_kernel_collect_mem_objs (
                                      "but arg type is not const\n");
               read_only = 1;
             }
-          migr_infos
-            = pocl_append_unique_migration_info (migr_infos, buf, read_only);
+          if (al->is_raw_ptr)
+            {
+              cl_int status = pocl_append_buffer_usage (&migr_infos, buf, read_only);
+              if (status != CL_SUCCESS)
+                {
+                  use->migrations = migr_infos;
+                  return status;
+                }
+            }
+          else
+            migr_infos = pocl_append_unique_migration_info (migr_infos, buf, read_only);
         }
     }
 

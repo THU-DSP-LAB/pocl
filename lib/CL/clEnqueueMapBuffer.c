@@ -104,6 +104,7 @@ POname(clEnqueueMapBuffer)(cl_command_queue command_queue,
   must_release = 1;
 
   mapping_info->map_flags = map_flags;
+  mapping_info->map_pending = buffer->mem_host_ptr_is_svm;
   mapping_info->offset = offset;
   mapping_info->size = size;
 

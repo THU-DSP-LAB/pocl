@@ -18,4 +18,7 @@ void pocl_retain_actual_buffers (pocl_buffer_migration_info *actual,
 pocl_buffer_migration_info *
 pocl_merge_actual_buffers (pocl_buffer_migration_info *actual,
                            pocl_buffer_migration_info *migrations);
+cl_int pocl_append_buffer_usage (pocl_buffer_migration_info **list,
+                                 cl_mem buffer, char read_only);
+
 #endif
