@@ -639,6 +639,9 @@ pocl_llvm_convert_and_link_ir (cl_program program, cl_uint device_i,
                                    device->short_name);
         }
 
+      POCL_MSG_PRINT_LLVM ("Build IL program %" PRId64
+                           " builtin_link=%d\n", program->id,
+                           link_builtin_lib);
       /* the hash created here should now reflect the source (SPIR-V),
        * PoCL build, LLVM version, the compiler options, the device's
        * LLVM triple, and the Spec Constants */

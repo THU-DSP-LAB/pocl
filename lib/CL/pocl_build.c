@@ -471,7 +471,7 @@ clean_program_on_rebuild (cl_program program, int from_error)
       if (!from_error)
         POCL_MEM_FREE (program->build_log[i]);
       memset (program->build_hash[i], 0, sizeof (SHA1_digest_t));
-      if (program->source)
+      if (program->source || program->program_il)
         {
           if (dev->ops->free_program)
             dev->ops->free_program (dev, program, i);
@@ -863,6 +863,9 @@ compile_and_link_program(int compile_program,
       else if (!compile_program && link_program)
         {
           assert (num_input_programs > 0);
+          for (cl_uint input = 0; input < num_input_programs; ++input)
+            POCL_MSG_PRINT_LLVM ("Program %" PRId64 " links input %" PRId64
+                                 "\n", program->id, input_programs[input]->id);
 
           if (device->ops->link_program == NULL)
             APPEND_TO_BUILD_LOG_GOTO (CL_LINK_PROGRAM_FAILURE,

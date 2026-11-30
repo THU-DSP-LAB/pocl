@@ -170,6 +170,11 @@ static void get_build_log(cl_program program,
 static llvm::Module *getKernelLibrary(cl_device_id device,
                                       PoclLLVMContextData *llvm_ctx);
 
+static bool isNvptxDevice(cl_device_id Device) {
+  return Device->llvm_target_triplet != nullptr &&
+         StringRef(Device->llvm_target_triplet).starts_with("nvptx");
+}
+
 /**
  * Runs various LLVM "passes" on the program.bc LLVM module;
  * the passes are not real LLVM passes, but perhaps it will make sense
@@ -189,9 +194,9 @@ static bool generateProgramBC(PoclLLVMContextData *Context, llvm::Module *Mod,
                              cl_program Program, cl_device_id Device,
                              unsigned device_i, std::string &Log) {
 
-  if (Program->program_il != nullptr
-      && pocl_llvm_remap_address_space(
-          *Mod, SPIR_ADDRESS_SPACE_CONSTANT, Device->constant_as_id, Log))
+  if (Program->program_il != nullptr && !isNvptxDevice(Device)
+      && pocl_llvm_remap_address_spaces(
+          *Mod, {{SPIR_ADDRESS_SPACE_CONSTANT, Device->constant_as_id}}, Log))
     return true;
 
   llvm::Module *BuiltinLib = getKernelLibrary(Device, Context);
@@ -902,6 +907,27 @@ static int pocl_convert_spir_bitcode_to_target(llvm::Module *p,
                            "Device address bits != SPIR binary triple address "
                            "bits, device: %s / module: %s\n",
                            device->llvm_target_triplet, ModTriple.c_str());
+    }
+
+    if (isNvptxDevice(device)) {
+      // UniformConstant in SPIR-V is read-only, including when the reverse
+      // translator represents an initializer as a mutable SPIR IR global.
+      // Preserve that invariant before lowering consumers such as printf.
+      for (auto &Global : p->globals())
+        if (Global.getAddressSpace() == SPIR_ADDRESS_SPACE_CONSTANT)
+          Global.setConstant(true);
+
+      // SPIR generic is NVPTX generic AS0. Map it at the same time as
+      // constant pointers, whose NVPTX AS4 would otherwise be ambiguous.
+      const PoclAddressSpaceMapping Mappings[] = {
+          {SPIR_ADDRESS_SPACE_GENERIC, 0},
+          {SPIR_ADDRESS_SPACE_CONSTANT, device->constant_as_id}};
+      std::string Error;
+      if (pocl_llvm_remap_address_spaces(*p, Mappings, Error)) {
+        POCL_MSG_ERR("SPIR to NVPTX address-space translation failed: %s\n",
+                     Error.c_str());
+        return CL_LINK_PROGRAM_FAILURE;
+      }
     }
 
     /* Note this is a hack to get SPIR working. We'll be linking the

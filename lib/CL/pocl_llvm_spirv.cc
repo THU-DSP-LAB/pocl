@@ -121,16 +121,26 @@ static void handleInOutPathArgs(bool &keepPath, char *Path, char *HiddenPath,
 extern "C" int pocl_reload_program_bc(char *program_bc_path, cl_program program,
                                       cl_uint device_i);
 
-int pocl_preprocess_spirv_input(cl_program program) {
-  int32_t *In = reinterpret_cast<int32_t *>(program->program_il);
-  size_t NumW = program->program_il_size / sizeof(int32_t);
-  if (SPIRVParser::applyAtomicCmpXchgWorkaroundInPlace(In, &NumW)) {
-    program->program_il_size = NumW * sizeof(int32_t);
-    return CL_SUCCESS;
-  } else {
-    return CL_INVALID_PROGRAM_EXECUTABLE;
-  }
+#if defined(HAVE_LLVM_SPIRV) || defined(HAVE_LLVM_SPIRV_LIB)
+static bool normalizeSpirv(cl_program Program, std::vector<uint8_t> &Output) {
+  // CL_PROGRAM_IL must continue to return the original input bytes.
+  return SPIRVParser::applyAtomicCmpXchgWorkaround(
+      reinterpret_cast<const int32_t *>(Program->program_il),
+      Program->program_il_size / sizeof(int32_t), Output);
 }
+
+static bool allocateSpecConstants(cl_program Program, size_t Count) {
+  Program->spec_const_ids = (cl_uint *)calloc(Count, sizeof(cl_uint));
+  Program->spec_const_sizes = (cl_uint *)calloc(Count, sizeof(cl_uint));
+  Program->spec_const_values = (uint64_t *)calloc(Count, sizeof(uint64_t));
+  Program->spec_const_is_set = (char *)calloc(Count, sizeof(char));
+  if (!Program->spec_const_ids || !Program->spec_const_sizes ||
+      !Program->spec_const_values || !Program->spec_const_is_set)
+    return false;
+  Program->num_spec_consts = Count;
+  return true;
+}
+#endif
 
 [[maybe_unused]] static bool
 getMaxSpirvVersion(pocl_version_t &MaxVersion, size_t num_ils_with_version,
@@ -219,14 +229,6 @@ SPIRV::TranslatorOpts setupTranslOpts(const std::string &SupportedSPVExts,
 }
 #endif
 
-/* max number of lines in output of 'llvm-spirv --spec-const-info' */
-#define MAX_SPEC_CONSTANT_LINES 4096
-/* max bytes in output of 'llvm-spirv --spec-const-info' */
-#define MAX_OUTPUT_BYTES 65536
-#define MAX_SPEC_CONST_CMDLINE_LEN 8192
-#define MAX_SPEC_CONST_OPT_LEN 256
-
-
 #if defined(HAVE_LLVM_SPIRV_LIB)
 
 /* if some SPIR-V spec constants were changed, use LLVMSPIRVLib
@@ -260,7 +262,10 @@ int pocl_regen_spirv_binary(cl_program Program, cl_uint DeviceI) {
 
   llvm::LLVMContext LLVMCtx;
   std::string Errors;
-  std::string InputS((char *)Program->program_il, Program->program_il_size);
+  std::vector<uint8_t> Input;
+  if (!normalizeSpirv(Program, Input))
+    return CL_INVALID_BINARY;
+  std::string InputS(reinterpret_cast<const char *>(Input.data()), Input.size());
   std::stringstream InputSS(InputS);
   llvm::Module *Mod = nullptr;
   char *Content = nullptr;
@@ -299,19 +304,16 @@ int pocl_get_program_spec_constants(cl_program program, char *spirv_path,
     return CL_INVALID_BINARY;
 
   size_t NumConst = SpecConstInfoVec.size();
-  program->num_spec_consts = NumConst;
-  if (NumConst > 0) {
-    program->spec_const_ids = (cl_uint *)calloc(NumConst, sizeof(cl_uint));
-    program->spec_const_sizes = (cl_uint *)calloc(NumConst, sizeof(cl_uint));
-    program->spec_const_values =
-        (uint64_t *)calloc(NumConst, sizeof(uint64_t));
-    program->spec_const_is_set = (char *)calloc(NumConst, sizeof(char));
-    for (unsigned i = 0; i < program->num_spec_consts; ++i) {
-      program->spec_const_ids[i] = SpecConstInfoVec[i].ID;
-      program->spec_const_sizes[i] = SpecConstInfoVec[i].Size;
-      program->spec_const_values[i] = 0;
-      program->spec_const_is_set[i] = CL_FALSE;
-    }
+  if (NumConst == 0)
+    return CL_SUCCESS;
+  if (!allocateSpecConstants(program, NumConst))
+    return CL_OUT_OF_HOST_MEMORY;
+  for (unsigned i = 0; i < program->num_spec_consts; ++i) {
+    if (SpecConstInfoVec[i].Size == 0 ||
+        SpecConstInfoVec[i].Size > sizeof(*program->spec_const_values))
+      return CL_INVALID_BINARY;
+    program->spec_const_ids[i] = SpecConstInfoVec[i].ID;
+    program->spec_const_sizes[i] = SpecConstInfoVec[i].Size;
   }
   return CL_SUCCESS;
 }
@@ -320,158 +322,100 @@ int pocl_get_program_spec_constants(cl_program program, char *spirv_path,
 
 /* if some SPIR-V spec constants were changed, use llvm-spirv --spec-const=...
  * to generate new LLVM bitcode from SPIR-V */
-int pocl_regen_spirv_binary(cl_program program, cl_uint device_i) {
-  int errcode = CL_SUCCESS;
-  cl_device_id Device = program->devices[device_i];
-  int spec_constants_changed = 0;
-  char concated_spec_const_option[MAX_SPEC_CONST_CMDLINE_LEN] = {};
-  concated_spec_const_option[0] = 0;
-  std::string SpirvExts;
-  std::string SpirvMaxVersion;
-  char program_bc_spirv[POCL_MAX_PATHNAME_LENGTH] = {};
-  char unlinked_program_bc_temp[POCL_MAX_PATHNAME_LENGTH] = {};
-  program_bc_spirv[0] = 0;
-  unlinked_program_bc_temp[0] = 0;
-
-  // Don't limit the Max SPIR-V version when doing reverse translation
-
-  /* using --spirv-target-env=CL2.0 here enables llvm-spirv to produce proper
-   * OpenCL 2.0 atomics, unfortunately it also enables generic ptrs, which not
-   * all PoCL devices support, hence check the device */
-  const char *spirv_target_env = (Device->generic_as_support != CL_FALSE)
-                                     ? "--spirv-target-env=CL2.0"
-                                     : "--spirv-target-env=CL1.2";
-  SpirvExts = "--spirv-ext=";
-  if (Device->supported_spirv_extensions &&
-      Device->supported_spirv_extensions[0]) {
-    SpirvExts += Device->supported_spirv_extensions;
-  } else {
-    SpirvExts += "-all";
+static std::string specConstantOptions(cl_program Program) {
+  std::string Values;
+  for (unsigned I = 0; I < Program->num_spec_consts; ++I) {
+    if (!Program->spec_const_is_set[I])
+      continue;
+    if (!Values.empty())
+      Values += ' ';
+    Values += std::to_string(Program->spec_const_ids[I]) + ":i" +
+              std::to_string(Program->spec_const_sizes[I] * 8) + ":" +
+              std::to_string(Program->spec_const_values[I]);
   }
-  const char *args[] = {pocl_get_path("LLVM_SPIRV", LLVM_SPIRV),
-                        concated_spec_const_option,
-                        spirv_target_env,
-                        SpirvExts.c_str(),
-                        "-r",
-                        "-o",
-                        unlinked_program_bc_temp,
-                        program_bc_spirv,
-                        NULL};
-  const char **final_args = args;
+  return Values.empty() ? Values : "--spec-const=" + Values;
+}
 
-  errcode = pocl_cache_tempname(unlinked_program_bc_temp, ".bc", NULL);
-  POCL_RETURN_ERROR_ON((errcode != 0), CL_BUILD_PROGRAM_FAILURE,
-                       "failed to create tmpfile in pocl cache\n");
+int pocl_regen_spirv_binary(cl_program Program, cl_uint DeviceI) {
+  cl_device_id Device = Program->devices[DeviceI];
+  std::vector<uint8_t> Input;
+  if (!normalizeSpirv(Program, Input))
+    return CL_INVALID_BINARY;
 
-  errcode = pocl_cache_write_spirv(program_bc_spirv,
-                                   (const char *)program->program_il,
-                                   (uint64_t)program->program_il_size);
-  POCL_RETURN_ERROR_ON((errcode != 0), CL_BUILD_PROGRAM_FAILURE,
-                       "failed to write into pocl cache\n");
+  const char *Target = Device->generic_as_support
+                           ? "--spirv-target-env=CL2.0"
+                           : "--spirv-target-env=CL1.2";
+  const char *Extensions = Device->supported_spirv_extensions;
+  std::string ExtOption = std::string("--spirv-ext=") +
+                          ((Extensions && Extensions[0]) ? Extensions : "-all");
+  std::string SpecOption = specConstantOptions(Program);
+  char SpirvPath[POCL_MAX_PATHNAME_LENGTH] = {};
+  char BitcodePath[POCL_MAX_PATHNAME_LENGTH] = {};
+  std::vector<const char *> Args = {pocl_get_path("LLVM_SPIRV", LLVM_SPIRV)};
+  if (!SpecOption.empty())
+    Args.push_back(SpecOption.c_str());
+  Args.insert(Args.end(), {Target, ExtOption.c_str(), "-r", "-o",
+                           BitcodePath, SpirvPath, nullptr});
 
-  for (unsigned i = 0; i < program->num_spec_consts; ++i)
-    spec_constants_changed += program->spec_const_is_set[i];
-
-  if (spec_constants_changed) {
-    strcpy(concated_spec_const_option, "--spec-const=");
-    for (unsigned i = 0; i < program->num_spec_consts; ++i) {
-      if (program->spec_const_is_set[i]) {
-        char opt[MAX_SPEC_CONST_OPT_LEN];
-        snprintf(opt, MAX_SPEC_CONST_OPT_LEN, "%u:i%u:%zu ",
-                 program->spec_const_ids[i], program->spec_const_sizes[i] * 8,
-                 program->spec_const_values[i]);
-        strcat(concated_spec_const_option, opt);
-      }
-    }
-  } else {
-    /* skip concated_spec_const_option */
-    args[0] = NULL;
-    args[1] = pocl_get_path("LLVM_SPIRV", LLVM_SPIRV);
-    final_args = args + 1;
-  }
-
-  errcode = pocl_run_command(final_args);
-  POCL_GOTO_ERROR_ON((errcode != 0), CL_INVALID_VALUE,
+  int errcode = pocl_cache_tempname(BitcodePath, ".bc", nullptr);
+  POCL_GOTO_ERROR_ON(errcode, CL_BUILD_PROGRAM_FAILURE,
+                     "Could not create translated bitcode file\n");
+  errcode = pocl_cache_write_spirv(
+      SpirvPath, reinterpret_cast<const char *>(Input.data()), Input.size());
+  POCL_GOTO_ERROR_ON(errcode, CL_BUILD_PROGRAM_FAILURE,
+                     "Could not write translator input\n");
+  errcode = pocl_run_command(Args.data());
+  POCL_GOTO_ERROR_ON(errcode, CL_INVALID_BINARY,
                      "External command (llvm-spirv translator) failed!\n");
-
-  POCL_GOTO_ERROR_ON(
-      (pocl_reload_program_bc(unlinked_program_bc_temp, program, device_i)),
-      CL_INVALID_VALUE, "Can't read llvm-spirv converted bitcode file\n");
-
-  errcode = CL_SUCCESS;
+  errcode = pocl_reload_program_bc(BitcodePath, Program, DeviceI);
+  POCL_GOTO_ERROR_ON(errcode, CL_INVALID_BINARY,
+                     "Can't read llvm-spirv converted bitcode file\n");
 
 ERROR:
   if (pocl_get_bool_option("POCL_LEAVE_KERNEL_COMPILER_TEMP_FILES", 0) == 0) {
-    if (unlinked_program_bc_temp[0])
-      pocl_remove(unlinked_program_bc_temp);
-    if (program_bc_spirv[0])
-      pocl_remove(program_bc_spirv);
+    if (BitcodePath[0])
+      pocl_remove(BitcodePath);
+    if (SpirvPath[0])
+      pocl_remove(SpirvPath);
   }
   return errcode;
 }
 
-int pocl_get_program_spec_constants(cl_program program, char *spirv_path,
-                                    [[maybe_unused]] const void *spirv_content,
-                                    [[maybe_unused]] size_t spirv_len) {
-  const char *args[] = {pocl_get_path("LLVM_SPIRV", LLVM_SPIRV),
-                        "--spec-const-info", spirv_path, NULL};
-  char captured_output[MAX_OUTPUT_BYTES];
-  size_t captured_bytes = MAX_OUTPUT_BYTES;
-  int errcode = CL_SUCCESS;
-  unsigned num_const = 0;
+int pocl_get_program_spec_constants(cl_program Program, char *SpirvPath,
+                                    [[maybe_unused]] const void *SpirvContent,
+                                    [[maybe_unused]] size_t SpirvLength) {
+  constexpr size_t CaptureLimit = 65536;
+  char Output[CaptureLimit + 1];
+  size_t Bytes = CaptureLimit;
+  const char *Args[] = {pocl_get_path("LLVM_SPIRV", LLVM_SPIRV),
+                        "--spec-const-info", SpirvPath, nullptr};
+  int Error = pocl_run_command_capture_output(Output, &Bytes, Args);
+  POCL_RETURN_ERROR_ON(Error, CL_INVALID_BINARY,
+                       "llvm-spirv --spec-const-info failed: %.*s\n",
+                       static_cast<int>(Bytes), Output);
 
-  errcode =
-      pocl_run_command_capture_output(captured_output, &captured_bytes, args);
-  POCL_RETURN_ERROR_ON((errcode != 0), CL_INVALID_BINARY,
-                       "External command "
-                       "(llvm-spirv --spec-const-info) failed!\n");
-
-  captured_output[captured_bytes] = 0;
-  char *lines[MAX_SPEC_CONSTANT_LINES];
-  unsigned num_lines = 0;
-  char delim[2] = {0x0A, 0x0};
-  char *token = strtok(captured_output, delim);
-  while (num_lines < MAX_SPEC_CONSTANT_LINES && token != NULL) {
-    lines[num_lines++] = strdup(token);
-    token = strtok(NULL, delim);
+  std::istringstream Info(std::string(Output, Bytes));
+  std::string Line;
+  unsigned Count = 0;
+  if (!std::getline(Info, Line) ||
+      sscanf(Line.c_str(), "Number of scalar specialization constants in the module = %u",
+             &Count) != 1 || Count > Bytes)
+    return CL_INVALID_BINARY;
+  if (Count == 0)
+    return CL_SUCCESS;
+  if (!allocateSpecConstants(Program, Count))
+    return CL_OUT_OF_HOST_MEMORY;
+  for (unsigned I = 0; I < Count; ++I) {
+    unsigned Id = 0;
+    unsigned Size = 0;
+    if (!std::getline(Info, Line) ||
+        sscanf(Line.c_str(), "Spec const id = %u, size in bytes = %u", &Id, &Size) != 2 ||
+        Size == 0 || Size > sizeof(*Program->spec_const_values))
+      return CL_INVALID_BINARY;
+    Program->spec_const_ids[I] = Id;
+    Program->spec_const_sizes[I] = Size;
   }
-  POCL_GOTO_ERROR_ON((num_lines == 0 || num_lines >= MAX_SPEC_CONSTANT_LINES),
-                     CL_INVALID_BINARY, "Can't parse output from llvm-spirv\n");
-
-  errcode = sscanf(
-      lines[0], "Number of scalar specialization constants in the module = %u",
-      &num_const);
-  POCL_GOTO_ERROR_ON((errcode < 1 || num_const > num_lines), CL_INVALID_BINARY,
-                     "Can't parse first line of output");
-
-  program->num_spec_consts = num_const;
-  if (num_const > 0) {
-    program->spec_const_ids = (cl_uint *)calloc(num_const, sizeof(cl_uint));
-    program->spec_const_sizes = (cl_uint *)calloc(num_const, sizeof(cl_uint));
-    program->spec_const_values =
-        (uint64_t *)calloc(num_const, sizeof(uint64_t));
-    program->spec_const_is_set = (char *)calloc(num_const, sizeof(char));
-    for (unsigned i = 0; i < program->num_spec_consts; ++i) {
-      unsigned spec_id, spec_size;
-      int r = sscanf(lines[i + 1], "Spec const id = %u, size in bytes = %u",
-                     &spec_id, &spec_size);
-      POCL_GOTO_ERROR_ON((r < 2), CL_INVALID_BINARY,
-                         "Can't parse %u-th line of output:\n%s\n", i + 1,
-                         lines[i + 1]);
-      program->spec_const_ids[i] = spec_id;
-      program->spec_const_sizes[i] = spec_size;
-      program->spec_const_values[i] = 0;
-      program->spec_const_is_set[i] = CL_FALSE;
-    }
-  }
-  errcode = CL_SUCCESS;
-ERROR:
-  for (unsigned i = 0; i < num_lines; ++i)
-    free(lines[i]);
-  if (errcode != CL_SUCCESS) {
-    program->num_spec_consts = 0;
-  }
-  return errcode;
+  return CL_SUCCESS;
 }
 
 #else

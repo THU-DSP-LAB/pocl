@@ -1834,63 +1834,52 @@ pocl_update_event_complete (const char *func, unsigned line,
 #define ShaderExecModel 0x1
 
 #define OpMemoryModel 0x0003000e
-#define MemModelOpenCL 2
 #define Physical64 2
+#define SPIRV_HEADER_WORDS 5
 
-/* exec_model is mandatory, addr_bits is optional & only used for
- * KernelExecModel */
-static int
-bitcode_is_spirv_execmodel (const char *bitcode,
-                            size_t size,
-                            uint32_t exec_model,
-                            uint32_t addr_bits)
+struct spirv_requirements
 {
-  const uint32_t *bc32 = (const uint32_t *)bitcode;
-  unsigned location = 0;
-  uint32_t header_magic = htole32 (bc32[location++]);
+  uint32_t execution_model;
+  uint32_t address_bits;
+};
 
-  if ((size < 20) || (header_magic != SPIRV_MAGIC))
+static uint32_t
+read_spirv_word (const char *bitcode, size_t index)
+{
+  uint32_t word;
+  memcpy (&word, bitcode + index * sizeof (word), sizeof (word));
+  return le32toh (word);
+}
+
+static int
+bitcode_is_spirv_execmodel (const char *bitcode, size_t size,
+                           struct spirv_requirements required)
+{
+  const size_t words = size / sizeof (uint32_t);
+  if (!bitcode || words < SPIRV_HEADER_WORDS || size % sizeof (uint32_t)
+      || read_spirv_word (bitcode, 0) != SPIRV_MAGIC)
     return 0;
 
-  /* skip version, generator, bound, schema */
-  location += 4;
-  int matches_exec_model = 0, matches_addr_bits = 0;
-  uint32_t value, instruction;
-  /* every opcapab is followed by one value */
-  instruction = htole32 (bc32[location++]);
-  value = htole32 (bc32[location++]);
-  while (instruction == OpCapab && location < (size / 4))
+  int model_matches = 0;
+  int size_matches = required.address_bits == 0;
+  for (size_t location = SPIRV_HEADER_WORDS; location < words;)
     {
-      if (value == exec_model)
-        matches_exec_model = 1;
-      instruction = htole32 (bc32[location++]);
-      value = htole32 (bc32[location++]);
-    }
-  if (!matches_exec_model)
-    return 0;
-
-  if (addr_bits == 0 || exec_model != KernelExecModel)
-    return matches_exec_model;
-  else
-    {
-      /* for Kernel exec model, check also addressing bits */
-      location -= 2; /* undo last assignment from while loop */
-      while (location < (size / 4))
+      uint32_t instruction = read_spirv_word (bitcode, location);
+      uint32_t count = instruction >> 16;
+      if (count == 0 || count > words - location)
+        return 0;
+      if (instruction == OpCapab
+          && read_spirv_word (bitcode, location + 1) == required.execution_model)
+        model_matches = 1;
+      if (instruction == OpMemoryModel && required.address_bits != 0)
         {
-          instruction = htole32 (bc32[location]);
-          unsigned word_count = instruction >> 16;
-          assert (instruction != OpCapab);
-          if (instruction == OpMemoryModel)
-            {
-              value = htole32 (bc32[location + 1]);
-              uint32_t spirv_addr_bits = (value == Physical64) ? 64 : 32;
-              matches_addr_bits = spirv_addr_bits == addr_bits;
-              break;
-            }
-          location += word_count;
+          uint32_t addressing = read_spirv_word (bitcode, location + 1);
+          uint32_t pointer_bits = addressing == Physical64 ? 64 : 32;
+          size_matches = pointer_bits == required.address_bits;
         }
+      location += count;
     }
-  return matches_exec_model && matches_addr_bits;
+  return model_matches && size_matches;
 }
 
 int
@@ -1898,14 +1887,15 @@ pocl_bitcode_is_spirv_execmodel_kernel (const char *bitcode,
                                         size_t size,
                                         cl_uint addr_bits)
 {
-  return bitcode_is_spirv_execmodel (bitcode, size, KernelExecModel,
-                                     addr_bits);
+  return bitcode_is_spirv_execmodel (
+      bitcode, size, (struct spirv_requirements){ KernelExecModel, addr_bits });
 }
 
 int
 pocl_bitcode_is_spirv_execmodel_shader (const char *bitcode, size_t size)
 {
-  return bitcode_is_spirv_execmodel (bitcode, size, ShaderExecModel, 0);
+  return bitcode_is_spirv_execmodel (
+      bitcode, size, (struct spirv_requirements){ ShaderExecModel, 0 });
 }
 
 int

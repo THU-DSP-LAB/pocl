@@ -518,6 +518,14 @@ build_program_compute_hash (cl_program program, unsigned device_i,
 #endif
 
 #ifdef ENABLE_SPIRV
+#if defined(HAVE_LLVM_SPIRV) && !defined(HAVE_LLVM_SPIRV_LIB)
+    if (program->program_il)
+      {
+        const char *translator = pocl_get_path ("LLVM_SPIRV", LLVM_SPIRV);
+        pocl_SHA1_Update (&hash_ctx, (const uint8_t *)translator,
+                          strlen (translator) + 1);
+      }
+#endif
     for (size_t i = 0; i < program->num_spec_consts; ++i)
       {
         if (program->spec_const_is_set[i])

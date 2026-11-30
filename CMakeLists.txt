@@ -2317,9 +2317,13 @@ if(ENABLE_CUDA)
       __opencl_c_work_group_collective_functions")
   endif()
 
-  if(ENABLE_SPIRV AND NOT GPIDL_CUDA_FUNCTIONAL_MODEL)
+  if(ENABLE_SPIRV)
     set(CUDA_DEVICE_EXTENSIONS
       "${CUDA_DEVICE_EXTENSIONS} cl_khr_il_program")
+    if(GPIDL_CUDA_FUNCTIONAL_MODEL)
+      string(APPEND CUDA_DEVICE_EXTENSIONS
+        " cl_khr_expect_assume cl_khr_spirv_no_integer_wrap_decoration cl_khr_spirv_linkonce_odr cl_khr_spirv_queries")
+    endif()
   endif()
 
   if(GPIDL_EXPERIMENTAL_CUDA_GENERIC_AS)

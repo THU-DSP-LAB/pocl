@@ -985,8 +985,8 @@ private:
       SPIRVinst Inst(InStream + I);
       InstSize = Inst.size();
 
-      if (InstSize == 0) {
-        logError("SPIR-V parser: zero sized instruction\n");
+      if (InstSize == 0 || InstSize > NumWords - I) {
+        logError("SPIR-V parser: instruction length exceeds stream bounds\n");
         return false;
       }
 

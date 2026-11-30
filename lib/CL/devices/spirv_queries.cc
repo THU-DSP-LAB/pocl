@@ -31,6 +31,14 @@
 extern "C" {
 #endif
 
+static bool has_spirv_version(cl_device_id dev, cl_version version) {
+  for (size_t index = 0; index < dev->num_ils_with_version; ++index)
+    if (dev->ils_with_version[index].version == version &&
+        strcmp(dev->ils_with_version[index].name, "SPIR-V") == 0)
+      return true;
+  return false;
+}
+
 void pocl_setup_spirv_queries(cl_device_id dev) {
   if (dev->num_ils_with_version == 0)
     return;
@@ -88,12 +96,14 @@ void pocl_setup_spirv_queries(cl_device_id dev) {
     SpirvCapabilities.push_back(static_cast<cl_uint>(spv::Capability::Pipes));
   }
 
-  if (dev->max_num_sub_groups != 0) {
+  if (dev->max_num_sub_groups != 0 &&
+      has_spirv_version(dev, CL_MAKE_VERSION(1, 1, 0))) {
     SpirvCapabilities.push_back(
         static_cast<cl_uint>(spv::Capability::SubgroupDispatch));
   }
 
   if (strstr(dev->extensions, "cl_khr_expect_assume")) {
+    SpirvExtensions.push_back("SPV_KHR_expect_assume");
     SpirvCapabilities.push_back(
         static_cast<cl_uint>(spv::Capability::ExpectAssumeKHR));
   }

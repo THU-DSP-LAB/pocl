@@ -156,6 +156,9 @@ POname(clGetProgramInfo)(cl_program program,
 
   case CL_PROGRAM_IL:
     {
+      POCL_MSG_PRINT_LLVM ("Query CL_PROGRAM_IL for program %" PRId64
+                           " size=%zu\n",
+                           program->id, program->program_il_size);
       POCL_RETURN_GETINFO_INNER (
           program->program_il_size,
           memcpy (param_value, program->program_il, program->program_il_size));

@@ -136,6 +136,8 @@ POname(clCreateKernel)(cl_program program,
   errcode = CL_SUCCESS;
 
   POCL_MSG_PRINT_GENERAL ("Created Kernel %s (%p)\n", kernel->name, kernel);
+  POCL_MSG_PRINT_LLVM ("Kernel %s belongs to program %" PRId64 "\n",
+                      kernel->name, program->id);
   goto EXIT_NO_ERROR;
 
 ERROR:

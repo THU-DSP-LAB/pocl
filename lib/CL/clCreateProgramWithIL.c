@@ -59,8 +59,10 @@ CL_API_SUFFIX__VERSION_2_1
   */
 #if !defined(ENABLE_SPIRV) && !defined(ENABLE_VULKAN)
   POCL_GOTO_ERROR_ON (1, CL_INVALID_OPERATION,
-    "This build of PoCL was built withoun any SPIR-V support.\n");
+    "This build of PoCL was built without any SPIR-V support.\n");
 #else
+
+  POCL_GOTO_ERROR_COND ((length % sizeof (uint32_t) != 0), CL_INVALID_VALUE);
 
   int is_spirv = 0;
   int is_spirv_kernel
@@ -110,27 +112,33 @@ CL_API_SUFFIX__VERSION_2_1
   /* save the IL into cl_program, and find out spec constants */
 
   program->program_il = (char *)malloc (length);
+  POCL_GOTO_ERROR_COND ((program->program_il == NULL), CL_OUT_OF_HOST_MEMORY);
   memcpy (program->program_il, il, length);
   program->program_il_size = length;
 #ifdef ENABLE_SPIRV
-  /* this might change the size */
-  pocl_preprocess_spirv_input (program);
-#endif
-
-  errcode = pocl_cache_write_spirv (program_bc_spirv,
-                                    program->program_il,
-                                    program->program_il_size);
-
-#ifdef ENABLE_SPIRV
-  pocl_get_program_spec_constants (program, program_bc_spirv,
-                                   program->program_il,
-                                   program->program_il_size);
-
+  POCL_GOTO_ERROR_ON (
+      pocl_cache_write_spirv (program_bc_spirv, program->program_il, length),
+      CL_OUT_OF_RESOURCES, "Could not write SPIR-V input\n");
+  errcode = pocl_get_program_spec_constants (program, program_bc_spirv,
+                                            program->program_il, length);
+  if (errcode != CL_SUCCESS)
+    {
+      if (errcode == CL_INVALID_BINARY)
+        errcode = CL_INVALID_VALUE;
+      goto ERROR;
+    }
+  POCL_MSG_PRINT_LLVM ("Created IL program %" PRId64 " from %s\n",
+                       program->id, program_bc_spirv);
 #endif
 
 #endif
 
 ERROR:
+  if (errcode != CL_SUCCESS && program)
+    {
+      POname (clReleaseProgram) (program);
+      program = NULL;
+    }
   if (errcode_ret)
     *errcode_ret = errcode;
   if (pocl_get_bool_option("POCL_LEAVE_KERNEL_COMPILER_TEMP_FILES", 0) == 0)

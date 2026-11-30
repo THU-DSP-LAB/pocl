@@ -356,7 +356,15 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
 #endif
 
 #ifdef ENABLE_SPIRV
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+  dev->supported_spir_v_versions = "SPIR-V_1.0 SPIR-V_1.1 SPIR-V_1.2 SPIR-V_1.3";
+  dev->supported_spirv_extensions
+      = "+SPV_KHR_expect_assume,+SPV_KHR_no_integer_wrap_decoration,"
+        "+SPV_KHR_linkonce_odr,+SPV_KHR_bit_instructions,"
+        "+SPV_KHR_integer_dot_product,+SPV_KHR_subgroup_rotate";
+#else
   dev->supported_spir_v_versions = "SPIR-V_1.0";
+#endif
 #endif
 
   /* OpenCL 3.0 properties */

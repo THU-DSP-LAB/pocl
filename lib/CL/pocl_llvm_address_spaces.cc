@@ -2,6 +2,10 @@
 IGNORE_COMPILER_WARNING("-Wunused-parameter")
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/ADT/STLExtras.h>
+#include <llvm/IR/InstIterator.h>
+#include <llvm/IR/Instructions.h>
+#include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/GlobalVariable.h>
 #include <llvm/IR/Module.h>
@@ -16,8 +20,8 @@ namespace {
 
 class AddressSpaceTypeRemapper final : public llvm::ValueMapTypeRemapper {
 public:
-  AddressSpaceTypeRemapper(unsigned Source, unsigned Target)
-      : Source(Source), Target(Target) {}
+  explicit AddressSpaceTypeRemapper(llvm::ArrayRef<PoclAddressSpaceMapping> Mappings)
+      : Mappings(Mappings) {}
 
   llvm::Type *remapType(llvm::Type *Type) override {
     auto Cached = Cache.find(Type);
@@ -50,9 +54,12 @@ private:
   }
 
   llvm::Type *remapPointer(llvm::PointerType *Pointer) const {
-    if (Pointer->getAddressSpace() != Source)
+    auto Mapping = llvm::find_if(Mappings, [Pointer](const auto &Entry) {
+      return Entry.first == Pointer->getAddressSpace();
+    });
+    if (Mapping == Mappings.end())
       return Pointer;
-    return llvm::PointerType::get(Pointer->getContext(), Target);
+    return llvm::PointerType::get(Pointer->getContext(), Mapping->second);
   }
 
   llvm::Type *remapFunction(llvm::FunctionType *Function) {
@@ -87,8 +94,7 @@ private:
     return Mapped;
   }
 
-  const unsigned Source;
-  const unsigned Target;
+  const llvm::ArrayRef<PoclAddressSpaceMapping> Mappings;
   llvm::DenseMap<llvm::Type *, llvm::Type *> Cache;
 };
 
@@ -190,11 +196,38 @@ void replaceOriginals(llvm::ArrayRef<FunctionPair> Functions,
   }
 }
 
+void remangleIntrinsics(llvm::Module &Module) {
+  llvm::SmallVector<llvm::Function *, 16> Intrinsics;
+  for (llvm::Function &Function : Module)
+    if (Function.getIntrinsicID() != llvm::Intrinsic::not_intrinsic)
+      Intrinsics.push_back(&Function);
+
+  for (llvm::Function *Function : Intrinsics) {
+    if (auto Replacement = llvm::Intrinsic::remangleIntrinsicFunction(Function)) {
+      Function->replaceAllUsesWith(*Replacement);
+      Function->eraseFromParent();
+    }
+  }
+}
+
+void foldIdentityCasts(llvm::Function &Function) {
+  for (auto &Instruction : llvm::make_early_inc_range(llvm::instructions(Function))) {
+    auto *Cast = llvm::dyn_cast<llvm::AddrSpaceCastInst>(&Instruction);
+    if (!Cast || Cast->getSrcTy() != Cast->getDestTy())
+      continue;
+    Cast->replaceAllUsesWith(Cast->getOperand(0));
+    Cast->eraseFromParent();
+  }
+}
+
 } // namespace
 
-bool pocl_llvm_remap_address_space(llvm::Module &Module, unsigned Source,
-                                  unsigned Target, std::string &Error) {
-  if (Source == Target)
+bool pocl_llvm_remap_address_spaces(
+    llvm::Module &Module, llvm::ArrayRef<PoclAddressSpaceMapping> Mappings,
+    std::string &Error) {
+  if (llvm::all_of(Mappings, [](const auto &Entry) {
+        return Entry.first == Entry.second;
+      }))
     return false;
   if (!Module.alias_empty() || !Module.ifunc_empty()) {
     Error.append("SPIR-V address-space remapping does not support aliases or "
@@ -202,7 +235,7 @@ bool pocl_llvm_remap_address_space(llvm::Module &Module, unsigned Source,
     return true;
   }
 
-  AddressSpaceTypeRemapper TypeMapper(Source, Target);
+  AddressSpaceTypeRemapper TypeMapper(Mappings);
   llvm::ValueToValueMapTy GlobalMap;
   llvm::SmallVector<GlobalPair, 16> Globals;
   llvm::SmallVector<FunctionPair, 32> Functions;
@@ -229,6 +262,9 @@ bool pocl_llvm_remap_address_space(llvm::Module &Module, unsigned Source,
   cloneFunctions(Functions, GlobalMap, TypeMapper);
   remapNamedMetadata(Module, GlobalMap, TypeMapper);
   replaceOriginals(Functions, Globals);
+  remangleIntrinsics(Module);
+  for (llvm::Function &Function : Module)
+    foldIdentityCasts(Function);
 
   llvm::raw_string_ostream Stream(Error);
   return llvm::verifyModule(Module, &Stream);

@@ -247,63 +247,70 @@ ERROR:
   return -1;
 }
 
-/* Atomic write - with rename() */
+static int
+write_complete_file (int fd, const char *content, size_t size)
+{
+  size_t written = 0;
+  int error = 0;
+  while (written < size)
+    {
+      ssize_t result = write (fd, content + written, size - written);
+      if (result < 0 && errno == EINTR)
+        continue;
+      if (result <= 0)
+        {
+          error = result < 0 ? errno : EIO;
+          break;
+        }
+      written += (size_t)result;
+    }
+
+#ifdef HAVE_FDATASYNC
+  if (!error && fdatasync (fd) != 0)
+    error = errno;
+#elif defined(HAVE_FSYNC)
+  if (!error && fsync (fd) != 0)
+    error = errno;
+#endif
+
+  if (close (fd) != 0 && !error)
+    error = errno;
+  return error;
+}
+
+/* A cache entry becomes visible only after complete write, sync and close. */
 int
 pocl_write_file (const char *path, const char *content, uint64_t count,
                  int append)
 {
-  assert(path);
-  assert(content);
-  char path2[POCL_MAX_PATHNAME_LENGTH];
-  int err, fd = -1;
-
+  assert (path);
+  assert (content);
+  char temporary[POCL_MAX_PATHNAME_LENGTH];
+  int fd = -1;
+  int error;
   if (append)
     {
       fd = open (path, O_RDWR | O_APPEND | O_CREAT, 0660);
-      err = fd < 0;
+      error = fd < 0 ? errno : 0;
     }
   else
+    error = pocl_mk_tempname (temporary, path, ".temp", &fd);
+  if (error)
     {
-      err = pocl_mk_tempname (path2, path, ".temp", &fd);
+      POCL_MSG_ERR ("open(%s) failed: %d\n", path, error);
+      return error;
     }
 
-  if (err)
+  error = write_complete_file (fd, content, (size_t)count);
+  if (!error && !append && pocl_rename (temporary, path) != 0)
+    error = errno;
+  if (error)
     {
-      POCL_MSG_ERR ("open(%s) failed\n", path);
-      return -1;
+      POCL_MSG_ERR ("could not publish output %s: %d\n", path, error);
+      if (!append && pocl_remove (temporary) != 0)
+        POCL_MSG_ERR ("could not remove incomplete output %s\n", temporary);
     }
-
-  ssize_t res = write (fd, content, (size_t)count);
-  if (res < 0 || (size_t)res < (size_t)count)
-    {
-      POCL_MSG_ERR ("write(%s) failed\n", path);
-      close (fd);
-      return -1;
-    }
-
-#ifdef HAVE_FDATASYNC
-  if (fdatasync (fd))
-    {
-      POCL_MSG_ERR ("fdatasync() failed\n");
-      close (fd);
-      return errno;
-    }
-#elif defined(HAVE_FSYNC)
-  if (fsync (fd))
-    {
-      POCL_MSG_ERR ("fsync() failed\n");
-      close (fd);
-      return errno;
-    }
-#endif
-
-  if (close (fd) < 0)
-    return errno;
-
-  if (append)
-    return 0;
-  else
-    return pocl_rename (path2, path);
+  return error;
 }
 
 /****************************************************************************/
@@ -407,46 +414,25 @@ pocl_write_tempfile (char *output_path,
   assert (suffix);
   assert (content);
 
-  int fd = -1, err = 0;
-
-  err = pocl_mk_tempname (output_path, prefix, suffix, &fd);
-  if (err)
+  int fd = -1;
+  int error = pocl_mk_tempname (output_path, prefix, suffix, &fd);
+  if (error)
     {
-      POCL_MSG_ERR ("pocl_mk_tempname() failed\n");
-      return err;
+      POCL_MSG_ERR ("pocl_mk_tempname() failed: %d\n", error);
+      output_path[0] = 0;
+      return error;
     }
 
-  size_t bytes = count;
-  ssize_t res;
-  while (bytes > 0)
+  error = write_complete_file (fd, content, (size_t)count);
+  if (error)
     {
-      res = write (fd, content, bytes);
-      if (res < 0)
-        {
-          POCL_MSG_ERR ("write(%s) failed\n", output_path);
-          return errno;
-        }
-      else
-        {
-          bytes -= res;
-          content += res;
-        }
+      POCL_MSG_ERR ("could not write temporary file %s: %d\n", output_path,
+                    error);
+      if (pocl_remove (output_path) != 0)
+        POCL_MSG_ERR ("could not remove incomplete output %s\n", output_path);
+      output_path[0] = 0;
     }
-
-#ifdef HAVE_FDATASYNC
-  if (fdatasync (fd))
-    {
-      POCL_MSG_ERR ("fdatasync() failed\n");
-      return errno;
-    }
-#elif defined(HAVE_FSYNC)
-  if (fsync (fd))
-    return errno;
-#endif
-
-  err = close (fd);
-
-  return err ? -2 : 0;
+  return error;
 }
 
 char *

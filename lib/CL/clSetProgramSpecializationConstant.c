@@ -51,8 +51,6 @@ POname(clSetProgramSpecializationConstant)
 
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (program)), CL_INVALID_PROGRAM);
 
-  assert (program->num_devices != 0);
-
   POCL_RETURN_ERROR_ON ((!program_has_il_capable_device (program)),
                         CL_INVALID_OPERATION,
                         "No device associated with the program supports IL\n");
@@ -61,24 +59,29 @@ POname(clSetProgramSpecializationConstant)
       (program->program_il == NULL || program->program_il_size == 0),
       CL_INVALID_PROGRAM, "The program does not contain IL\n");
 
+  POCL_RETURN_ERROR_COND ((spec_value == NULL), CL_INVALID_VALUE);
+
+  cl_int error = CL_INVALID_SPEC_ID;
+  POCL_LOCK_OBJ (program);
   for (unsigned i = 0; i < program->num_spec_consts; ++i)
     {
       if (program->spec_const_ids[i] == spec_id)
         {
-          POCL_RETURN_ERROR_ON ((program->spec_const_sizes[i] != spec_size),
-                                CL_INVALID_VALUE,
-                                "Given spec constant size (%zu)"
-                                "doesn't match the expected (%u)\n",
-                                spec_size, program->spec_const_sizes[i]);
-          program->spec_const_values[i] = 0;
-          memcpy ((char *)&program->spec_const_values[i], spec_value,
-                  spec_size);
+          if (program->spec_const_sizes[i] != spec_size)
+            {
+              error = CL_INVALID_VALUE;
+              break;
+            }
+          uint64_t value = 0;
+          memcpy (&value, spec_value, spec_size);
+          program->spec_const_values[i] = value;
           program->spec_const_is_set[i] = CL_TRUE;
-          return CL_SUCCESS;
+          error = CL_SUCCESS;
+          break;
         }
     }
 
-  POCL_RETURN_ERROR (CL_INVALID_SPEC_ID,
-                     "Unknown specialization constant ID %u\n", spec_id);
+  POCL_UNLOCK_OBJ (program);
+  return error;
 }
 POsym (clSetProgramSpecializationConstant)
