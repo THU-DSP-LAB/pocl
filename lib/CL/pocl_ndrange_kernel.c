@@ -24,6 +24,7 @@
 
 #include "pocl_cl.h"
 #include "pocl_buffer_aliases.h"
+#include "pocl_image_util.h"
 #include "pocl_cmdbuf.h"
 #include "pocl_local_size.h"
 #include "pocl_mem_management.h"
@@ -300,6 +301,12 @@ pocl_kernel_collect_mem_objs (
           if (a->type == POCL_ARG_TYPE_IMAGE)
             {
               POCL_RETURN_ON_UNSUPPORTED_IMAGE (buf, realdev);
+              if (a->access_qualifier == CL_KERNEL_ARG_ACCESS_READ_WRITE)
+                {
+                  cl_int status = pocl_check_kernel_image_read_write (realdev, buf);
+                  if (status != CL_SUCCESS)
+                    return status;
+                }
             }
 
           if (buf)
@@ -399,6 +406,36 @@ pocl_kernel_collect_mem_objs (
     return status;
   return add_pointer_snapshot (use, kernel->bda_exec_info,
                                (pointer_resolution){ context, realdev });
+}
+
+void
+pocl_kernel_opaque_argument_refs (const _cl_command_run *run, cl_bool retain)
+{
+  const pocl_kernel_metadata_t *meta = run->kernel->meta;
+  for (unsigned i = 0; i < meta->num_args; ++i)
+    {
+      const void *value = run->arguments[i].value;
+      if (!value)
+        continue;
+      if (meta->arg_info[i].type == POCL_ARG_TYPE_SAMPLER)
+        {
+          cl_sampler sampler = *(const cl_sampler *)value;
+          if (retain)
+            POname (clRetainSampler) (sampler);
+          else
+            POname (clReleaseSampler) (sampler);
+        }
+      else if (meta->arg_info[i].type == POCL_ARG_TYPE_IMAGE)
+        {
+          cl_mem image = *(const cl_mem *)value;
+          if (!IS_IMAGE1D_BUFFER (image))
+            continue;
+          if (retain)
+            POname (clRetainMemObject) (image);
+          else
+            POname (clReleaseMemObject) (image);
+        }
+    }
 }
 
 cl_int
@@ -535,7 +572,6 @@ pocl_record_ndrange_kernel (cl_command_buffer_khr command_buffer,
 
   assert(cmd_ptr);
   _cl_command_node *cmd = *cmd_ptr;
-  pocl_retain_kernel_samplers (cmd);
 
   errcode = pocl_cmdbuf_record_command (command_buffer, cmd, sync_point_p);
   if (errcode != CL_SUCCESS)
@@ -687,6 +723,8 @@ pocl_ndrange_kernel_common (cl_command_buffer_khr command_buffer,
   if (errcode != CL_SUCCESS)
     goto ERROR;
 
+  pocl_kernel_opaque_argument_refs (&c->command.run, CL_TRUE);
+  c->command.run.owns_opaque_argument_refs = CL_TRUE;
   return CL_SUCCESS;
 
 ERROR:

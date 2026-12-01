@@ -158,8 +158,8 @@ POCL_EXPORT
 int pocl_release_mem_host_ptr (cl_mem mem);
 
 void pocl_ndrange_node_cleanup (_cl_command_node *node);
-void pocl_retain_kernel_samplers (_cl_command_node *node);
 void pocl_discard_unqueued_command (_cl_command_node *node);
+void pocl_cancel_unmap (cl_device_id dev, cl_mem backing, mem_mapping_t *mapping);
 
 /* does several sanity checks on buffer & given memory region */
 int pocl_buffer_boundcheck(cl_mem buffer, size_t offset, size_t size);

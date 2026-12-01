@@ -123,6 +123,7 @@ typedef struct mem_mapping
   cl_bool map_failed;
   cl_bool map_pending;
   cl_bool unmap_finished;
+  int command_failed;
 
   cl_map_flags map_flags;
   /* image mapping data */
@@ -218,6 +219,8 @@ typedef struct
   int force_generic_wg_func;
   /* If set to 1, disallow "small grid" WG function specialization. */
   int force_large_grid_wg_func;
+  /* The immediate command holds handles whose wrapper is not in migrations. */
+  cl_bool owns_opaque_argument_refs;
 } _cl_command_run;
 
 /* For clEnqueueCommandBufferKHR(). */
@@ -592,6 +595,9 @@ struct _cl_command_node
   /* List of buffers this command accesses, used for inserting migrations */
   pocl_buffer_migration_info *migr_infos;
 
+  /* Linear backing is used for migration, while image commands need metadata. */
+  cl_mem retained_image_wrappers[2];
+
   /* Planning ownership ends when this immediate command is enqueued. */
   pocl_buffer_migration_info *locked_buffer_roots;
 
@@ -601,7 +607,6 @@ struct _cl_command_node
   struct pocl_mutable_dispatch *mutable_dispatch;
   _cl_command_node *mutable_handle_next;
   cl_bool mutable_handle_registered;
-  cl_bool retains_kernel_samplers;
 };
 
 /**

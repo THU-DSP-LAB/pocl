@@ -99,8 +99,6 @@ pocl_prepare_mutable_dispatch (const pocl_dispatch_prepare *request,
       request->kernel, request->kernel->dyn_arguments, shape->dimensions,
       shape->offset, shape->global, shape->explicit_local ? shape->local : NULL,
       request->wait_count, NULL, NULL, request->waits, NULL, node);
-  if (status == CL_SUCCESS)
-    pocl_retain_kernel_samplers (*node);
   return status;
 }
 

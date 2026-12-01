@@ -22,6 +22,14 @@ pocl_cuda_enqueue_native_dependency (cl_event dependency, cl_command_queue queue
     data = pocl_cuda_wait_submitted_dependency (dependency);
   if (data == NULL || !POCL_ATOMIC_LOAD (data->events_ready))
     return 0;
+  if (data->submit_status != CL_SUCCESS)
+    return -1;
+  if (pocl_cuda_image_needs_host_publish (data))
+    {
+      CUresult result = cuEventSynchronize (data->end);
+      CUDA_CHECK_ABORT (result, "wait for image transfer dependencies");
+      pocl_cuda_retire_image_transfer (data);
+    }
   if (dependency->queue != queue)
     {
       CUstream stream = ((pocl_cuda_queue_data_t *)queue->data)->stream;
@@ -38,8 +46,15 @@ pocl_cuda_wait_dependencies (_cl_command_node *node, cl_command_queue queue)
   LL_FOREACH (node->sync.event.event->wait_list, dependency)
     {
       cl_event event = dependency->event;
-      if (event->status > CL_COMPLETE
-          && !pocl_cuda_enqueue_native_dependency (event, queue))
+      const cl_int status = POCL_ATOMIC_LOAD (event->status);
+      if (status < CL_COMPLETE)
+        node->sync.event.event->failed_dependency = 1;
+      if (status <= CL_COMPLETE)
+        continue;
+      const int native = pocl_cuda_enqueue_native_dependency (event, queue);
+      if (native < 0)
+        node->sync.event.event->failed_dependency = 1;
+      if (native == 0)
         POCL_ABORT ("Can't handle non-CUDA dependencies without queue threads\n");
     }
 }
@@ -78,6 +93,7 @@ pocl_cuda_submit_node (_cl_command_node *node, cl_command_queue cq, int locked)
   cl_event event = node->sync.event.event;
   cl_device_id dev = node->device;
   _cl_command_t *cmd = &node->command;
+  const pocl_cuda_image_command image_command = { stream, dev, event_data };
 
   /* If a wait-list dependency has already failed, this command must not run:
    * skip issuing any device work for it (its inputs may have been aborted), but
@@ -152,7 +168,12 @@ pocl_cuda_submit_node (_cl_command_node *node, cl_command_queue cq, int locked)
     case CL_COMMAND_UNMAP_MEM_OBJECT:
       {
         cl_mem buffer = cmd->unmap.buffer;
-        assert (buffer->is_image == CL_FALSE);
+        if (buffer->is_image)
+          {
+            event_data->submit_status
+                = pocl_cuda_submit_image (&image_command, node->type, cmd);
+            break;
+          }
         pocl_cuda_submit_unmap_mem (
           stream, &cmd->unmap.buffer->device_ptrs[dev->global_mem_id],
           cmd->unmap.mapping->offset, cmd->unmap.mapping->size,
@@ -160,9 +181,11 @@ pocl_cuda_submit_node (_cl_command_node *node, cl_command_queue cq, int locked)
         break;
       }
     case CL_COMMAND_NDRANGE_KERNEL:
-      pocl_cuda_submit_kernel (stream, node, node->device,
-                               node->sync.event.event);
-      break;
+      {
+        const pocl_cuda_launch_inputs input = { stream, node, dev, event };
+        event_data->submit_status = pocl_cuda_launch (&input);
+        break;
+      }
 
     case CL_COMMAND_MIGRATE_MEM_OBJECTS:
       switch (cmd->migrate.type)
@@ -256,11 +279,17 @@ pocl_cuda_submit_node (_cl_command_node *node, cl_command_queue cq, int locked)
     case CL_COMMAND_COPY_IMAGE_TO_BUFFER:
     case CL_COMMAND_FILL_IMAGE:
     case CL_COMMAND_MAP_IMAGE:
+      event_data->submit_status
+          = pocl_cuda_submit_image (&image_command, node->type, cmd);
+      break;
     case CL_COMMAND_NATIVE_KERNEL:
     default:
       POCL_ABORT_UNIMPLEMENTED (pocl_command_to_str (node->type));
       break;
     }
+
+  if (event->failed_dependency)
+    event_data->submit_status = CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST;
 
   /* Create and record event for command end */
   if (event_data->end == NULL)
@@ -274,5 +303,14 @@ pocl_cuda_submit_node (_cl_command_node *node, cl_command_queue cq, int locked)
   result = cuEventRecord (event_data->end, stream);
   CUDA_CHECK_ABORT (result, "cuEventRecord");
 
+  if (event_data->use_threads)
+    {
+      POCL_ATOMIC_STORE (event_data->events_ready, 1);
+      return;
+    }
+  /* An inline waiter can retire the event as soon as it becomes ready. */
+  POCL_LOCK_OBJ (event);
   POCL_ATOMIC_STORE (event_data->events_ready, 1);
+  PTHREAD_CHECK (pthread_cond_broadcast (&event_data->event_cond));
+  POCL_UNLOCK_OBJ (event);
 }

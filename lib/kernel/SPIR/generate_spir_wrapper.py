@@ -878,6 +878,9 @@ def generate_function(name, ret_type, ret_type_ext, multiAS, *args):
 			####### generate caller (SPIR wrapper function) llvm arg types
 			# get LLVM type name (e.g. <2 x i32>) for arg
 			spir_arg_type = llvm_arg_type(cast, LLVM_SPIR_AS[AS])
+			if SPIR_CALLING_ABI and cast == '11ocl_sampler':
+				# SPIR constant sampler storage maps to AS4 on NVPTX.
+				spir_arg_type = llvm_arg_type(cast, LLVM_SPIR_AS["constant"])
 			# get coerced type e.g. i64
 			coerced_arg_type = coerce_llvm_vector_type(spir_arg_type)
 			# get byval type

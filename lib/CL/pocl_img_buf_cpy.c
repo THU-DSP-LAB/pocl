@@ -23,6 +23,7 @@
 */
 
 #include "pocl_cl.h"
+#include "pocl_image_layout.h"
 #include "pocl_cmdbuf.h"
 #include "pocl_mem_management.h"
 #include "pocl_shared.h"
@@ -52,18 +53,17 @@ pocl_validate_rect_copy (cl_command_queue command_queue,
                          size_t mod_src_origin[3],
                          size_t mod_dst_origin[3])
 {
+  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (src)), CL_INVALID_MEM_OBJECT);
+  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (dst)), CL_INVALID_MEM_OBJECT);
+  POCL_RETURN_ERROR_COND ((!src_origin || !dst_origin || !region),
+                          CL_INVALID_VALUE);
   POCL_RETURN_ERROR_ON (
-      ((command_queue->context != src->context)
-       || (command_queue->context != dst->context)),
+      (command_queue->context != src->context
+       || command_queue->context != dst->context),
       CL_INVALID_CONTEXT,
       "src, dst and command_queue are not from the same context\n");
 
-  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (src)), CL_INVALID_MEM_OBJECT);
-  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (dst)), CL_INVALID_MEM_OBJECT);
-  POCL_RETURN_ERROR_COND((src_origin == NULL), CL_INVALID_VALUE);
-  POCL_RETURN_ERROR_COND((dst_origin == NULL), CL_INVALID_VALUE);
-  POCL_RETURN_ERROR_COND((region == NULL), CL_INVALID_VALUE);
-
+  pocl_image_rect src_rect, dst_rect;
   if (src_is_image)
     {
       POCL_RETURN_ERROR_ON ((!src->is_image), CL_INVALID_MEM_OBJECT,
@@ -71,17 +71,10 @@ pocl_validate_rect_copy (cl_command_queue command_queue,
       POCL_RETURN_ERROR_ON ((src->is_gl_texture), CL_INVALID_MEM_OBJECT,
                             "src is a GL texture\n");
       POCL_RETURN_ON_UNSUPPORTED_IMAGE (src, command_queue->device);
-      POCL_RETURN_ERROR_ON (((src->type == CL_MEM_OBJECT_IMAGE2D
-                              || src->type == CL_MEM_OBJECT_IMAGE1D_ARRAY)
-                             && src_origin[2] != 0),
-                            CL_INVALID_VALUE,
-                            "src_origin[2] must be 0 for 2D src_image\n");
-      POCL_RETURN_ERROR_ON (
-        ((src->type == CL_MEM_OBJECT_IMAGE1D
-          || src->type == CL_MEM_OBJECT_IMAGE1D_BUFFER)
-         && (src_origin[2] != 0 || src_origin[1] != 0)),
-        CL_INVALID_VALUE,
-        "src_origin[2] & src_origin[1] must be 0 for 1D src_image\n");
+      POCL_RETURN_ERROR_COND (
+          !pocl_image_device_rect (
+              src, (pocl_image_box){ src_origin, region }, &src_rect),
+          CL_INVALID_VALUE);
     }
   else
     {
@@ -100,17 +93,10 @@ pocl_validate_rect_copy (cl_command_queue command_queue,
       POCL_RETURN_ERROR_ON ((dst->is_gl_texture), CL_INVALID_MEM_OBJECT,
                             "dst is a GL texture\n");
       POCL_RETURN_ON_UNSUPPORTED_IMAGE (dst, command_queue->device);
-      POCL_RETURN_ERROR_ON (((dst->type == CL_MEM_OBJECT_IMAGE2D
-                              || dst->type == CL_MEM_OBJECT_IMAGE1D_ARRAY)
-                             && dst_origin[2] != 0),
-                            CL_INVALID_VALUE,
-                            "dst_origin[2] must be 0 for 2D dst_image\n");
-      POCL_RETURN_ERROR_ON (
-        ((dst->type == CL_MEM_OBJECT_IMAGE1D
-          || dst->type == CL_MEM_OBJECT_IMAGE1D_BUFFER)
-         && (dst_origin[2] != 0 || dst_origin[1] != 0)),
-        CL_INVALID_VALUE,
-        "dst_origin[2] & dst_origin[1] must be 0 for 1D dst_image\n");
+      POCL_RETURN_ERROR_COND (
+          !pocl_image_device_rect (
+              dst, (pocl_image_box){ dst_origin, region }, &dst_rect),
+          CL_INVALID_VALUE);
     }
   else
     {
@@ -128,57 +114,34 @@ pocl_validate_rect_copy (cl_command_queue command_queue,
         CL_IMAGE_FORMAT_MISMATCH, "src and dst have different image channel order\n");
       POCL_RETURN_ERROR_ON((src->image_channel_data_type != dst->image_channel_data_type),
         CL_IMAGE_FORMAT_MISMATCH, "src and dst have different image channel data type\n");
-      POCL_RETURN_ERROR_ON (((dst->type == CL_MEM_OBJECT_IMAGE2D
-                              || src->type == CL_MEM_OBJECT_IMAGE1D_ARRAY)
-                             && region[2] != 1),
-                            CL_INVALID_VALUE,
-                            "for any 2D image copy, region[2] must be 1\n");
-      POCL_RETURN_ERROR_ON (
-        ((dst->type == CL_MEM_OBJECT_IMAGE1D
-          || src->type == CL_MEM_OBJECT_IMAGE1D_BUFFER)
-         && (region[2] != 1 || region[1] != 1)),
-        CL_INVALID_VALUE,
-        "for any 1D image copy, region[2] and region[1] must be 1\n");
-   }
+    }
 
-  /* Images need to recompute the regions in bytes for checking */
-  memcpy(mod_region, region, 3*sizeof(size_t));
-  memcpy(mod_src_origin, src_origin, 3*sizeof(size_t));
-  memcpy(mod_dst_origin, dst_origin, 3*sizeof(size_t));
+  memcpy (mod_region, region, 3 * sizeof (size_t));
+  memcpy (mod_src_origin, src_origin, 3 * sizeof (size_t));
+  memcpy (mod_dst_origin, dst_origin, 3 * sizeof (size_t));
 
-  /* NOTE: 1D image array has row_pitch == slice_pitch;
-   * need to zero it for bufferbound checks.
-   */
   if (src_is_image)
     {
-      mod_region[0] *= src->image_elem_size * src->image_channels;
+      mod_region[0] = src_rect.extent.width;
       mod_src_origin[0] *= src->image_elem_size * src->image_channels;
-      *src_row_pitch = src->image_row_pitch;
-      if (src->type == CL_MEM_OBJECT_IMAGE1D_ARRAY)
-        *src_slice_pitch = 0;
-      else
-        *src_slice_pitch = src->image_slice_pitch;
+      *src_row_pitch = src_rect.pitch.row;
+      *src_slice_pitch = src_rect.pitch.slice;
     }
   if (dst_is_image)
     {
-      if (!src_is_image)
-        mod_region[0] *= dst->image_elem_size * dst->image_channels;
+      mod_region[0] = dst_rect.extent.width;
       mod_dst_origin[0] *= dst->image_elem_size * dst->image_channels;
-      *dst_row_pitch = dst->image_row_pitch;
-      if (dst->type == CL_MEM_OBJECT_IMAGE1D_ARRAY)
-        *dst_slice_pitch = 0;
-      else
-        *dst_slice_pitch = dst->image_slice_pitch;
+      *dst_row_pitch = dst_rect.pitch.row;
+      *dst_slice_pitch = dst_rect.pitch.slice;
     }
 
-  if (pocl_buffer_boundcheck_3d (src->size, mod_src_origin, mod_region,
-                                 src_row_pitch, src_slice_pitch, "src_")
-      != CL_SUCCESS)
+  if (!src_is_image && pocl_buffer_boundcheck_3d (
+          src->size, mod_src_origin, mod_region, src_row_pitch,
+          src_slice_pitch, "src_") != CL_SUCCESS)
     return CL_INVALID_VALUE;
-
-  if (pocl_buffer_boundcheck_3d (dst->size, mod_dst_origin, mod_region,
-                                 dst_row_pitch, dst_slice_pitch, "dst_")
-      != CL_SUCCESS)
+  if (!dst_is_image && pocl_buffer_boundcheck_3d (
+          dst->size, mod_dst_origin, mod_region, dst_row_pitch,
+          dst_slice_pitch, "dst_") != CL_SUCCESS)
     return CL_INVALID_VALUE;
 
   if (src == dst)
@@ -233,40 +196,49 @@ pocl_rect_copy (cl_command_buffer_khr command_buffer,
   if (errcode != CL_SUCCESS)
     return errcode;
 
-  POCL_RETURN_ERROR_ON ((dst->flags & CL_MEM_IMMUTABLE_EXT),
-                        CL_INVALID_OPERATION, "Cannot modify immutable buffer\n");
+  POCL_RETURN_ERROR_ON (
+      ((dst->flags | POCL_MEM_BS (dst)->flags) & CL_MEM_IMMUTABLE_EXT),
+      CL_INVALID_OPERATION, "Cannot modify immutable destination\n");
+  if (command_buffer != NULL
+      || !command_queue->device->ops->image_buffer_commands)
+    {
+      if (IS_IMAGE1D_BUFFER (src) && IS_IMAGE1D_BUFFER (dst))
+        {
+          src = src->buffer;
+          dst = dst->buffer;
+          /* TODO handle command buffer. */
+          return POname (clEnqueueCopyBuffer) (
+            command_queue, src, dst, mod_src_origin[0], mod_dst_origin[0],
+            mod_region[0], num_items_in_wait_list, event_wait_list, event);
+        }
+
+      if (IS_IMAGE1D_BUFFER (src))
+        {
+          src = src->buffer;
+          /* TODO handle command buffer. */
+          return POname (clEnqueueCopyBufferToImage) (
+            command_queue, src, dst, mod_src_origin[0], dst_origin, region,
+            num_items_in_wait_list, event_wait_list, event);
+        }
+
+      if (IS_IMAGE1D_BUFFER (dst))
+        {
+          dst = dst->buffer;
+          /* TODO handle command buffer. */
+          return POname (clEnqueueCopyImageToBuffer) (
+            command_queue, src, dst, src_origin, region, mod_dst_origin[0],
+            num_items_in_wait_list, event_wait_list, event);
+        }
+    }
 
   if (IS_IMAGE1D_BUFFER (src) && IS_IMAGE1D_BUFFER (dst))
     {
-      src = src->buffer;
-      dst = dst->buffer;
-      /* TODO handle command buffer. */
-      return POname (clEnqueueCopyBuffer) (
-        command_queue, src, dst, mod_src_origin[0], mod_dst_origin[0],
-        mod_region[0], num_items_in_wait_list, event_wait_list, event);
+      errcode = pocl_buffers_overlap (src->buffer, dst->buffer,
+                                      mod_src_origin[0], mod_dst_origin[0],
+                                      mod_region[0]);
+      if (errcode != CL_SUCCESS)
+        return errcode;
     }
-
-  if (IS_IMAGE1D_BUFFER (src))
-    {
-      src = src->buffer;
-      /* TODO handle command buffer. */
-      return POname (clEnqueueCopyBufferToImage) (
-        command_queue, src, dst, mod_src_origin[0], dst_origin, region,
-        num_items_in_wait_list, event_wait_list, event);
-    }
-
-  if (IS_IMAGE1D_BUFFER (dst))
-    {
-      dst = dst->buffer;
-      /* TODO handle command buffer. */
-      return POname (clEnqueueCopyImageToBuffer) (
-        command_queue, src, dst, src_origin, region, mod_dst_origin[0],
-        num_items_in_wait_list, event_wait_list, event);
-    }
-
-  cl_mem buffers[3] = { src, dst, NULL };
-  char rdonly[] = { 1, 0, 1 };
-  int n_bufs = 2;
 
   pocl_buffer_migration_info *migr_infos
     = pocl_append_unique_migration_info (NULL, src, 1);

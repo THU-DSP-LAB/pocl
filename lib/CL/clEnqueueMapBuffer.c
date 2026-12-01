@@ -24,6 +24,8 @@
 
 #include "pocl_buffer_aliases.h"
 #include "pocl_cl.h"
+#include "pocl_image_layout.h"
+#include "pocl_image_util.h"
 #include "pocl_mem_management.h"
 #include "pocl_shared.h"
 #include "pocl_util.h"
@@ -61,7 +63,8 @@ POname(clEnqueueMapBuffer)(cl_command_queue command_queue,
 
   POCL_GOTO_ON_SUB_MISALIGN (buffer, command_queue);
 
-  POCL_GOTO_ERROR_COND((size == 0), CL_INVALID_VALUE);
+  POCL_GOTO_ERROR_COND (!size || !pocl_valid_map_flags (map_flags),
+                        CL_INVALID_VALUE);
 
   POCL_GOTO_ERROR_ON((buffer->type != CL_MEM_OBJECT_BUFFER),
       CL_INVALID_MEM_OBJECT, "buffer is not a CL_MEM_OBJECT_BUFFER\n");
@@ -97,7 +100,16 @@ POname(clEnqueueMapBuffer)(cl_command_queue command_queue,
   POCL_GOTO_ERROR_COND ((mapping_info == NULL), CL_OUT_OF_HOST_MEMORY);
   pocl_mem_identifier *mem_id = &buffer->device_ptrs[device->global_mem_id];
 
+  mapping_info->map_flags = map_flags;
+  mapping_info->offset = offset;
+  mapping_info->size = size;
   POCL_LOCK_OBJ (buffer);
+  if (pocl_has_conflicting_mapping (buffer, mapping_info))
+    {
+      POCL_UNLOCK_OBJ (buffer);
+      errcode = CL_INVALID_OPERATION;
+      goto ERROR;
+    }
   /* Increment refcount, actually twice (one happens in pocl_create_command):
      one is for duration of Map command, and is implicitly decreased
      after EnqueueMap is finished; the other one is for the duration
@@ -105,10 +117,7 @@ POname(clEnqueueMapBuffer)(cl_command_queue command_queue,
   POCL_RETAIN_OBJECT_UNLOCKED (buffer);
   must_release = 1;
 
-  mapping_info->map_flags = map_flags;
   mapping_info->map_pending = buffer->mem_host_ptr_is_svm;
-  mapping_info->offset = offset;
-  mapping_info->size = size;
 
   /* Because cl_mems are per-context, PoCL delays allocation of
    * cl_mem backing memory until it knows which device will need it,

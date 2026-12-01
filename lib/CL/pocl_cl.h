@@ -678,6 +678,9 @@ struct pocl_device_ops {
    * type, which has a wait on all CQs in the context. */
   void (*usm_free_blocking) (cl_device_id dev, void *svm_ptr);
 
+  /* Can submit image commands using linear buffer storage and image metadata. */
+  cl_bool image_buffer_commands;
+
   /* The following callbacks only deal with buffers (and IMAGE1D_BUFFER which
    * is backed by a buffer), not images.  */
 
@@ -1374,7 +1377,10 @@ struct _cl_device_id {
 
   /* image formats supported by the device, per image type */
   const cl_image_format *image_formats[NUM_OPENCL_IMAGE_TYPES];
+  /* Optional explicit kernel read-write subset for each image type. */
+  const cl_image_format *image_rw_formats[NUM_OPENCL_IMAGE_TYPES];
   cl_uint num_image_formats[NUM_OPENCL_IMAGE_TYPES];
+  cl_uint num_image_rw_formats[NUM_OPENCL_IMAGE_TYPES];
 
   /* Device operations, shared among devices of the same type */
   struct pocl_device_ops *ops;
@@ -1529,11 +1535,13 @@ struct _cl_context {
   size_t max_mem_alloc_size;
 
   /* union of image formats supported by all of the devices in context,
-   * per image-type (there are 6 image types)
-     TODO the getSupportedImageFormats is supposed to also respect flags,
-     but for now we ignore that. */
+   * per image type and kernel access mode. */
   cl_image_format *image_formats[NUM_OPENCL_IMAGE_TYPES];
+  cl_image_format *image_rw_formats[NUM_OPENCL_IMAGE_TYPES];
+  cl_image_format *image_read_write_mem_formats[NUM_OPENCL_IMAGE_TYPES];
   cl_uint num_image_formats[NUM_OPENCL_IMAGE_TYPES];
+  cl_uint num_image_rw_formats[NUM_OPENCL_IMAGE_TYPES];
+  cl_uint num_image_read_write_mem_formats[NUM_OPENCL_IMAGE_TYPES];
 
   /* The device that should allocate SVM (might be == host)
    * NULL if none of devices in the context is SVM capable */

@@ -23,6 +23,7 @@
 */
 #include "pocl_cl.h"
 #include "pocl_image_util.h"
+#include "pocl_image_layout.h"
 #include "pocl_mem_management.h"
 #include "pocl_util.h"
 #include "utlist.h"
@@ -51,6 +52,8 @@ CL_API_SUFFIX__VERSION_1_0
   mem_mapping_t *mapping_info = NULL;
   /* need to release the memobject before returning? */
   int must_release = 0;
+  cl_event blocking_event = NULL;
+  cl_mem backing = NULL;
 
   POCL_GOTO_ERROR_COND ((!IS_CL_OBJECT_VALID (command_queue)),
                         CL_INVALID_COMMAND_QUEUE);
@@ -65,15 +68,6 @@ CL_API_SUFFIX__VERSION_1_0
   POCL_GOTO_ERROR_ON((command_queue->context != image->context),
     CL_INVALID_CONTEXT, "image and command_queue are not from the same context\n");
 
-  if (IS_IMAGE1D_BUFFER (image))
-    {
-      IMAGE1D_ORIG_REG_TO_BYTES (image, origin, region)
-      return POname (clEnqueueMapBuffer) (
-          command_queue, image->buffer, blocking_map, map_flags, i1d_origin[0],
-          i1d_region[0], num_events_in_wait_list, event_wait_list, event,
-          errcode_ret);
-    }
-
   POCL_GOTO_ERROR_ON ((!image->is_image), CL_INVALID_MEM_OBJECT,
                       "image argument is not an image\n");
   POCL_GOTO_ERROR_ON ((image->is_gl_texture), CL_INVALID_MEM_OBJECT,
@@ -86,11 +80,13 @@ CL_API_SUFFIX__VERSION_1_0
   if (errcode != CL_SUCCESS)
     goto ERROR;
 
-  POCL_GOTO_ERROR_COND((image_row_pitch == NULL), CL_INVALID_VALUE);
+  POCL_GOTO_ERROR_COND (!image_row_pitch || !pocl_valid_map_flags (map_flags),
+                        CL_INVALID_VALUE);
 
-  errcode = pocl_check_image_origin_region(image, origin, region);
-  if (errcode != CL_SUCCESS)
-    goto ERROR;
+  pocl_image_rect rect;
+  POCL_GOTO_ERROR_ON (
+      !pocl_image_device_rect (image, (pocl_image_box){ origin, region }, &rect),
+      CL_INVALID_VALUE, "Invalid image mapping region\n");
 
   POCL_GOTO_ERROR_ON((image_slice_pitch == NULL &&
       (image->type == CL_MEM_OBJECT_IMAGE3D || 
@@ -115,73 +111,75 @@ CL_API_SUFFIX__VERSION_1_0
       CL_INVALID_OPERATION);
 
   POCL_GOTO_ERROR_COND (
-      ((map_flags & CL_MAP_WRITE)
-       && (image->flags & (CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_NO_ACCESS))),
+      ((map_flags & (CL_MAP_WRITE | CL_MAP_WRITE_INVALIDATE_REGION))
+       && (((image->flags | POCL_MEM_BS (image)->flags) & CL_MEM_IMMUTABLE_EXT)
+           || (image->flags & (CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_NO_ACCESS)))),
       CL_INVALID_OPERATION);
 
-  mapping_info = (mem_mapping_t*) calloc (1, sizeof (mem_mapping_t));
-  POCL_GOTO_ERROR_COND ((mapping_info == NULL), CL_OUT_OF_HOST_MEMORY);
-  pocl_mem_identifier *mem_id = &image->device_ptrs[device->global_mem_id];
+  if (IS_IMAGE1D_BUFFER (image) && !device->ops->image_buffer_commands)
+    {
+      void *mapped = POname (clEnqueueMapBuffer) (
+          command_queue, image->buffer, blocking_map, map_flags, rect.offset,
+          rect.span, num_events_in_wait_list, event_wait_list, event,
+          errcode_ret);
+      if (mapped)
+        {
+          *image_row_pitch = image->image_row_pitch;
+          if (image_slice_pitch)
+            *image_slice_pitch = 0;
+        }
+      return mapped;
+    }
 
-  POCL_LOCK_OBJ (image);
-  /* increment refcount, actually twice (one happens in pocl_create_command):
-     one is for duration of Map command, and is implicitly decreased
-     after EnqueueMap is finished; the other one is for the duration
-     of mapping, and is decreased by UnMap. */
-  POCL_RETAIN_OBJECT_UNLOCKED (image);
-  must_release = 1;
-
-  *image_row_pitch = image->image_row_pitch;
-  if (image_slice_pitch)
-    *image_slice_pitch = image->image_slice_pitch;
+  backing = POCL_MEM_BS (image);
+  mapping_info = calloc (1, sizeof (*mapping_info));
+  POCL_GOTO_ERROR_COND (!mapping_info, CL_OUT_OF_HOST_MEMORY);
+  pocl_mem_identifier *mem_id = &backing->device_ptrs[device->global_mem_id];
 
   mapping_info->map_flags = map_flags;
-  mapping_info->origin[0] = origin[0];
-  mapping_info->origin[1] = origin[1];
-  mapping_info->origin[2] = origin[2];
-  mapping_info->region[0] = region[0];
-  mapping_info->region[1] = region[1];
-  mapping_info->region[2] = region[2];
+  mapping_info->map_pending = CL_TRUE;
+  memcpy (mapping_info->origin, origin, sizeof (mapping_info->origin));
+  memcpy (mapping_info->region, region, sizeof (mapping_info->region));
   mapping_info->row_pitch = image->image_row_pitch;
   mapping_info->slice_pitch = image->image_slice_pitch;
+  mapping_info->offset = rect.offset;
+  mapping_info->size = rect.span;
 
-  size_t px = image->image_elem_size * image->image_channels;
-  size_t start_offset = origin[2] * mapping_info->slice_pitch
-                        + origin[1] * mapping_info->row_pitch + origin[0] * px;
-  size_t end_offset
-      = px * (origin[0] + region[0] - 1)
-        + mapping_info->row_pitch * (origin[1] + region[1] - 1)
-        + mapping_info->slice_pitch * (origin[2] + region[2] - 1);
-
-  mapping_info->offset = start_offset;
-  assert (start_offset <= image->size);
-  assert (start_offset <= end_offset);
-  mapping_info->size = end_offset + 1 - start_offset;
+  POCL_LOCK_OBJ (backing);
+  if (pocl_has_conflicting_mapping (backing, mapping_info))
+    {
+      POCL_UNLOCK_OBJ (backing);
+      errcode = CL_INVALID_OPERATION;
+      goto ERROR;
+    }
+  /* The mapping outlives its command and retains the storage until unmap. */
+  POCL_RETAIN_OBJECT_UNLOCKED (backing);
+  must_release = 1;
 
   /* because cl_mems are per-context, PoCL delays allocation of
    * cl_mem backing memory until it knows which device will need it,
    * so the cl_mem might not yet be allocated on this device. However,
    * some drivers can avoid unnecessary host memory usage if we
    * allocate it now. We can assume it will be used on this device. */
-  pocl_mem_identifier *p = &image->device_ptrs[device->global_mem_id];
-  if (p->mem_ptr == NULL)
-    errcode = device->ops->alloc_mem_obj (device, image, NULL);
+  if (mem_id->mem_ptr == NULL)
+    errcode = device->ops->alloc_mem_obj (device, backing, NULL);
 
   if (errcode == CL_SUCCESS)
-    errcode = device->ops->get_mapping_ptr (device->data, mem_id, image,
+    errcode = device->ops->get_mapping_ptr (device->data, mem_id, backing,
                                             mapping_info);
-  DL_APPEND (image->mappings, mapping_info);
-  ++image->map_count;
-  POCL_UNLOCK_OBJ (image);
+  DL_APPEND (backing->mappings, mapping_info);
+  ++backing->map_count;
+  POCL_UNLOCK_OBJ (backing);
 
   if (errcode != CL_SUCCESS)
     goto ERROR;
 
-  char rdonly = (map_flags & CL_MAP_READ);
+  char rdonly = map_flags == CL_MAP_READ;
 
   errcode = pocl_create_command (
-    &cmd, command_queue, CL_COMMAND_MAP_IMAGE, event, num_events_in_wait_list,
-    event_wait_list, pocl_append_unique_migration_info (NULL, image, rdonly));
+    &cmd, command_queue, CL_COMMAND_MAP_IMAGE,
+    blocking_map ? &blocking_event : event, num_events_in_wait_list,
+    event_wait_list, pocl_append_unique_migration_info (NULL, backing, rdonly));
   if (errcode != CL_SUCCESS)
     goto ERROR;
 
@@ -192,29 +190,30 @@ CL_API_SUFFIX__VERSION_1_0
     "MapImage %p, Mapping: host_ptr %p offset %zu | FLAGS: %zu\n",
     image, mapping_info->host_ptr, mapping_info->offset, map_flags);
 
-  pocl_command_enqueue(command_queue, cmd);
-
+  void *mapped = mapping_info->host_ptr;
+  *image_row_pitch = mapping_info->row_pitch;
+  if (image_slice_pitch)
+    *image_slice_pitch = mapping_info->slice_pitch;
+  pocl_hold_image_wrappers (cmd, image, NULL);
+  pocl_command_enqueue (command_queue, cmd);
   if (blocking_map)
-    {
-      POname(clFinish) (command_queue);
-    }
+    errcode = pocl_wait_image_command (blocking_event, event);
   if (errcode_ret)
     *errcode_ret = errcode;
-
-  return mapping_info->host_ptr;
+  return errcode == CL_SUCCESS ? mapped : NULL;
 
 ERROR:
   if (must_release)
     {
-      POCL_LOCK_OBJ (image);
+      POCL_LOCK_OBJ (backing);
       assert (mapping_info);
       if (mapping_info->host_ptr)
-        device->ops->free_mapping_ptr (device->data, mem_id, image,
+        device->ops->free_mapping_ptr (device->data, mem_id, backing,
                                        mapping_info);
-      DL_DELETE (image->mappings, mapping_info);
-      --image->map_count;
-      POCL_UNLOCK_OBJ (image);
-      POname (clReleaseMemObject) (image);
+      DL_DELETE (backing->mappings, mapping_info);
+      --backing->map_count;
+      POCL_UNLOCK_OBJ (backing);
+      POname (clReleaseMemObject) (backing);
     }
   POCL_MEM_FREE (mapping_info);
   POCL_MEM_FREE (cmd);

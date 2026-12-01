@@ -1,4 +1,6 @@
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+#include "pocl_image_util.h"
+#include "pocl-cuda-image-formats.inc"
 /* Optional private probe provided by the GPIDL shim, not by CUDA drivers. */
 extern CUresult cuGPIDLDeviceIsSm89Sbt (int *enabled, CUdevice device)
     __attribute__ ((weak));
@@ -25,19 +27,22 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
 
   dev->single_fp_config |= CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT;
   data->integer_dot_product = true;
+  pocl_cuda_setup_software_images (dev);
   const bool fp16 = !pocl_get_bool_option ("POCL_CUDA_DISABLE_FP16", 0);
   const bool optional = !pocl_get_bool_option (
       "POCL_CUDA_WAVE1_OPTIONAL_FEATURES_DISABLED", 0);
 #define GPIDL_SBT_EXTENSIONS CUDA_DEVICE_EXTENSIONS \
   " cl_khr_extended_bit_ops cl_khr_integer_dot_product" \
-  " cl_khr_async_work_group_copy_fence cl_khr_extended_async_copies"
+  " cl_khr_async_work_group_copy_fence cl_khr_extended_async_copies" \
+  " cl_khr_3d_image_writes"
 #define GPIDL_OPTIONAL_EXTENSIONS GPIDL_SBT_EXTENSIONS \
   " cl_khr_kernel_clock cl_khr_subgroup_extended_types cl_khr_subgroups" \
   " cl_khr_subgroup_clustered_reduce cl_khr_subgroup_non_uniform_arithmetic" \
   " cl_khr_subgroup_shuffle cl_khr_subgroup_shuffle_relative" \
   " cl_khr_subgroup_rotate cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_ballot"
 #define GPIDL_SBT_C_FEATURES CUDA_DEVICE_FEATURES_30 " " CUDA_DOT_VECTOR_FEATURE \
-  " " CUDA_DOT_PACKED_FEATURE
+  " " CUDA_DOT_PACKED_FEATURE \
+  " __opencl_c_images __opencl_c_read_write_images __opencl_c_3d_image_writes"
 #define GPIDL_OPTIONAL_C_FEATURES GPIDL_SBT_C_FEATURES " __opencl_c_subgroups " \
   CUDA_CLOCK_DEVICE_FEATURE " " CUDA_CLOCK_GROUP_FEATURE " " CUDA_CLOCK_SUBGROUP_FEATURE
 #define GPIDL_GENERIC_C_FEATURES GPIDL_OPTIONAL_C_FEATURES \

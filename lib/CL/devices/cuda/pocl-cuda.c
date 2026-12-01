@@ -46,6 +46,7 @@
 #include "pocl_util.h"
 #include "spirv_queries.h"
 
+#include <sched.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -174,10 +175,16 @@ typedef struct pocl_cuda_event_data_s
 {
   CUevent start;
   CUevent end;
+  bool has_image_descriptors;
+  CUdeviceptr image_descriptors;
+  void *image_descriptor_upload;
+  struct pocl_cuda_image_transfer *image_transfer;
+  cl_int submit_status;
   int events_ready;
   pthread_cond_t event_cond;
   int submit_requested;
   int scheduled;
+  bool finalizing;
   int use_threads;
 } pocl_cuda_event_data_t;
 
@@ -232,6 +239,8 @@ extern uint64_t pocl_num_devices;
 #include "pocl-cuda-device.inc"
 #include "pocl-cuda-memory.inc"
 #include "pocl-cuda-transfer.inc"
+#include "pocl_image_layout.h"
+#include "pocl-cuda-image-transfer.inc"
 #include "pocl-cuda-resources.inc"
 #include "pocl-cuda-local-query.inc"
 static int
@@ -308,6 +317,7 @@ pocl_cuda_init_device_ops (struct pocl_device_ops *ops)
   ops->free_kernel = pocl_cuda_free_kernel;
 
   // TODO
+  ops->image_buffer_commands = CL_TRUE;
   ops->get_mapping_ptr = pocl_driver_get_mapping_ptr;
   ops->free_mapping_ptr = pocl_driver_free_mapping_ptr;
 

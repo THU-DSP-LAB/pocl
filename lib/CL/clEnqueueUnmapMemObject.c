@@ -103,7 +103,10 @@ POname(clEnqueueUnmapMemObject)(cl_command_queue command_queue,
   if (errcode != CL_SUCCESS)
     {
       pocl_discard_alias_migrations (usage);
-      pocl_cancel_svm_unmap (memobj, mapping);
+      if (memobj->mem_host_ptr_is_svm)
+        pocl_cancel_svm_unmap (memobj, mapping);
+      else
+        pocl_cancel_unmap (device, memobj, mapping);
       return errcode;
     }
 

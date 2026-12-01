@@ -99,7 +99,11 @@ POname(clReleaseContext)(cl_context context) CL_API_SUFFIX__VERSION_1_0
       POCL_MEM_FREE (context->properties);
 
       for (i = 0; i < NUM_OPENCL_IMAGE_TYPES; ++i)
-        POCL_MEM_FREE (context->image_formats[i]);
+        {
+          POCL_MEM_FREE (context->image_formats[i]);
+          POCL_MEM_FREE (context->image_rw_formats[i]);
+          POCL_MEM_FREE (context->image_read_write_mem_formats[i]);
+        }
 
 #ifdef ENABLE_LLVM
       pocl_llvm_release_context (context);

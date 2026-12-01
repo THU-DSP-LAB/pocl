@@ -187,4 +187,5 @@ pocl_cuda_partition_launch (
 #include "pocl-cuda-launch-types.h"
 #include "pocl-cuda-launch-selection.inc"
 #include "pocl-cuda-launch-arguments.inc"
+#include "pocl-cuda-image-arguments.inc"
 #include "pocl-cuda-launch-dispatch.inc"

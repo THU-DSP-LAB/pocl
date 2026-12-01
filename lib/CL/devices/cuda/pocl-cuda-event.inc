@@ -31,7 +31,7 @@ pocl_cuda_allocate_event_data (cl_event event)
 
   pocl_cuda_queue_data_t *queue_data = event->queue->data;
   data->use_threads = queue_data->use_threads;
-  if (data->use_threads && pthread_cond_init (&data->event_cond, NULL) != 0)
+  if (pthread_cond_init (&data->event_cond, NULL) != 0)
     {
       free (data);
       return CL_OUT_OF_RESOURCES;
@@ -104,11 +104,29 @@ pocl_cuda_flush (cl_device_id device, cl_command_queue cq)
   /* TODO: Something here? */
 }
 
+/* Inline queues can have more than one caller waiting on an event. */
+static bool
+pocl_cuda_claim_finalization (cl_event event, pocl_cuda_event_data_t *data)
+{
+  POCL_LOCK_OBJ (event);
+  while ((data->finalizing || !POCL_ATOMIC_LOAD (data->events_ready))
+         && event->status > CL_COMPLETE)
+    PTHREAD_CHECK (pthread_cond_wait (&data->event_cond, &event->pocl_lock));
+  const bool claimed = event->status > CL_COMPLETE;
+  if (claimed)
+    data->finalizing = true;
+  POCL_UNLOCK_OBJ (event);
+  return claimed;
+}
+
 void
 pocl_cuda_finalize_command (cl_device_id device, cl_event event)
 {
   CUresult result;
   pocl_cuda_event_data_t *event_data = (pocl_cuda_event_data_t *)event->data;
+
+  if (!pocl_cuda_claim_finalization (event, event_data))
+    return;
 
   /* Wait for command to finish */
   cuCtxSetCurrent (((pocl_cuda_device_data_t *)device->data)->context);
@@ -121,10 +139,16 @@ pocl_cuda_finalize_command (cl_device_id device, cl_event event)
    * transitions the event to CL_RUNNING and so would mask a status that
    * pocl_cuda_notify set to a negative value. A failed dependency means the
    * command was not issued (see pocl_cuda_submit_node) and must be terminated. */
-  int success = event->status >= CL_COMPLETE && !event->failed_dependency;
+  const bool success = event->status >= CL_COMPLETE && !event->failed_dependency;
+
+  cl_int submit_status = event_data->submit_status;
+  pocl_cuda_retire_image_transfer (event_data);
+  pocl_cuda_release_image_descriptors (event);
 
   pocl_update_event_running (event);
-  if (!success)
+  if (submit_status != CL_SUCCESS)
+    POCL_UPDATE_EVENT_FAILED_MSG (submit_status, event, "CUDA submit failed");
+  else if (!success)
     POCL_UPDATE_EVENT_FAILED_MSG (CL_FAILED, event, "CUDA event failed");
   else
     POCL_UPDATE_EVENT_COMPLETE_MSG (event, "CUDA event");
@@ -191,16 +215,33 @@ pocl_cuda_notify_event_finished (cl_event event)
 {
   pocl_cuda_event_data_t *e_d = (pocl_cuda_event_data_t *)event->data;
 
-  if (e_d != NULL && e_d->use_threads)
+  if (e_d != NULL)
     PTHREAD_CHECK (pthread_cond_broadcast (&e_d->event_cond));
+}
+
+static pocl_cuda_event_data_t *
+pocl_cuda_wait_event_data (cl_event event)
+{
+  /* The queue publishes last_event before its submit callback. */
+  for (;;)
+    {
+      POCL_LOCK_OBJ (event);
+      pocl_cuda_event_data_t *data = POCL_ATOMIC_LOAD (event->data);
+      const bool complete = event->status <= CL_COMPLETE;
+      POCL_UNLOCK_OBJ (event);
+      if (data || complete)
+        return data;
+      sched_yield ();
+    }
 }
 
 void
 pocl_cuda_wait_event (cl_device_id device, cl_event event)
 {
-  pocl_cuda_event_data_t *e_d = (pocl_cuda_event_data_t *)event->data;
-
-  if (e_d != NULL && e_d->use_threads)
+  pocl_cuda_event_data_t *e_d = pocl_cuda_wait_event_data (event);
+  if (!e_d)
+    return;
+  if (e_d->use_threads)
     {
       /* Wait until background thread marks command as complete */
       POCL_LOCK_OBJ (event);
@@ -225,12 +266,16 @@ pocl_cuda_free_event_data (cl_event event)
     {
       pocl_cuda_event_data_t *event_data
           = (pocl_cuda_event_data_t *)event->data;
-      if (event_data->use_threads)
-        PTHREAD_CHECK (pthread_cond_destroy (&event_data->event_cond));
+      PTHREAD_CHECK (pthread_cond_destroy (&event_data->event_cond));
       if (event_data->start != NULL)
         cuEventDestroy (event_data->start);
       if (event_data->end != NULL)
         cuEventDestroy (event_data->end);
+      if (event_data->image_transfer)
+        {
+          PTHREAD_CHECK (pthread_mutex_destroy (&event_data->image_transfer->lock));
+          free (event_data->image_transfer);
+        }
       free (event->data);
     }
 }

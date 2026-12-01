@@ -38,17 +38,12 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
   dev->constant_as_id = 4;
   dev->device_aux_functions = cuda_native_device_aux_funcs;
 
-  /* TODO: Get images working */
+  /* Software images are published by the verified SM89/SBT profile. */
   dev->image_support = CL_FALSE;
   dev->max_read_image_args = 0;
   dev->max_write_image_args = 0;
   dev->max_read_write_image_args = 0;
-  dev->num_image_formats[0] = 0;
-  dev->num_image_formats[1] = 0;
-  dev->num_image_formats[2] = 0;
-  dev->num_image_formats[3] = 0;
-  dev->num_image_formats[4] = 0;
-  dev->num_image_formats[5] = 0;
+  memset (dev->num_image_formats, 0, sizeof (dev->num_image_formats));
   dev->version_of_latest_passed_cts = CUDA_LATEST_CONFORMANCE_VERSION;
 
   dev->autolocals_to_args

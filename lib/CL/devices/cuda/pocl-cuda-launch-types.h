@@ -51,6 +51,8 @@ typedef struct
   void **params;
   unsigned *local_offsets;
   unsigned *constant_offsets;
+  CUdeviceptr *image_pointers;
+  uintptr_t *sampler_values;
   size_t abi_count;
   unsigned local_bytes;
   unsigned constant_bytes;

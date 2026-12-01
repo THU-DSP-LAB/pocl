@@ -153,6 +153,10 @@ pocl_validate_fill_image (cl_command_queue command_queue, cl_mem image,
                         "image is a GL texture\n");
   POCL_RETURN_ON_UNSUPPORTED_IMAGE (image, command_queue->device);
 
+  POCL_RETURN_ERROR_ON (
+      ((image->flags | POCL_MEM_BS (image)->flags) & CL_MEM_IMMUTABLE_EXT),
+      CL_INVALID_OPERATION, "Cannot modify immutable image\n");
+
   return pocl_check_image_origin_region (image, origin, region);
 }
 
@@ -199,7 +203,9 @@ pocl_fill_image_common (cl_command_buffer_khr command_buffer,
    * image channel format and order associated with image.
    */
 
-  if (IS_IMAGE1D_BUFFER (image))
+  if (IS_IMAGE1D_BUFFER (image)
+      && (command_buffer != NULL
+          || !command_queue->device->ops->image_buffer_commands))
     {
       if (command_buffer == NULL)
         {
@@ -250,5 +256,7 @@ pocl_fill_image_common (cl_command_buffer_khr command_buffer,
   c->command.fill_image.region[2] = region[2];
   c->command.fill_image.dst = image;
 
+  if (command_buffer == NULL)
+    pocl_hold_image_wrappers (c, image, NULL);
   return CL_SUCCESS;
 }

@@ -22,9 +22,12 @@
 */
 
 #include "pocl_image_util.h"
+#include "pocl_image_layout.h"
+#include "pocl_util.h"
 #include "assert.h"
 #include "pocl_cl.h"
 #include "pocl_cl_half_util.h"
+#include "utlist.h"
 #include <math.h>
 
 cl_int pocl_opencl_image_type_to_index (cl_mem_object_type  image_type)
@@ -41,82 +44,107 @@ cl_int pocl_opencl_image_type_to_index (cl_mem_object_type  image_type)
     }
 }
 
+cl_int
+pocl_check_image_origin_region (const cl_mem image, const size_t *origin,
+                               const size_t *region)
+{
+  POCL_RETURN_ERROR_COND ((image == NULL), CL_INVALID_MEM_OBJECT);
+  pocl_image_rect rect;
+  POCL_RETURN_ERROR_ON (
+      !pocl_image_device_rect (image, (pocl_image_box){ origin, region }, &rect),
+      CL_INVALID_VALUE, "Invalid image origin or region\n");
+  return CL_SUCCESS;
+}
+
+cl_int
+pocl_check_image_host_layout (cl_mem image, const size_t *region,
+                              const size_t *pitches)
+{
+  const size_t pixel = image->image_elem_size * image->image_channels;
+  pocl_image_host_layout layout = {
+    .type = image->type, .pitch = { pitches[0], pitches[1] },
+    .extent = { region[0] * pixel, region[1], region[2] }
+  };
+  pocl_image_rect rect;
+  POCL_RETURN_ERROR_ON (!pocl_image_host_rect (layout, &rect), CL_INVALID_VALUE,
+                        "Invalid image host row or slice pitch\n");
+  return CL_SUCCESS;
+}
+
+cl_int
+pocl_wait_image_command (cl_event event, cl_event *destination)
+{
+  cl_int status = POname (clWaitForEvents) (1, &event);
+  if (status == CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST)
+    status = event->status;
+  if (destination)
+    *destination = event;
+  else
+    POname (clReleaseEvent) (event);
+  return status;
+}
+
 void
-origin_to_bytes (cl_mem mem, const size_t *origin, size_t *byte_offset)
+pocl_hold_image_wrappers (_cl_command_node *command, cl_mem src, cl_mem dst)
 {
-  *byte_offset = origin[0] + origin[1] * mem->image_row_pitch
-                 + origin[2] * mem->image_slice_pitch;
-  *byte_offset *= (mem->image_elem_size * mem->image_channels);
+  const cl_mem images[] = { src, dst };
+  for (size_t slot = 0; slot < sizeof (images) / sizeof (images[0]); ++slot)
+    if (IS_IMAGE1D_BUFFER (images[slot]))
+      {
+        (void)POname (clRetainMemObject) (images[slot]);
+        command->retained_image_wrappers[slot] = images[slot];
+      }
 }
 
-static unsigned
-pocl_get_image_dim (const cl_mem image)
+/* Called with the storage object's lock held. */
+int
+pocl_has_conflicting_mapping (cl_mem backing, const mem_mapping_t *probe)
 {
-  if ((image->type == CL_MEM_OBJECT_IMAGE1D)
-      || (image->type == CL_MEM_OBJECT_IMAGE1D_BUFFER))
-    return 1;
-  if ((image->type == CL_MEM_OBJECT_IMAGE2D)
-      || (image->type == CL_MEM_OBJECT_IMAGE1D_ARRAY))
-    return 2;
-  if ((image->type == CL_MEM_OBJECT_IMAGE3D)
-      || (image->type == CL_MEM_OBJECT_IMAGE2D_ARRAY))
-    return 3;
-
-  return (unsigned)-1;
-}
-
-extern cl_int 
-pocl_check_image_origin_region (const cl_mem image, 
-                                const size_t *origin, 
-                                const size_t *region)
-{
-  POCL_RETURN_ERROR_COND((image == NULL), CL_INVALID_MEM_OBJECT);
-
-  POCL_RETURN_ERROR_COND((origin == NULL), CL_INVALID_VALUE);
-  POCL_RETURN_ERROR_COND((region == NULL), CL_INVALID_VALUE);
-
-  unsigned dim = pocl_get_image_dim (image);
-
-  if (dim < 3)
+  const cl_map_flags writes = CL_MAP_WRITE | CL_MAP_WRITE_INVALIDATE_REGION;
+  const mem_mapping_t *active;
+  DL_FOREACH (backing->mappings, active)
     {
-      /* If image is a 2D image object, origin[2] must be 0.
-       * If image is a 1D image or 1D image buffer object,
-       * origin[1] and origin[2] must be 0.
-       * If image is a 2D image object, region[2] must be 1.
-       * If image is a 1D image or 1D image buffer object,
-       * region[1] and region[2] must be 1.
-       * If image is a 1D image array object, region[2] must be 1.
-       */
-      unsigned i;
-      for (i = dim; i < 3; i++)
-        {
-          POCL_RETURN_ERROR_ON (
-              (origin[i] != 0), CL_INVALID_VALUE,
-              "Image origin[x](=%zu) must be 0 for x(=%u) >= image_dim\n",
-              origin[i], i);
-          POCL_RETURN_ERROR_ON (
-              (region[i] != 1), CL_INVALID_VALUE,
-              "Image region[x](=%zu) must be 1 for x(=%u) >= image_dim\n",
-              region[i], i);
-        }
+      if (active->unmap_requested || !((active->map_flags | probe->map_flags)
+                                       & writes))
+        continue;
+      const int overlap = backing->is_image
+          ? pocl_image_boxes_overlap (
+                (pocl_image_box){ active->origin, active->region },
+                (pocl_image_box){ probe->origin, probe->region })
+          : active->offset < probe->offset + probe->size
+                && probe->offset < active->offset + active->size;
+      if (overlap)
+        return 1;
     }
+  return 0;
+}
 
-  /* check if origin + region in each dimension is with in image bounds */
+static int
+pocl_image_format_contains (pocl_image_formats formats,
+                            const cl_image_format *format)
+{
+  for (cl_uint index = 0; index < formats.count; ++index)
+    {
+      const cl_image_format *entry = &formats.entries[index];
+      if (entry->image_channel_order == format->image_channel_order
+          && entry->image_channel_data_type == format->image_channel_data_type)
+        return 1;
+    }
+  return 0;
+}
+
+cl_int
+pocl_check_kernel_image_read_write (cl_device_id device, cl_mem image)
+{
+  const cl_int index = pocl_opencl_image_type_to_index (image->type);
+  POCL_RETURN_ERROR_COND (index < 0, CL_INVALID_ARG_VALUE);
+  const cl_image_format format = { image->image_channel_order,
+                                    image->image_channel_data_type };
+  const pocl_image_formats supported = pocl_image_device_formats (
+      device, index, CL_MEM_KERNEL_READ_AND_WRITE);
   POCL_RETURN_ERROR_ON (
-      ((origin[0] + region[0]) > image->image_width), CL_INVALID_VALUE,
-      "(origin[0](=%zu) + region[0](=%zu)) > image->image_width(=%zu)",
-      origin[0], region[0], image->image_width);
-  POCL_RETURN_ERROR_ON (
-      (image->image_height > 0
-       && ((origin[1] + region[1]) > image->image_height)),
-      CL_INVALID_VALUE,
-      "(origin[1](=%zu) + region[1](=%zu)) > image->image_height(=%zu)",
-      origin[1], region[2], image->image_height);
-  POCL_RETURN_ERROR_ON (
-      (image->image_depth > 0 && (origin[2] + region[2]) > image->image_depth),
-      CL_INVALID_VALUE,
-      "(origin[2](=%zu) + region[2](=%zu)) > image->image_depth(=%zu)",
-      origin[1], region[2], image->image_depth);
+      !pocl_image_format_contains (supported, &format), CL_INVALID_ARG_VALUE,
+      "The device does not support this format for a read_write image\n");
   return CL_SUCCESS;
 }
 
@@ -124,15 +152,14 @@ extern cl_int
 pocl_check_device_supports_image (cl_device_id device,
                                   const cl_image_format *image_format,
                                   const cl_image_desc *image_desc,
-                                  cl_uint image_type_idx,
-                                  cl_bool is_gl_texture, int *device_support)
+                                  const pocl_image_access *access,
+                                  int *device_support)
 {
-  cl_uint i;
   size_t m;
 
   *device_support = 0;
 
-  if (device->has_gl_interop || (!is_gl_texture))
+  if (device->has_gl_interop || (!access->is_gl_texture))
     *device_support |= DEVICE_IMAGE_INTEROP_SUPPORT;
 
   POCL_RETURN_ERROR_ON((!device->image_support), CL_INVALID_OPERATION,
@@ -191,19 +218,17 @@ pocl_check_device_supports_image (cl_device_id device,
 
   *device_support |= DEVICE_IMAGE_SIZE_SUPPORT;
 
-  for (i = 0; i < device->num_image_formats[image_type_idx]; i++)
+  const pocl_image_formats formats
+      = pocl_image_device_formats (device, access->type_index, access->flags);
+  const cl_mem_flags one_way = CL_MEM_READ_ONLY | CL_MEM_WRITE_ONLY;
+  const pocl_image_formats rw = pocl_image_device_formats (
+      device, access->type_index, CL_MEM_KERNEL_READ_AND_WRITE);
+  if (pocl_image_format_contains (formats, image_format)
+      || (!(access->flags & one_way)
+          && pocl_image_format_contains (rw, image_format)))
     {
-      const cl_image_format *p = device->image_formats[image_type_idx];
-      assert (p != NULL);
-      if (p[i].image_channel_order
-              == image_format->image_channel_order
-          && p[i].image_channel_data_type
-                 == image_format->image_channel_data_type)
-        {
-          *device_support |= DEVICE_IMAGE_FORMAT_SUPPORT;
-
-          return CL_SUCCESS;
-        }
+      *device_support |= DEVICE_IMAGE_FORMAT_SUPPORT;
+      return CL_SUCCESS;
     }
 
   POCL_MSG_ERR2 ("CL_INVALID_IMAGE_FORMAT_DESCRIPTOR",

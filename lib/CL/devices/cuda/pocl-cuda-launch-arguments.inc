@@ -116,7 +116,12 @@ pocl_cuda_bind_user_arguments (const pocl_cuda_argument_context *context,
           pocl_cuda_bind_global_argument (context, i, frame);
           break;
         case POCL_ARG_TYPE_IMAGE:
+          frame->params[i] = frame->image_pointers + i;
+          break;
         case POCL_ARG_TYPE_SAMPLER:
+          frame->params[i] = frame->sampler_values + i;
+          break;
+        default:
           pocl_cuda_unsupported_argument ();
           break;
         }

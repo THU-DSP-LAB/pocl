@@ -383,6 +383,11 @@ POname(clSetKernelArg)(cl_kernel kernel,
               !IS_CL_OBJECT_VALID ((const cl_mem)ptr_value),
               CL_INVALID_ARG_VALUE,
               "Arg %u is not a valid CL object\n", arg_index);
+          POCL_RETURN_ERROR_ON (
+              pi->type == POCL_ARG_TYPE_IMAGE
+                  && !((const cl_mem)ptr_value)->is_image,
+              CL_INVALID_MEM_OBJECT, "Arg %u is not an image object\n",
+              arg_index);
         }
       else
         {
@@ -428,14 +433,7 @@ POname(clSetKernelArg)(cl_kernel kernel,
           arg_index);
     }
 
-  p = &(kernel->dyn_arguments[arg_index]);
-  if (kernel->dyn_argument_storage == NULL)
-    pocl_aligned_free (p->value);
-  p->value = NULL;
-  p->is_set = 0;
-  p->is_readonly = 0;
-  p->is_raw_ptr = 0;
-
+  unsigned readonly = 0;
   /* Even if the buffer/image is read-write, the kernel might be using it as
    * read-only */
   if ((kernel->meta->has_arg_metadata & POCL_HAS_KERNEL_ARG_ACCESS_QUALIFIER)
@@ -448,20 +446,38 @@ POname(clSetKernelArg)(cl_kernel kernel,
           cl_uint rdonly
             = pi->access_qualifier == CL_KERNEL_ARG_ACCESS_READ_ONLY;
           const cl_mem M = (const cl_mem)ptr_value;
+          POCL_RETURN_ERROR_ON (
+              ((M->flags | POCL_MEM_BS (M)->flags) & CL_MEM_IMMUTABLE_EXT)
+              && !rdonly, CL_INVALID_ARG_VALUE,
+              "Immutable image passed to writeable kernel argument %u\n",
+              arg_index);
           POCL_RETURN_ERROR_ON ((wronly && (M->flags & CL_MEM_READ_ONLY)),
             CL_INVALID_ARG_VALUE, "Image created with CL_MEM_READ_ONLY "
             "passed to a write_only kernel argument %u\n", arg_index);
           POCL_RETURN_ERROR_ON ((rdonly && (M->flags & CL_MEM_WRITE_ONLY)),
             CL_INVALID_ARG_VALUE, "Image created with CL_MEM_WRITE_ONLY "
             "passed to a read_only kernel argument %u\n", arg_index);
-          p->is_readonly = (rdonly ? 1 : 0);
+          POCL_RETURN_ERROR_ON (
+              (pi->access_qualifier == CL_KERNEL_ARG_ACCESS_READ_WRITE
+               && (M->flags & (CL_MEM_WRITE_ONLY | CL_MEM_READ_ONLY))),
+              CL_INVALID_ARG_VALUE,
+              "A read_write argument requires a read-write image\n");
+          readonly = rdonly;
         }
       if (pi->type == POCL_ARG_TYPE_POINTER)
         {
-          p->is_readonly
+          readonly
               = (pi->type_qualifier & CL_KERNEL_ARG_TYPE_CONST ? 1 : 0);
         }
     }
+
+  p = &(kernel->dyn_arguments[arg_index]);
+  if (kernel->dyn_argument_storage == NULL)
+    pocl_aligned_free (p->value);
+  p->value = NULL;
+  p->is_set = 0;
+  p->is_readonly = readonly;
+  p->is_raw_ptr = 0;
 
   if (arg_value != NULL
       && !(pi->type == POCL_ARG_TYPE_POINTER && ptr_value == 0))

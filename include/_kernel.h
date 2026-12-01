@@ -178,6 +178,10 @@
 #endif
 
 #include "_clang_opencl.h"
+#ifdef POCL_LEGACY_IMAGE_OVERLOADS
+#undef __opencl_c_images
+#undef POCL_LEGACY_IMAGE_OVERLOADS
+#endif
 
 /****************************************************************************/
 

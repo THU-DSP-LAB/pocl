@@ -23,6 +23,16 @@
 #ifndef POCL_IMAGE_RW_UTILS_H
 #define POCL_IMAGE_RW_UTILS_H
 
+/* Missing dimensions have no coordinate bound. Array layers are clamped by
+   their caller. Evaluate the independent comparisons before branching. */
+static inline bool
+pocl_image_out_of_bounds (int4 coord, int4 limit)
+{
+  return (((uint)coord.x >= (uint)limit.x)
+          | ((limit.y != 0) & ((uint)coord.y >= (uint)limit.y))
+          | ((limit.z != 0) & ((uint)coord.z >= (uint)limit.z))) != 0;
+}
+
 /* coordinate initialization */
 #define INITCOORDint(dest, source){             \
   dest.x = source;                              \

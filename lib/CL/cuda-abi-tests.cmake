@@ -1,6 +1,6 @@
 # Host-only tests link the normal core objects to access hidden utility helpers.
 # No public OpenCL/CUDA query or model/device entry is invoked by either test.
-foreach(test_name IN ITEMS kernel_wg_info cuda_launch_arguments)
+foreach(test_name IN ITEMS kernel_wg_info cuda_launch_arguments cuda_image_layout)
   string(REPLACE "_" "-" test_source "${test_name}")
   add_executable(test_${test_name}
     test-${test_source}.c ${LIBPOCL_OBJS})

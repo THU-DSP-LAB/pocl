@@ -108,6 +108,9 @@ cl_int pocl_kernel_copy_args (cl_kernel kernel,
                               struct pocl_argument *src_arguments,
                               _cl_command_run *command);
 
+void pocl_kernel_opaque_argument_refs (const _cl_command_run *run,
+                                       cl_bool retain);
+
 cl_int
 pocl_ndrange_kernel_common (cl_command_buffer_khr command_buffer,
                             cl_command_queue command_queue,
