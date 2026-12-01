@@ -80,6 +80,11 @@ CL_API_SUFFIX__VERSION_1_0
   if (errcode != CL_SUCCESS)
     goto ERROR;
 
+  POCL_GOTO_ERROR_ON (
+      (map_flags & (CL_MAP_WRITE | CL_MAP_WRITE_INVALIDATE_REGION))
+      && ((image->flags | POCL_MEM_BS (image)->flags) & CL_MEM_IMMUTABLE_EXT),
+      CL_INVALID_OPERATION, "Cannot map immutable image for writing\n");
+
   POCL_GOTO_ERROR_COND (!image_row_pitch || !pocl_valid_map_flags (map_flags),
                         CL_INVALID_VALUE);
 
@@ -112,8 +117,7 @@ CL_API_SUFFIX__VERSION_1_0
 
   POCL_GOTO_ERROR_COND (
       ((map_flags & (CL_MAP_WRITE | CL_MAP_WRITE_INVALIDATE_REGION))
-       && (((image->flags | POCL_MEM_BS (image)->flags) & CL_MEM_IMMUTABLE_EXT)
-           || (image->flags & (CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_NO_ACCESS)))),
+       && (image->flags & (CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_NO_ACCESS))),
       CL_INVALID_OPERATION);
 
   if (IS_IMAGE1D_BUFFER (image) && !device->ops->image_buffer_commands)
