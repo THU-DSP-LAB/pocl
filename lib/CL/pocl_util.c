@@ -1042,7 +1042,7 @@ pocl_finish_tracked_map (_cl_command_node *node, cl_int status)
       POCL_UNLOCK_OBJ (backing);
       return;
     }
-  mapping->command_failed = status < CL_COMPLETE;
+  POCL_ATOMIC_STORE (mapping->command_failed, status < CL_COMPLETE);
   const cl_bool discard = mapping->command_failed && !mapping->unmap_requested;
   if (discard)
     pocl_remove_mapping_locked (node->device, backing, mapping);

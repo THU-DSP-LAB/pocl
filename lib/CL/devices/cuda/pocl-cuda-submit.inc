@@ -167,6 +167,12 @@ pocl_cuda_submit_node (_cl_command_node *node, cl_command_queue cq, int locked)
       }
     case CL_COMMAND_UNMAP_MEM_OBJECT:
       {
+        if (POCL_ATOMIC_LOAD (cmd->unmap.mapping->command_failed))
+          {
+            event_data->submit_status
+                = CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST;
+            break;
+          }
         cl_mem buffer = cmd->unmap.buffer;
         if (buffer->is_image)
           {
