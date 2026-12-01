@@ -360,6 +360,8 @@ pocl_cuda_free_program (cl_device_id device, cl_program program,
   pocl_cuda_device_data_t *ddata = (pocl_cuda_device_data_t *)device->data;
   if (program->data[device_i] == NULL)
     return CL_SUCCESS;
+  if (CUDA_CHECK_ERROR (cuCtxSetCurrent (ddata->context), "cuCtxSetCurrent"))
+    return CL_OUT_OF_RESOURCES;
 
   pocl_cuda_program_data_t *pdata
       = (pocl_cuda_program_data_t *)program->data[device_i];

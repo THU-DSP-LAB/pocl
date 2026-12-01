@@ -262,6 +262,14 @@ POname(clGetPlatformInfo)(cl_platform_id   platform,
         POCL_RETURN_GETINFO_STR (result);
       }
 
+    case CL_PLATFORM_SEMAPHORE_IMPORT_HANDLE_TYPES_KHR:
+    case CL_PLATFORM_SEMAPHORE_EXPORT_HANDLE_TYPES_KHR:
+      if (!pocl_platform_all_devices_have_extension (
+              platform, CL_KHR_EXTERNAL_SEMAPHORE_OPAQUE_FD_EXTENSION_NAME))
+        POCL_RETURN_GETINFO_INNER (0, (void)0);
+      POCL_RETURN_GETINFO (cl_external_semaphore_handle_type_khr,
+                           CL_SEMAPHORE_HANDLE_OPAQUE_FD_KHR);
+
     case CL_PLATFORM_SEMAPHORE_TYPES_KHR:
       POCL_RETURN_ERROR_COND (
           !pocl_platform_has_device_extension (platform, CL_KHR_SEMAPHORE_EXTENSION_NAME),

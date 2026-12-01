@@ -91,6 +91,18 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
       GET_CU_PROP (MAX_BLOCK_DIM_Z, dev->max_work_item_sizes[2]);
       GET_CU_PROP (MAX_SHARED_MEMORY_PER_BLOCK, dev->local_mem_size);
       GET_CU_PROP (MULTIPROCESSOR_COUNT, dev->max_compute_units);
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+      static cl_device_partition_property partition_properties[] = {
+        CL_DEVICE_PARTITION_EQUALLY, CL_DEVICE_PARTITION_BY_COUNTS, 0
+      };
+      if (dev->max_compute_units > 1)
+        {
+          dev->partition_properties = partition_properties;
+          dev->num_partition_properties = 2;
+          dev->max_sub_devices = dev->max_compute_units;
+          dev->core_count = dev->max_compute_units;
+        }
+#endif
       GET_CU_PROP (ECC_ENABLED, dev->error_correction_support);
       GET_CU_PROP (INTEGRATED, dev->host_unified_memory);
       GET_CU_PROP (TOTAL_CONSTANT_MEMORY, dev->max_constant_buffer_size);
@@ -472,8 +484,9 @@ pocl_cuda_uninit (unsigned j, cl_device_id device)
 
   if (*(device->available) == CL_TRUE)
     {
-      cuEventDestroy (data->epoch_event);
-      cuCtxDestroy (data->context);
+      CUDA_CHECK_ABORT (cuCtxSetCurrent (data->context), "cuCtxSetCurrent");
+      CUDA_CHECK_ABORT (cuEventDestroy (data->epoch_event), "cuEventDestroy epoch");
+      CUDA_CHECK_ABORT (cuCtxDestroy (data->context), "cuCtxDestroy");
     }
 
   POCL_MEM_FREE (data->optional_extensions);

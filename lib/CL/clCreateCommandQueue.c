@@ -26,14 +26,13 @@
 #include "pocl_util.h"
 #include "utlist.h"
 
-CL_API_ENTRY cl_command_queue CL_API_CALL
-POname(clCreateCommandQueue)(cl_context context, 
-                     cl_device_id device, 
-                     cl_command_queue_properties properties,
-                     cl_int *errcode_ret) CL_API_SUFFIX__VERSION_1_0
+static cl_command_queue
+create_queue (cl_context context, cl_device_id device,
+              cl_command_queue_properties properties, cl_int *errcode_ret,
+              cl_bool backing_device)
 {
   unsigned i;
-  int errcode;
+  int errcode = CL_SUCCESS;
   cl_bool found = CL_FALSE;
 
   POCL_GOTO_ERROR_COND ((!IS_CL_OBJECT_VALID (context)), CL_INVALID_CONTEXT);
@@ -66,15 +65,17 @@ POname(clCreateCommandQueue)(cl_context context,
       && (POCL_DEBUGGING_ON || pocl_cq_profiling_enabled))
     properties |= CL_QUEUE_PROFILING_ENABLE;
 
-  for (i=0; i<context->num_devices; i++)
-    {
-      if (context->devices[i] == pocl_real_dev (device))
-        found = CL_TRUE;
-    }
+  /* Internal migration queues target the context's backing devices. */
+  const cl_bool use_backing = backing_device || (properties & CL_QUEUE_HIDDEN);
+  const cl_device_id *devices = use_backing ? context->devices : context->create_devices;
+  const cl_uint device_count = use_backing ? context->num_devices : context->num_create_devices;
+  for (i = 0; i < device_count; ++i)
+    if (devices[i] == device)
+      found = CL_TRUE;
 
   POCL_GOTO_ERROR_ON (
       (found == CL_FALSE), CL_INVALID_DEVICE,
-      "Could not find real device of device %d in the context\n",
+      "Could not find device %d in the context\n",
       device->dev_id);
 
   cl_command_queue command_queue
@@ -91,6 +92,17 @@ POname(clCreateCommandQueue)(cl_context context,
   command_queue->device = device;
   command_queue->properties = properties;
 
+  if (device->ops->init_queue)
+    {
+      errcode = device->ops->init_queue (device, command_queue);
+      if (errcode != CL_SUCCESS)
+        {
+          POCL_DESTROY_OBJECT (command_queue);
+          free (command_queue);
+          goto ERROR;
+        }
+    }
+
   /* hidden queues don't retain the context. */
   if ((properties & CL_QUEUE_HIDDEN) == 0)
   {
@@ -101,10 +113,6 @@ POname(clCreateCommandQueue)(cl_context context,
   }
 
   TP_CREATE_QUEUE (context->id, command_queue->id);
-
-  errcode = CL_SUCCESS;
-  if (device->ops->init_queue)
-    errcode = device->ops->init_queue (device, command_queue);
 
   POCL_ATOMIC_INC (queue_c);
 
@@ -122,5 +130,20 @@ ERROR:
         *errcode_ret = errcode;
     }
     return NULL;
+}
+cl_command_queue
+pocl_create_migration_queue (cl_context context, cl_device_id device,
+                             cl_command_queue_properties properties,
+                             cl_int *status)
+{
+  return create_queue (context, device, properties, status, CL_TRUE);
+}
+
+CL_API_ENTRY cl_command_queue CL_API_CALL
+POname (clCreateCommandQueue) (cl_context context, cl_device_id device,
+                              cl_command_queue_properties properties,
+                              cl_int *status) CL_API_SUFFIX__VERSION_1_0
+{
+  return create_queue (context, device, properties, status, CL_FALSE);
 }
 POsym(clCreateCommandQueue)

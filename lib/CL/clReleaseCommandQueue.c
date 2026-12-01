@@ -66,12 +66,13 @@ releaseCommandQueue (cl_command_queue command_queue, int user_ref)
       POCL_ATOMIC_DEC (queue_c);
 
       /* hidden queues don't retain the context. */
-      if ((POCL_ATOMIC_LOAD (command_queue->properties) & CL_QUEUE_HIDDEN) == 0)
+      const cl_bool retains_context
+          = (POCL_ATOMIC_LOAD (command_queue->properties) & CL_QUEUE_HIDDEN) == 0;
+      if (retains_context)
         {
           POCL_LOCK_OBJ (context);
           DL_DELETE (context->command_queues, command_queue);
           POCL_UNLOCK_OBJ (context);
-          POname (clReleaseContext) (context);
         }
 
       assert (command_queue->command_count == 0);
@@ -82,6 +83,8 @@ releaseCommandQueue (cl_command_queue command_queue, int user_ref)
         command_queue->device->ops->free_queue (device, command_queue);
       POCL_DESTROY_OBJECT (command_queue);
       POCL_MEM_FREE(command_queue);
+      if (retains_context)
+        POname (clReleaseContext) (context);
     }
   else
     {

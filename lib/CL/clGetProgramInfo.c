@@ -30,15 +30,32 @@
 
 /******************************************************************************/
 
+/* Source programs compile for the backing devices, while the public
+ * device list and binary slots correspond to the original context devices. */
+const cl_device_id *
+pocl_program_query_devices (cl_program program, cl_uint *count)
+{
+  cl_context context = program->context;
+  if (program->associated_devices == context->devices)
+    {
+      *count = context->num_create_devices;
+      return context->create_devices;
+    }
+  *count = program->associated_num_devices;
+  return program->associated_devices;
+}
+
 static void get_binary_sizes(cl_program program, size_t *sizes)
 {
   unsigned assoc_i, dev_i;
-  for (assoc_i = 0; assoc_i < program->associated_num_devices; assoc_i++)
+  cl_uint count;
+  const cl_device_id *devices = pocl_program_query_devices (program, &count);
+  for (assoc_i = 0; assoc_i < count; assoc_i++)
     {
       int program_device = 0;
       for (dev_i = 0; dev_i < program->num_devices; ++dev_i)
         {
-          if (program->devices[dev_i] == program->associated_devices[assoc_i])
+          if (program->devices[dev_i] == pocl_real_dev (devices[assoc_i]))
             {
               program_device = 1;
               break;
@@ -50,8 +67,8 @@ static void get_binary_sizes(cl_program program, size_t *sizes)
           continue;
         }
 
-      if (program->associated_devices[assoc_i]->ops->build_poclbinary)
-        program->associated_devices[assoc_i]->ops->build_poclbinary (program,
+      if (pocl_real_dev (devices[assoc_i])->ops->build_poclbinary)
+        pocl_real_dev (devices[assoc_i])->ops->build_poclbinary (program,
                                                                      dev_i);
 
       if (!program->pocl_binaries[dev_i] && program->binaries[dev_i])
@@ -68,12 +85,14 @@ static void get_binaries(cl_program program, unsigned char **binaries)
 {
   unsigned assoc_i, dev_i;
   size_t res;
-  for (assoc_i = 0; assoc_i < program->associated_num_devices; assoc_i++)
+  cl_uint count;
+  const cl_device_id *devices = pocl_program_query_devices (program, &count);
+  for (assoc_i = 0; assoc_i < count; assoc_i++)
     {
       int program_device = 0;
       for (dev_i = 0; dev_i < program->num_devices; ++dev_i)
         {
-          if (program->devices[dev_i] == program->associated_devices[assoc_i])
+          if (program->devices[dev_i] == pocl_real_dev (devices[assoc_i]))
             {
               program_device = 1;
               break;
@@ -85,8 +104,8 @@ static void get_binaries(cl_program program, unsigned char **binaries)
           continue;
         }
 
-      if (program->associated_devices[assoc_i]->ops->build_poclbinary)
-        program->associated_devices[assoc_i]->ops->build_poclbinary (program,
+      if (pocl_real_dev (devices[assoc_i])->ops->build_poclbinary)
+        pocl_real_dev (devices[assoc_i])->ops->build_poclbinary (program,
                                                                      dev_i);
 
       if (!program->pocl_binaries[dev_i] && program->binaries[dev_i])
@@ -118,6 +137,8 @@ POname(clGetProgramInfo)(cl_program program,
 
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (program)), CL_INVALID_PROGRAM);
 
+  cl_uint device_count;
+  const cl_device_id *devices = pocl_program_query_devices (program, &device_count);
   switch (param_name)
   {
   case CL_PROGRAM_REFERENCE_COUNT:
@@ -139,7 +160,7 @@ POname(clGetProgramInfo)(cl_program program,
       POCL_RETURN_ERROR_COND(program->build_status != CL_BUILD_SUCCESS,
                              CL_INVALID_PROGRAM);
       size_t const value_size
-          = sizeof (size_t) * program->associated_num_devices;
+          = sizeof (size_t) * device_count;
       POCL_RETURN_GETINFO_INNER (
           value_size, get_binary_sizes (program, (size_t *)param_value));
     }
@@ -149,7 +170,7 @@ POname(clGetProgramInfo)(cl_program program,
       POCL_RETURN_ERROR_COND(program->build_status != CL_BUILD_SUCCESS,
                              CL_INVALID_PROGRAM);
       size_t const value_size
-          = sizeof (unsigned char *) * program->associated_num_devices;
+          = sizeof (unsigned char *) * device_count;
       POCL_RETURN_GETINFO_INNER (
           value_size, get_binaries (program, (unsigned char **)param_value));
     }
@@ -165,13 +186,13 @@ POname(clGetProgramInfo)(cl_program program,
     }
 
   case CL_PROGRAM_NUM_DEVICES:
-    POCL_RETURN_GETINFO (cl_uint, program->associated_num_devices);
+    POCL_RETURN_GETINFO (cl_uint, device_count);
 
   case CL_PROGRAM_DEVICES:
     {
       size_t const value_size
-          = sizeof (cl_device_id) * program->associated_num_devices;
-      POCL_RETURN_GETINFO_SIZE (value_size, program->associated_devices);
+          = sizeof (cl_device_id) * device_count;
+      POCL_RETURN_GETINFO_SIZE (value_size, devices);
     }
 
   case CL_PROGRAM_NUM_KERNELS:

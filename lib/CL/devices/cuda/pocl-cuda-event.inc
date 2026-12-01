@@ -10,7 +10,11 @@ pocl_cuda_schedule_ready (cl_event event)
   if (pocl_is_semaphore_command (event->command_type)
       && !event->failed_dependency
       && !pocl_semaphore_command_ready (event->command->command.semaphore))
-    return;
+    {
+      if (pocl_semaphore_monitor_external (event->command->command.semaphore) == 0)
+        return;
+      event->failed_dependency = 1;
+    }
   data->scheduled = 1;
   pocl_cuda_queue_data_t *queue_data = event->queue->data;
   PTHREAD_CHECK (pthread_mutex_lock (&queue_data->lock));
@@ -267,10 +271,15 @@ pocl_cuda_free_event_data (cl_event event)
       pocl_cuda_event_data_t *event_data
           = (pocl_cuda_event_data_t *)event->data;
       PTHREAD_CHECK (pthread_cond_destroy (&event_data->event_cond));
-      if (event_data->start != NULL)
-        cuEventDestroy (event_data->start);
-      if (event_data->end != NULL)
-        cuEventDestroy (event_data->end);
+      if (event_data->start != NULL || event_data->end != NULL)
+        {
+          const pocl_cuda_device_data_t *device = event->queue->device->data;
+          CUDA_CHECK_ABORT (cuCtxSetCurrent (device->context), "cuCtxSetCurrent");
+          if (event_data->start != NULL)
+            CUDA_CHECK_ABORT (cuEventDestroy (event_data->start), "cuEventDestroy start");
+          if (event_data->end != NULL)
+            CUDA_CHECK_ABORT (cuEventDestroy (event_data->end), "cuEventDestroy end");
+        }
       if (event_data->image_transfer)
         {
           PTHREAD_CHECK (pthread_mutex_destroy (&event_data->image_transfer->lock));

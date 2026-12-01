@@ -10,6 +10,17 @@
 
 #include <stdlib.h>
 
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+extern CUresult CUDAAPI cuGpidlStreamSetComputeUnits(CUstream, unsigned, unsigned);
+
+static CUresult configure_compute_units(cl_command_queue queue, CUstream stream) {
+  cl_device_id device = queue->device;
+  if (device->parent_device == NULL && device->max_sub_devices < 2)
+    return CUDA_SUCCESS;
+  return cuGpidlStreamSetComputeUnits(stream, device->core_start, device->core_count);
+}
+#endif
+
 void pocl_cuda_submit_node(_cl_command_node *, cl_command_queue, int);
 void pocl_cuda_finalize_command(cl_device_id, cl_event);
 
@@ -198,6 +209,16 @@ cl_int pocl_cuda_create_queue(cl_command_queue queue, CUcontext context, int use
     POCL_MEM_FREE(queue->data);
     return CL_OUT_OF_RESOURCES;
   }
+
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+  result = configure_compute_units(queue, queue_data->stream);
+  if (result != CUDA_SUCCESS) {
+    POCL_MSG_ERR("[CUDA] Cannot bind queue to its CU range: %d\n", (int)result);
+    queue->data = NULL;
+    destroy_queue_data(queue_data);
+    return CL_OUT_OF_RESOURCES;
+  }
+#endif
 
   if (register_exit_handler() != 0) {
     POCL_MSG_ERR("[CUDA] Failed to register process-exit queue cleanup\n");

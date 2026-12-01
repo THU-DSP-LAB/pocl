@@ -1369,7 +1369,9 @@ struct _cl_device_id {
   cl_command_queue_properties on_host_queue_props;
   cl_bool mutable_host_queue_properties;
   cl_bool binary_semaphores;
+  cl_bool opaque_fd_semaphores;
   cl_bool bda_single_device;
+  cl_bool bda_isolated_devices;
   /* OpenCL 2.1 */
 
   cl_uint max_num_sub_groups;

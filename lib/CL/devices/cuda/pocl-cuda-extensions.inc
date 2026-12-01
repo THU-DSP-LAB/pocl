@@ -73,6 +73,13 @@ pocl_cuda_setup_optional_extensions (cl_device_id device,
       = sizeof (void *) == sizeof (cl_mem_device_address_ext)
         && !pocl_get_bool_option ("POCL_CUDA_DISABLE_BUFFER_DEVICE_ADDRESS", 0);
   const char *arch = pocl_get_string_option ("YANG_CUDA_ARCH", "");
+  device->bda_isolated_devices = device->bda_single_device;
+  if (data->device == 1
+      && pocl_get_bool_option ("YANG_GPIDL_SECOND_DEVICE_DISABLE_SEMAPHORE", 0))
+    device->binary_semaphores = CL_FALSE;
+#ifdef __linux__
+  device->opaque_fd_semaphores = device->binary_semaphores && strcmp (arch, "gpidl") == 0;
+#endif
   device->cmdbuf_khr_1_0 = data->use_queue_threads && strcmp (arch, "gpidl") == 0;
   device->cmdbuf_mutable_dispatch_capabilities = 0;
   if (device->cmdbuf_khr_1_0)
@@ -85,6 +92,10 @@ pocl_cuda_setup_optional_extensions (cl_device_id device,
   const char *extensions[] = {
     device->extensions,
     device->binary_semaphores ? " " CL_KHR_SEMAPHORE_EXTENSION_NAME : "",
+    device->opaque_fd_semaphores
+        ? " " CL_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME
+          " " CL_KHR_EXTERNAL_SEMAPHORE_OPAQUE_FD_EXTENSION_NAME
+        : "",
     device->bda_single_device ? " " CL_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME : "",
     device->cmdbuf_khr_1_0 ? " " CL_KHR_COMMAND_BUFFER_EXTENSION_NAME : "",
     device->cmdbuf_mutable_dispatch_capabilities

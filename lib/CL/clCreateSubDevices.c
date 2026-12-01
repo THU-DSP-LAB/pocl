@@ -83,25 +83,31 @@ POname(clCreateSubDevices)(cl_device_id in_device,
     * differently */
    if (properties[0] == CL_DEVICE_PARTITION_EQUALLY)
      {
-       /* error out if the number of CUs per device is 0 or bigger than the
-        * number of CUs of in_device */
+       POCL_GOTO_ERROR_COND (properties[1] <= 0, CL_INVALID_VALUE);
        POCL_GOTO_ERROR_COND (
-           (properties[1] == 0
-            || (cl_uint)properties[1] > in_device->max_compute_units),
-           CL_INVALID_VALUE);
+           (uint64_t)properties[1] > in_device->max_compute_units,
+           CL_INVALID_DEVICE_PARTITION_COUNT);
        // error out if properties isn't zero-terminated
        POCL_GOTO_ERROR_COND (properties[2] != 0, CL_INVALID_VALUE);
+
+       POCL_GOTO_ERROR_COND (
+           properties[1] == in_device->max_compute_units,
+           CL_DEVICE_PARTITION_FAILED);
 
        count_devices = in_device->max_compute_units / properties[1];
        num_props = 3; // partition type, CUs per device, terminating 0
      }
    else if (properties[0] == CL_DEVICE_PARTITION_BY_COUNTS)
      {
-       cl_uint total_cus = 0;
+       uint64_t total_cus = 0;
        i = 1;
        while (properties[i] != 0)
          {
            count_devices++;
+           POCL_GOTO_ERROR_COND (
+               properties[i] < 0
+                   || (uint64_t)properties[i] > in_device->max_compute_units - total_cus,
+               CL_INVALID_DEVICE_PARTITION_COUNT);
            total_cus += properties[i];
            ++i;
          }
@@ -146,12 +152,22 @@ POname(clCreateSubDevices)(cl_device_id in_device,
        POCL_INIT_OBJECT (new_devs[i], in_device);
 
        new_devs[i]->parent_device = in_device;
+       new_devs[i]->partition_type = NULL;
+       new_devs[i]->builtin_kernel_list = NULL;
+       new_devs[i]->builtin_kernels_with_version = NULL;
        if (in_device->builtin_kernel_list)
          {
            new_devs[i]->builtin_kernel_list
                = strdup (in_device->builtin_kernel_list);
+           POCL_GOTO_ERROR_COND (new_devs[i]->builtin_kernel_list == NULL,
+                                 CL_OUT_OF_HOST_MEMORY);
+         }
+       if (in_device->num_builtin_kernels != 0)
+         {
            new_devs[i]->builtin_kernels_with_version = malloc (
                in_device->num_builtin_kernels * sizeof (cl_name_version));
+           POCL_GOTO_ERROR_COND (new_devs[i]->builtin_kernels_with_version == NULL,
+                                 CL_OUT_OF_HOST_MEMORY);
            memcpy (new_devs[i]->builtin_kernels_with_version,
                    in_device->builtin_kernels_with_version,
                    in_device->num_builtin_kernels * sizeof (cl_name_version));
@@ -201,20 +217,15 @@ POname(clCreateSubDevices)(cl_device_id in_device,
 
 ERROR:
   if (new_devs) {
-    // release all objects
-    for (i = 0; i < count_devices; ++i) {
-      int new_refcount = 0;
-      // the first NULL new_devs indicates we're done
-      // with the ones we actually managed to allocate
-      if (new_devs[i] == NULL)
-        break;
-      POCL_RELEASE_OBJECT (new_devs[i], new_refcount);
-      if (new_refcount == 0)
-        {
-          POCL_MEM_FREE (new_devs[i]);
-          POCL_MEM_FREE (new_devs[i]->partition_type);
-        }
-    }
+    for (i = 0; i < count_devices && new_devs[i] != NULL; ++i)
+      {
+        cl_device_id dev = new_devs[i];
+        POCL_DESTROY_OBJECT (dev);
+        free (dev->partition_type);
+        free (dev->builtin_kernel_list);
+        free (dev->builtin_kernels_with_version);
+        free (dev);
+      }
 
     POCL_MEM_FREE (new_devs);
   }

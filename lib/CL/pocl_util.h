@@ -233,6 +233,12 @@ int pocl_setup_context (cl_context context);
 /* Helpers for dealing with devices / subdevices */
 
 cl_device_id pocl_real_dev (const cl_device_id);
+
+const cl_device_id *pocl_program_query_devices (cl_program program, cl_uint *count);
+
+cl_command_queue pocl_create_migration_queue (
+    cl_context context, cl_device_id device,
+    cl_command_queue_properties properties, cl_int *status);
 cl_device_id * pocl_unique_device_list(const cl_device_id * in, cl_uint num, cl_uint *real);
 int pocl_device_supports_builtin_kernel (cl_device_id dev,
                                          const char *kernel_name);

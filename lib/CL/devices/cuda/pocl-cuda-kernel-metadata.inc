@@ -118,6 +118,9 @@ int
 pocl_cuda_create_kernel (cl_device_id device, cl_program program,
                          cl_kernel kernel, unsigned device_i)
 {
+  const pocl_cuda_device_data_t *data = device->data;
+  if (CUDA_CHECK_ERROR (cuCtxSetCurrent (data->context), "cuCtxSetCurrent"))
+    return CL_OUT_OF_RESOURCES;
   return pocl_cuda_create_kernel_data (program, kernel, device_i);
 }
 

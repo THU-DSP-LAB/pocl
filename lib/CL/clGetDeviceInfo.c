@@ -70,6 +70,11 @@ POname(clGetDeviceInfo)(cl_device_id   device,
 
   switch (param_name)
   {
+  case CL_DEVICE_SEMAPHORE_IMPORT_HANDLE_TYPES_KHR:
+  case CL_DEVICE_SEMAPHORE_EXPORT_HANDLE_TYPES_KHR:
+    POCL_RETURN_ERROR_COND (!device->opaque_fd_semaphores, CL_INVALID_VALUE);
+    POCL_RETURN_GETINFO (cl_external_semaphore_handle_type_khr,
+                         CL_SEMAPHORE_HANDLE_OPAQUE_FD_KHR);
   case CL_DEVICE_SEMAPHORE_TYPES_KHR:
     POCL_RETURN_ERROR_COND (!device->binary_semaphores, CL_INVALID_VALUE);
     POCL_RETURN_GETINFO (cl_semaphore_type_khr, CL_SEMAPHORE_TYPE_BINARY_KHR);

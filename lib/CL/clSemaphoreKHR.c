@@ -2,6 +2,12 @@
 #include "pocl_mem_management.h"
 #include "pocl_util.h"
 
+#include <limits.h>
+#include <errno.h>
+#ifdef __linux__
+#include <unistd.h>
+#endif
+
 static const char semaphore_type_token;
 
 static int
@@ -24,6 +30,8 @@ typedef struct
 {
   cl_device_id device;
   size_t properties_size;
+  int import_fd;
+  cl_bool export_opaque_fd;
 } semaphore_properties;
 
 static int
@@ -36,12 +44,27 @@ context_has_device (cl_context context, cl_device_id device)
 }
 
 static cl_int
+parse_export_types (const cl_semaphore_properties_khr **prop,
+                    semaphore_properties *parsed)
+{
+  if (parsed->export_opaque_fd || **prop != CL_SEMAPHORE_HANDLE_OPAQUE_FD_KHR)
+    return CL_INVALID_VALUE;
+  ++*prop;
+  if (**prop != CL_SEMAPHORE_EXPORT_HANDLE_TYPES_LIST_END_KHR)
+    return CL_INVALID_VALUE;
+  ++*prop;
+  parsed->export_opaque_fd = CL_TRUE;
+  return CL_SUCCESS;
+}
+
+static cl_int
 parse_properties (cl_context context, const cl_semaphore_properties_khr *list,
                   semaphore_properties *parsed)
 {
   POCL_RETURN_ERROR_COND (list == NULL, CL_INVALID_VALUE);
   const cl_semaphore_properties_khr *prop = list;
   int has_type = 0;
+  parsed->import_fd = -1;
   for (; *prop != 0;)
     {
       const cl_semaphore_properties_khr name = *prop++;
@@ -61,6 +84,18 @@ parse_properties (cl_context context, const cl_semaphore_properties_khr *list,
               || !context_has_device (context, parsed->device), CL_INVALID_DEVICE);
           ++prop;
           break;
+        case CL_SEMAPHORE_HANDLE_OPAQUE_FD_KHR:
+          POCL_RETURN_ERROR_COND (parsed->import_fd >= 0 || *prop < 0 || *prop > INT_MAX,
+                                  CL_INVALID_VALUE);
+          parsed->import_fd = (int)*prop++;
+          break;
+        case CL_SEMAPHORE_EXPORT_HANDLE_TYPES_KHR:
+          {
+            cl_int status = parse_export_types (&prop, parsed);
+            if (status != CL_SUCCESS)
+              return status;
+            break;
+          }
         default:
           return CL_INVALID_PROPERTY;
         }
@@ -73,6 +108,12 @@ parse_properties (cl_context context, const cl_semaphore_properties_khr *list,
     }
   POCL_RETURN_ERROR_COND (!pocl_real_dev (parsed->device)->binary_semaphores,
                           CL_INVALID_DEVICE);
+  if (parsed->import_fd >= 0 || parsed->export_opaque_fd)
+    {
+      POCL_RETURN_ERROR_COND (!parsed->device->opaque_fd_semaphores, CL_INVALID_DEVICE);
+      POCL_RETURN_ERROR_COND (parsed->import_fd >= 0 && parsed->export_opaque_fd,
+                              CL_INVALID_OPERATION);
+    }
   parsed->properties_size = (size_t)(prop + 1 - list) * sizeof (*prop);
   return CL_SUCCESS;
 }
@@ -96,6 +137,18 @@ POname (clCreateSemaphoreWithPropertiesKHR) (
   POCL_GOTO_ERROR_COND (semaphore->properties == NULL, CL_OUT_OF_HOST_MEMORY);
   memcpy (semaphore->properties, properties, parsed.properties_size);
   semaphore->properties_size = parsed.properties_size;
+  semaphore->export_opaque_fd = parsed.export_opaque_fd;
+  if (parsed.import_fd >= 0)
+    {
+      semaphore->opaque_fd = pocl_semaphore_fd_import (parsed.import_fd);
+      POCL_GOTO_ERROR_COND (semaphore->opaque_fd == NULL,
+                           errno == ENOMEM ? CL_OUT_OF_HOST_MEMORY : CL_INVALID_VALUE);
+    }
+  else if (parsed.export_opaque_fd)
+    {
+      semaphore->opaque_fd = pocl_semaphore_fd_create ();
+      POCL_GOTO_ERROR_COND (semaphore->opaque_fd == NULL, CL_OUT_OF_RESOURCES);
+    }
   semaphore->context = context;
   semaphore->device = parsed.device;
   POCL_INIT_OBJECT (semaphore, context);
@@ -105,11 +158,20 @@ POname (clCreateSemaphoreWithPropertiesKHR) (
   semaphore->semaphore_type = &semaphore_type_token;
 #endif
   POname (clRetainContext) (context);
+#ifdef __linux__
+  if (parsed.import_fd >= 0)
+    close (parsed.import_fd);
+#endif
 
 ERROR:
   if (errcode != CL_SUCCESS)
     {
-      free (semaphore);
+      if (semaphore != NULL)
+        {
+          pocl_semaphore_fd_release (semaphore->opaque_fd);
+          free (semaphore->properties);
+          free (semaphore);
+        }
       semaphore = NULL;
     }
   if (errcode_ret != NULL)
@@ -141,6 +203,7 @@ POname (clReleaseSemaphoreKHR) (cl_semaphore_khr semaphore)
     {
       cl_context context = semaphore->context;
       POCL_DESTROY_OBJECT (semaphore);
+      pocl_semaphore_fd_release (semaphore->opaque_fd);
       free (semaphore->properties);
       free (semaphore);
       POname (clReleaseContext) (context);
@@ -166,6 +229,13 @@ POname (clGetSemaphoreInfoKHR) (cl_semaphore_khr semaphore,
       POCL_RETURN_GETINFO (cl_device_id, semaphore->device);
     case CL_SEMAPHORE_TYPE_KHR:
       POCL_RETURN_GETINFO (cl_semaphore_type_khr, CL_SEMAPHORE_TYPE_BINARY_KHR);
+    case CL_SEMAPHORE_EXPORTABLE_KHR:
+      POCL_RETURN_GETINFO (cl_bool, semaphore->export_opaque_fd);
+    case CL_SEMAPHORE_EXPORT_HANDLE_TYPES_KHR:
+      if (!semaphore->export_opaque_fd)
+        POCL_RETURN_GETINFO_INNER (0, (void)0);
+      POCL_RETURN_GETINFO (cl_external_semaphore_handle_type_khr,
+                           CL_SEMAPHORE_HANDLE_OPAQUE_FD_KHR);
     case CL_SEMAPHORE_PROPERTIES_KHR:
       POCL_RETURN_GETINFO_SIZE (semaphore->properties_size, semaphore->properties);
     case CL_SEMAPHORE_REFERENCE_COUNT_KHR:
@@ -178,7 +248,7 @@ POname (clGetSemaphoreInfoKHR) (cl_semaphore_khr semaphore,
     case CL_SEMAPHORE_PAYLOAD_KHR:
       {
         POCL_LOCK (semaphore->context->semaphore_lock);
-        cl_semaphore_payload_khr payload = semaphore->payload;
+        cl_semaphore_payload_khr payload = pocl_semaphore_payload (semaphore);
         POCL_UNLOCK (semaphore->context->semaphore_lock);
         POCL_RETURN_GETINFO (cl_semaphore_payload_khr, payload);
       }
@@ -197,12 +267,19 @@ POname (clGetSemaphoreHandleForTypeKHR) (
   POCL_RETURN_ERROR_COND (!valid_semaphore (semaphore),
                           CL_INVALID_SEMAPHORE_KHR);
   POCL_RETURN_ERROR_COND (device != semaphore->device, CL_INVALID_DEVICE);
-  (void)handle_type;
-  (void)handle_size;
-  (void)handle_ptr;
-  (void)handle_size_ret;
-  /* The base extension never creates semaphores with an exportable type. */
-  return CL_INVALID_VALUE;
+  POCL_RETURN_ERROR_COND (handle_type != CL_SEMAPHORE_HANDLE_OPAQUE_FD_KHR
+                              || !semaphore->export_opaque_fd,
+                          CL_INVALID_VALUE);
+  POCL_RETURN_ERROR_COND (handle_ptr != NULL && handle_size < sizeof (int),
+                          CL_INVALID_VALUE);
+  if (handle_size_ret != NULL)
+    *handle_size_ret = sizeof (int);
+  if (handle_ptr == NULL)
+    return CL_SUCCESS;
+  int fd = pocl_semaphore_fd_export (semaphore->opaque_fd);
+  POCL_RETURN_ERROR_COND (fd < 0, CL_OUT_OF_RESOURCES);
+  memcpy (handle_ptr, &fd, sizeof (fd));
+  return CL_SUCCESS;
 }
 POsym (clGetSemaphoreHandleForTypeKHR)
 
@@ -232,7 +309,9 @@ validate_enqueue (cl_command_queue queue, const semaphore_request *request)
       POCL_RETURN_ERROR_COND (queue->context != semaphore->context,
                               CL_INVALID_CONTEXT);
       for (cl_uint j = 0; j < i; ++j)
-        if (request->semaphores[j] == semaphore)
+        if (request->semaphores[j] == semaphore
+            || pocl_semaphore_fd_same (request->semaphores[j]->opaque_fd,
+                                       semaphore->opaque_fd))
           return CL_INVALID_VALUE;
     }
   cl_int status = pocl_check_event_wait_list (queue, request->num_events,

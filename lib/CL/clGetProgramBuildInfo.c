@@ -31,11 +31,10 @@
 static int
 pocl_cl_device_assoc_index (cl_program program, cl_device_id device)
 {
-  unsigned i;
-  assert (program);
-  for (i = 0; i < program->associated_num_devices; i++)
-    if (program->associated_devices[i] == device
-        || program->associated_devices[i] == device->parent_device)
+  cl_uint count;
+  const cl_device_id *devices = pocl_program_query_devices (program, &count);
+  for (cl_uint i = 0; i < count; ++i)
+    if (devices[i] == device)
       return i;
   return -1;
 }
@@ -43,11 +42,9 @@ pocl_cl_device_assoc_index (cl_program program, cl_device_id device)
 static int
 pocl_cl_device_built_index (cl_program program, cl_device_id device)
 {
-  unsigned i;
-  assert (program);
-  for (i = 0; i < program->num_devices; i++)
-    if (program->devices[i] == device
-        || program->devices[i] == device->parent_device)
+  const cl_device_id root = pocl_real_dev (device);
+  for (cl_uint i = 0; i < program->num_devices; ++i)
+    if (program->devices[i] == device || program->devices[i] == root)
       return i;
   return -1;
 }
@@ -68,11 +65,12 @@ POname(clGetProgramBuildInfo)(cl_program            program,
 
   /*  Returns CL_INVALID_DEVICE if device is not in the list
    *  of devices associated with program. */
-  int device_i = pocl_cl_device_assoc_index (program, device);
-  POCL_RETURN_ERROR_ON ((device_i < 0), CL_INVALID_DEVICE,
+  POCL_RETURN_ERROR_ON ((pocl_cl_device_assoc_index (program, device) < 0),
+                        CL_INVALID_DEVICE,
                         "Device is not in the list of devices"
                         " associated with the program\n");
 
+  const int device_i = pocl_cl_device_built_index (program, device);
   switch (param_name) {
   case CL_PROGRAM_BUILD_STATUS:
     {
@@ -99,7 +97,6 @@ POname(clGetProgramBuildInfo)(cl_program            program,
         {
           /*  If build status of program for device is CL_BUILD_NONE,
            *  an empty string is returned. */
-          device_i = pocl_cl_device_built_index (program, device);
           if (device_i < 0)
             POCL_RETURN_GETINFO_STR ("");
           if (program->build_log[device_i])
@@ -123,7 +120,7 @@ POname(clGetProgramBuildInfo)(cl_program            program,
 
   case CL_PROGRAM_BUILD_GLOBAL_VARIABLE_TOTAL_SIZE:
     {
-      POCL_RETURN_GETINFO (size_t, program->global_var_total_size[device_i]);
+      POCL_RETURN_GETINFO (size_t, device_i < 0 ? 0 : program->global_var_total_size[device_i]);
     }
   }
   

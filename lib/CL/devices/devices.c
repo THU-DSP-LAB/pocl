@@ -155,6 +155,22 @@ pocl_platform_has_device_extension (cl_platform_id platform, const char *name)
   return CL_FALSE;
 }
 
+cl_bool
+pocl_platform_all_devices_have_extension (cl_platform_id platform, const char *name)
+{
+  if (pocl_init_devices (platform) != CL_SUCCESS)
+    return CL_FALSE;
+  cl_bool found_device = CL_FALSE;
+  cl_device_id device;
+  LL_FOREACH_ATOMIC (pocl_devices, device)
+    {
+      if (!device_has_extension (device, name))
+        return CL_FALSE;
+      found_device = CL_TRUE;
+    }
+  return found_device;
+}
+
 const char *
 pocl_get_device_name (unsigned index)
 {

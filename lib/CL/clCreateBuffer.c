@@ -101,7 +101,13 @@ create_memobject (const memobject_create_info *info, cl_int *errcode_ret)
     }
   if ((info->private_address) && context->num_devices > 1)
     for (unsigned dev = 0; dev < context->num_devices; ++dev)
-      POCL_GOTO_ERROR_COND (context->devices[dev]->bda_single_device, CL_INVALID_DEVICE);
+      {
+        cl_device_id device = context->devices[dev];
+        POCL_GOTO_ERROR_COND (
+            device->bda_single_device
+                && (!device->bda_isolated_devices || host_ptr_is_svm),
+            CL_INVALID_DEVICE);
+      }
 
   if (flags & CL_MEM_IMMUTABLE_EXT)
     {

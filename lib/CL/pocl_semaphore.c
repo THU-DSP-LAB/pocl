@@ -1,6 +1,7 @@
 #include "pocl_semaphore.h"
 #include "pocl_mem_management.h"
 #include "utlist.h"
+#include <errno.h>
 
 cl_int
 pocl_reserve_semaphore_edges (pocl_semaphore_command *operation,
@@ -69,6 +70,42 @@ eligible_wait (pocl_semaphore_link *wait)
   return wait;
 }
 
+cl_semaphore_payload_khr
+pocl_semaphore_payload (cl_semaphore_khr semaphore)
+{
+  return semaphore->opaque_fd == NULL ? semaphore->payload
+      : pocl_semaphore_fd_payload (semaphore->opaque_fd);
+}
+
+static int
+reserve_external (pocl_semaphore_command *operation)
+{
+  if (operation->external_reserved)
+    return 1;
+  const uint32_t expected = operation->signal ? 0 : 1;
+  int status = 1;
+  cl_uint i = 0;
+  for (; i < operation->count; ++i)
+    {
+      pocl_semaphore_opaque_fd *fd = operation->links[i].semaphore->opaque_fd;
+      if (fd)
+        status = pocl_semaphore_fd_reserve (fd, expected);
+      if (status <= 0)
+        break;
+    }
+  operation->external_reserved = i == operation->count;
+  if (!operation->external_reserved)
+    while (i > 0)
+      {
+        pocl_semaphore_opaque_fd *fd = operation->links[--i].semaphore->opaque_fd;
+        if (fd)
+          pocl_semaphore_fd_unreserve (fd);
+      }
+  if (status < 0)
+    operation->poisoned = CL_TRUE;
+  return operation->external_reserved || operation->poisoned;
+}
+
 static int
 ready_locked (pocl_semaphore_command *operation)
 {
@@ -81,7 +118,7 @@ ready_locked (pocl_semaphore_command *operation)
       pocl_semaphore_link *eligible = *queue_head (link);
       if (!operation->signal)
         eligible = eligible_wait (eligible);
-      if (eligible != link || link->semaphore->payload != expected)
+      if (eligible != link || pocl_semaphore_payload (link->semaphore) != expected)
         return 0;
     }
   return 1;
@@ -92,9 +129,68 @@ pocl_semaphore_command_ready (pocl_semaphore_command *operation)
 {
   cl_context context = operation->event->context;
   POCL_LOCK (context->semaphore_lock);
-  const int ready = ready_locked (operation);
+  const int ready = ready_locked (operation)
+                    && (operation->poisoned || reserve_external (operation));
   POCL_UNLOCK (context->semaphore_lock);
   return ready;
+}
+
+static void *
+monitor_external (void *argument)
+{
+  pocl_semaphore_command *operation = argument;
+  cl_event event = operation->event;
+  pocl_semaphore_opaque_fd *fd = NULL;
+  for (cl_uint i = 0; fd == NULL && i < operation->count; ++i)
+    fd = operation->links[i].semaphore->opaque_fd;
+
+  while (1)
+    {
+      const int status = pocl_semaphore_fd_wait_change (fd, pocl_semaphore_fd_payload (fd));
+      POCL_LOCK_OBJ (event);
+      const int finished = event->status != CL_QUEUED || event->command == NULL;
+      if (!finished)
+        {
+          if (status != 0 && status != ETIMEDOUT)
+            event->failed_dependency = 1;
+          event->queue->device->ops->notify (event->queue->device, event, NULL);
+        }
+      POCL_UNLOCK_OBJ (event);
+      if (finished)
+        break;
+    }
+  pocl_release_semaphore_command (operation);
+  return NULL;
+}
+
+int
+pocl_semaphore_monitor_external (pocl_semaphore_command *operation)
+{
+  if (operation->external_monitor)
+    return 0;
+  cl_uint i = 0;
+  while (i < operation->count && !operation->links[i].semaphore->opaque_fd)
+    ++i;
+  if (i == operation->count)
+    return 0;
+
+  pthread_attr_t attr;
+  int status = pthread_attr_init (&attr);
+  if (status != 0)
+    return status;
+  status = pthread_attr_setdetachstate (&attr, PTHREAD_CREATE_DETACHED);
+  if (status == 0)
+    {
+      pthread_t thread;
+      POCL_ATOMIC_INC (operation->references);
+      status = pthread_create (&thread, &attr, monitor_external, operation);
+      if (status != 0)
+        pocl_release_semaphore_command (operation);
+      else
+        operation->external_monitor = CL_TRUE;
+    }
+  pthread_attr_destroy (&attr);
+  return status;
 }
 
 void
@@ -127,7 +223,7 @@ paired_wait (pocl_semaphore_link *signal)
 {
   cl_semaphore_khr semaphore = signal->semaphore;
   pocl_semaphore_link *wait = eligible_wait (semaphore->waits);
-  if (wait != NULL && semaphore->payload != 0)
+  if (wait != NULL && pocl_semaphore_payload (semaphore) != 0)
     wait = eligible_wait (wait->next);
   for (pocl_semaphore_link *prior = semaphore->signals; prior != signal;
        prior = prior->next)
@@ -156,9 +252,21 @@ finish_link (pocl_semaphore_link *link, int success,
              pocl_semaphore_command **pending)
 {
   cl_semaphore_khr semaphore = link->semaphore;
-  if (success)
-    semaphore->payload = link->operation->signal ? 1 : 0;
-  else if (link->operation->signal)
+  const uint32_t expected = link->operation->signal ? 0 : 1;
+  if (semaphore->opaque_fd && link->operation->external_reserved)
+    {
+      if (success)
+        {
+          const int committed = pocl_semaphore_fd_transition (
+              semaphore->opaque_fd, expected, 1 - expected);
+          assert (committed);
+          (void)committed;
+        }
+      pocl_semaphore_fd_unreserve (semaphore->opaque_fd);
+    }
+  else if (success && !semaphore->opaque_fd)
+    semaphore->payload = 1 - expected;
+  if (!success && link->operation->signal)
     poison_wait (link->failed_wait, pending);
 
   pocl_semaphore_link **head = queue_head (link);

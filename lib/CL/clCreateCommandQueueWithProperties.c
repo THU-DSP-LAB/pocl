@@ -48,11 +48,9 @@ POname(clCreateCommandQueueWithProperties)(cl_context context,
 
   POCL_GOTO_ERROR_COND ((!IS_CL_OBJECT_VALID (device)), CL_INVALID_DEVICE);
 
-  for (i=0; i<context->num_devices; i++)
-    {
-      if (context->devices[i] == pocl_real_dev (device))
-        found = CL_TRUE;
-    }
+  for (i = 0; i < context->num_create_devices; ++i)
+    if (context->create_devices[i] == device)
+      found = CL_TRUE;
 
   POCL_GOTO_ERROR_ON((found == CL_FALSE), CL_INVALID_DEVICE,
                      "Could not find device in the context\n");
