@@ -126,6 +126,7 @@ _cl_command_node* pocl_mem_manager_new_command ()
 void pocl_mem_manager_free_command (_cl_command_node *cmd_ptr)
 {
   pocl_release_command_buffer_locks (cmd_ptr);
+  pocl_release_image_wrappers (cmd_ptr);
   if (cmd && cmd->buffered)
     {
       /* TODO: recycle these somehow? */

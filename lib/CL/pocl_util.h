@@ -146,7 +146,6 @@ cl_int pocl_create_command_migrate (
   const cl_event *wait_list,
   pocl_buffer_migration_info *migration_infos);
 
-void pocl_cancel_svm_unmap (cl_mem mem, mem_mapping_t *map);
 
 void pocl_command_enqueue (cl_command_queue command_queue,
                           _cl_command_node *node);

@@ -199,8 +199,8 @@ pocl_rect_copy (cl_command_buffer_khr command_buffer,
   POCL_RETURN_ERROR_ON (
       ((dst->flags | POCL_MEM_BS (dst)->flags) & CL_MEM_IMMUTABLE_EXT),
       CL_INVALID_OPERATION, "Cannot modify immutable destination\n");
-  if (command_buffer != NULL
-      || !command_queue->device->ops->image_buffer_commands)
+  if (command_buffer == NULL
+      && !command_queue->device->ops->image_buffer_commands)
     {
       if (IS_IMAGE1D_BUFFER (src) && IS_IMAGE1D_BUFFER (dst))
         {

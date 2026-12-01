@@ -74,6 +74,7 @@
 #include "pocl_util.h"
 #include "pocl_cmdbuf_profiling.h"
 #include "pocl_image_layout.h"
+#include "pocl_image_util.h"
 #include "utlist.h"
 #include "utlist_addon.h"
 
@@ -989,50 +990,8 @@ pocl_command_push (_cl_command_node *node,
 }
 
 static void
-remove_failed_svm_map_locked (cl_mem mem, mem_mapping_t *map)
-{
-  DL_DELETE (mem->mappings, map);
-  --mem->map_count;
-  free (map);
-}
-
-void
-pocl_cancel_svm_unmap (cl_mem mem, mem_mapping_t *map)
-{
-  POCL_LOCK_OBJ (mem);
-  map->unmap_requested = 0;
-  const int discard = map->map_failed;
-  if (discard)
-    remove_failed_svm_map_locked (mem, map);
-  POCL_UNLOCK_OBJ (mem);
-  if (discard)
-    POname (clReleaseMemObject) (mem);
-}
-
-static void
-pocl_finish_svm_map (const _cl_command_map *command, cl_int status)
-{
-  cl_mem mem = command->buffer;
-  if (!mem->mem_host_ptr_is_svm)
-    return;
-  mem_mapping_t *map = command->mapping;
-  POCL_LOCK_OBJ (mem);
-  map->map_pending = CL_FALSE;
-  if (map->unmap_finished)
-    {
-      free (map);
-      POCL_UNLOCK_OBJ (mem);
-      return;
-    }
-  map->map_failed = status < CL_COMPLETE;
-  const int discard = map->map_failed && !map->unmap_requested;
-  if (discard)
-    remove_failed_svm_map_locked (mem, map);
-  POCL_UNLOCK_OBJ (mem);
-  if (discard)
-    POname (clReleaseMemObject) (mem);
 pocl_remove_mapping_locked (cl_device_id dev, cl_mem backing,
-                             mem_mapping_t *mapping)
+                            mem_mapping_t *mapping)
 {
   if (dev->ops->free_mapping_ptr)
     dev->ops->free_mapping_ptr (dev->data,
@@ -1040,7 +999,10 @@ pocl_remove_mapping_locked (cl_device_id dev, cl_mem backing,
                                 backing, mapping);
   DL_DELETE (backing->mappings, mapping);
   --backing->map_count;
-  free (mapping);
+  if (mapping->map_pending)
+    mapping->unmap_finished = CL_TRUE;
+  else
+    free (mapping);
 }
 
 static void
@@ -1049,19 +1011,7 @@ pocl_unmap_command_finished (cl_device_id dev, _cl_command_t *cmd)
   cl_mem backing = POCL_MEM_BS (cmd->unmap.buffer);
   POCL_LOCK_OBJ (backing);
   assert (cmd->unmap.mapping->unmap_requested);
-  mem_mapping_t *mapping = cmd->unmap.mapping;
-  if (mapping->map_pending)
-    {
-      if (dev->ops->free_mapping_ptr)
-        dev->ops->free_mapping_ptr (dev->data,
-                                    &backing->device_ptrs[dev->global_mem_id],
-                                    backing, mapping);
-      DL_DELETE (backing->mappings, mapping);
-      --backing->map_count;
-      mapping->unmap_finished = CL_TRUE;
-    }
-  else
-    pocl_remove_mapping_locked (dev, backing, mapping);
+  pocl_remove_mapping_locked (dev, backing, cmd->unmap.mapping);
   POCL_UNLOCK_OBJ (backing);
 }
 
@@ -1080,7 +1030,7 @@ pocl_cancel_unmap (cl_device_id dev, cl_mem backing, mem_mapping_t *mapping)
 }
 
 static void
-pocl_finish_image_map (_cl_command_node *node, cl_int status)
+pocl_finish_tracked_map (_cl_command_node *node, cl_int status)
 {
   cl_mem backing = POCL_MEM_BS (node->command.map.buffer);
   mem_mapping_t *mapping = node->command.map.mapping;
@@ -1830,12 +1780,12 @@ static void pocl_free_event_node (_cl_command_node *node, cl_int status)
       POCL_MEM_FREE (node->command.native.args);
       break;
 
-    case CL_COMMAND_MAP_IMAGE:
-      pocl_finish_image_map (node, status);
-      break;
-
     case CL_COMMAND_MAP_BUFFER:
-      pocl_finish_svm_map (&node->command.map, status);
+      if (!node->command.map.buffer->mem_host_ptr_is_svm)
+        break;
+      POCL_FALLTHROUGH;
+    case CL_COMMAND_MAP_IMAGE:
+      pocl_finish_tracked_map (node, status);
       break;
 
     case CL_COMMAND_UNMAP_MEM_OBJECT:
@@ -1860,10 +1810,6 @@ static void pocl_free_event_node (_cl_command_node *node, cl_int status)
       POCL_MEM_FREE (node->command.svm_free.svm_pointers);
       break;
     }
-  for (size_t slot = 0; slot < sizeof (node->retained_image_wrappers)
-                                      / sizeof (cl_mem); ++slot)
-    if (node->retained_image_wrappers[slot])
-      POname (clReleaseMemObject) (node->retained_image_wrappers[slot]);
   pocl_mem_manager_free_command (node);
 }
 
@@ -1952,6 +1898,8 @@ pocl_copy_command_node (_cl_command_node *dst_node, _cl_command_node *src_node)
       break;
     }
 
+  pocl_hold_image_wrappers (dst_node, src_node->retained_image_wrappers[0],
+                           src_node->retained_image_wrappers[1]);
   return CL_SUCCESS;
 }
 

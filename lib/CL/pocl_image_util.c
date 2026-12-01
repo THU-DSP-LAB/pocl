@@ -96,6 +96,15 @@ pocl_hold_image_wrappers (_cl_command_node *command, cl_mem src, cl_mem dst)
       }
 }
 
+void
+pocl_release_image_wrappers (_cl_command_node *command)
+{
+  for (size_t slot = 0; slot < sizeof (command->retained_image_wrappers)
+                                      / sizeof (cl_mem); ++slot)
+    if (command->retained_image_wrappers[slot] != NULL)
+      POname (clReleaseMemObject) (command->retained_image_wrappers[slot]);
+}
+
 /* Called with the storage object's lock held. */
 int
 pocl_has_conflicting_mapping (cl_mem backing, const mem_mapping_t *probe)

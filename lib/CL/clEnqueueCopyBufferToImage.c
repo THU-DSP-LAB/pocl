@@ -59,9 +59,12 @@ pocl_copy_buffer_to_image_common (
       IS_IMAGE1D_BUFFER (dst_image) && dst_image->buffer == src_buffer,
       CL_INVALID_MEM_OBJECT);
 
+  POCL_RETURN_ERROR_ON (
+      ((dst_image->flags | POCL_MEM_BS (dst_image)->flags) & CL_MEM_IMMUTABLE_EXT),
+      CL_INVALID_OPERATION, "Cannot modify immutable destination\n");
+
   if (IS_IMAGE1D_BUFFER (dst_image)
-      && (command_buffer != NULL
-          || !command_queue->device->ops->image_buffer_commands))
+      && !command_queue->device->ops->image_buffer_commands)
     {
       /* If src_image is a 1D image or 1D image buffer object, src_origin[1]
        * and src_origin[2] must be 0 If src_image is a 1D image or 1D image
@@ -119,8 +122,7 @@ pocl_copy_buffer_to_image_common (
   c->command.write_image.region[1] = region[1];
   c->command.write_image.region[2] = region[2];
 
-  if (command_buffer == NULL)
-    pocl_hold_image_wrappers (c, dst_image, NULL);
+  pocl_hold_image_wrappers (c, dst_image, NULL);
   return CL_SUCCESS;
 
 ERROR:

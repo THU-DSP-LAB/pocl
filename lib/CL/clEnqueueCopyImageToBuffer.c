@@ -55,8 +55,7 @@ pocl_copy_image_to_buffer_common (
       CL_INVALID_MEM_OBJECT);
 
   if (IS_IMAGE1D_BUFFER (src_image)
-      && (command_buffer != NULL
-          || !command_queue->device->ops->image_buffer_commands))
+      && !command_queue->device->ops->image_buffer_commands)
     {
       /* If src_image is a 1D image or 1D image buffer object, src_origin[1]
        * and src_origin[2] must be 0 If src_image is a 1D image or 1D image
@@ -114,8 +113,7 @@ pocl_copy_image_to_buffer_common (
   c->command.read_image.dst_slice_pitch = dst_slice_pitch;
   c->command.read_image.dst_offset = dst_offset;
 
-  if (command_buffer == NULL)
-    pocl_hold_image_wrappers (c, src_image, NULL);
+  pocl_hold_image_wrappers (c, src_image, NULL);
   return CL_SUCCESS;
 
 ERROR:

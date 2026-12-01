@@ -34,6 +34,7 @@ extern "C"
 #pragma GCC visibility push(hidden)
 #endif
 
+void pocl_release_image_wrappers (_cl_command_node *command);
 void pocl_release_command_buffer_locks (_cl_command_node *cmd);
 void pocl_retain_migration_buffer_unlocked (cl_mem mem);
 
@@ -70,6 +71,7 @@ cl_event pocl_mem_manager_new_event ();
   if ((cmd))                                                                  \
     {                                                                         \
       pocl_release_command_buffer_locks (cmd);                               \
+      pocl_release_image_wrappers      (cmd);                               \
       if ((cmd)->buffered)                                                    \
         {                                                                     \
           POCL_MEM_FREE ((cmd)->sync.syncpoint.sync_point_wait_list);         \
