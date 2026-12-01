@@ -108,6 +108,27 @@ check_host_rects (void)
   require (!pocl_image_host_rect (overflow, &rect), "pitch overflow accepted");
 }
 
+static void
+check_packed_rect (cl_channel_type type, size_t group_pixels, size_t group_bytes)
+{
+  struct _cl_mem mem = {
+    .type = CL_MEM_OBJECT_IMAGE2D, .size = 32, .image_width = 8,
+    .image_height = 2, .image_row_pitch = 16, .image_channels = 1,
+    .image_elem_size = 2, .image_channel_data_type = type
+  };
+  const size_t origin[] = { group_pixels, 1, 0 };
+  const size_t region[] = { group_pixels, 1, 1 };
+  pocl_image_rect rect;
+  require (pocl_image_device_rect (&mem, (pocl_image_box){ origin, region },
+                                   &rect),
+           "packed region rejected");
+  require (rect.offset == 16 + group_bytes && rect.span == group_bytes,
+           "packed rectangle uses storage bytes");
+  require (!pocl_image_pixel_span (type, 2, group_pixels - 1,
+                                   &rect.extent.width),
+           "partial packed group accepted");
+}
+
 int
 main (void)
 {
@@ -115,5 +136,7 @@ main (void)
     check_image_rect (&fixtures[i]);
   check_invalid_boxes ();
   check_host_rects ();
+  check_packed_rect (CL_UNSIGNED_INT_RAW10_EXT, 4, 5);
+  check_packed_rect (CL_UNSIGNED_INT_RAW12_EXT, 2, 3);
   return EXIT_SUCCESS;
 }

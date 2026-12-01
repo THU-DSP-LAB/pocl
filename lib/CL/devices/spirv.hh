@@ -57,6 +57,7 @@ static const int Version12 = 0x00010200;
 static const int Version13 = 0x00010300;
 static const int Version14 = 0x00010400;
 static const int Version15 = 0x00010500;
+static const int Version16 = 0x00010600;
 
 static const unsigned int Revision = 2;
 static const unsigned int OpCodeMask = 0xffff;

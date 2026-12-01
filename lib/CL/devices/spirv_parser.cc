@@ -269,7 +269,7 @@ static bool parseHeader(const int32_t *&WordBuffer, size_t &NumWords) {
   }
   ++WordBuffer;
 
-  if (*WordBuffer < spv::Version10 || *WordBuffer > spv::Version15) {
+  if (*WordBuffer < spv::Version10 || *WordBuffer > spv::Version16) {
     logError("Unsupported SPIR-V version.");
     return false;
   }

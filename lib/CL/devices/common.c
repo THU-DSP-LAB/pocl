@@ -390,9 +390,14 @@ pocl_fill_dev_image_t (dev_image_t *di, struct pocl_argument *parg,
   di->_width = mem->image_width;
   di->_height = mem->image_height;
   di->_depth = mem->image_depth;
-  const size_t pixel_bytes = mem->image_channels * mem->image_elem_size;
-  di->_row_pitch_pixels = mem->image_row_pitch / pixel_bytes;
-  di->_slice_pitch_pixels = mem->image_slice_pitch / pixel_bytes;
+  const int packed_raw
+      = mem->image_channel_data_type == CL_UNSIGNED_INT_RAW10_EXT
+        || mem->image_channel_data_type == CL_UNSIGNED_INT_RAW12_EXT;
+  /* Packed RAW uses byte pitches because its pixels share storage bytes. */
+  const size_t pitch_unit
+      = packed_raw ? 1 : mem->image_channels * mem->image_elem_size;
+  di->_row_pitch_pixels = mem->image_row_pitch / pitch_unit;
+  di->_slice_pitch_pixels = mem->image_slice_pitch / pitch_unit;
   di->_order = mem->image_channel_order;
   di->_image_array_size = mem->image_array_size;
   di->_data_type = mem->image_channel_data_type;
@@ -400,8 +405,8 @@ pocl_fill_dev_image_t (dev_image_t *di, struct pocl_argument *parg,
                               mem->image_channel_data_type,
                               &(di->_num_channels), &(di->_elem_size));
 
-  IMAGE1D_TO_BUFFER (mem);
-  di->_data = (mem->device_ptrs[device->global_mem_id].mem_ptr);
+  cl_mem storage = POCL_MEM_BS (mem);
+  di->_data = storage->device_ptrs[device->global_mem_id].mem_ptr;
 }
 
 /** Executes a given command using the default PoCL driver hooks.
@@ -1948,6 +1953,12 @@ static const cl_name_version OPENCL_EXTENSIONS[]
       { CL_MAKE_VERSION (1, 0, 0), "cl_nv_device_attribute_query" },
       { CL_MAKE_VERSION (2, 0, 0), "cl_khr_depth_images" },
       { CL_MAKE_VERSION (1, 0, 0), "cl_khr_image2d_from_buffer" },
+      { CL_EXT_IMAGE_REQUIREMENTS_INFO_EXTENSION_VERSION,
+        CL_EXT_IMAGE_REQUIREMENTS_INFO_EXTENSION_NAME },
+      { CL_EXT_IMAGE_FROM_BUFFER_EXTENSION_VERSION,
+        CL_EXT_IMAGE_FROM_BUFFER_EXTENSION_NAME },
+      { CL_EXT_IMAGE_RAW10_RAW12_EXTENSION_VERSION,
+        CL_EXT_IMAGE_RAW10_RAW12_EXTENSION_NAME },
       { CL_MAKE_VERSION (2, 1, 0), "cl_khr_il_program" },
       { CL_MAKE_VERSION (1, 0, 0), "cl_khr_create_command_queue" },
       { CL_MAKE_VERSION (1, 0, 0), "cl_khr_priority_hints" },

@@ -61,9 +61,14 @@ pocl_check_image_host_layout (cl_mem image, const size_t *region,
                               const size_t *pitches)
 {
   const size_t pixel = image->image_elem_size * image->image_channels;
+  size_t width;
+  POCL_RETURN_ERROR_ON (
+      !pocl_image_pixel_span (image->image_channel_data_type, pixel, region[0],
+                              &width),
+      CL_INVALID_VALUE, "Invalid image host row width\n");
   pocl_image_host_layout layout = {
     .type = image->type, .pitch = { pitches[0], pitches[1] },
-    .extent = { region[0] * pixel, region[1], region[2] }
+    .extent = { width, region[1], region[2] }
   };
   pocl_image_rect rect;
   POCL_RETURN_ERROR_ON (!pocl_image_host_rect (layout, &rect), CL_INVALID_VALUE,
@@ -89,7 +94,7 @@ pocl_hold_image_wrappers (_cl_command_node *command, cl_mem src, cl_mem dst)
 {
   const cl_mem images[] = { src, dst };
   for (size_t slot = 0; slot < sizeof (images) / sizeof (images[0]); ++slot)
-    if (IS_IMAGE1D_BUFFER (images[slot]))
+    if (pocl_image_has_buffer (images[slot]))
       {
         (void)POname (clRetainMemObject) (images[slot]);
         command->retained_image_wrappers[slot] = images[slot];
@@ -123,20 +128,6 @@ pocl_has_conflicting_mapping (cl_mem backing, const mem_mapping_t *probe)
           : active->offset < probe->offset + probe->size
                 && probe->offset < active->offset + active->size;
       if (overlap)
-        return 1;
-    }
-  return 0;
-}
-
-static int
-pocl_image_format_contains (pocl_image_formats formats,
-                            const cl_image_format *format)
-{
-  for (cl_uint index = 0; index < formats.count; ++index)
-    {
-      const cl_image_format *entry = &formats.entries[index];
-      if (entry->image_channel_order == format->image_channel_order
-          && entry->image_channel_data_type == format->image_channel_data_type)
         return 1;
     }
   return 0;
@@ -227,6 +218,9 @@ pocl_check_device_supports_image (cl_device_id device,
 
   *device_support |= DEVICE_IMAGE_SIZE_SUPPORT;
 
+  POCL_RETURN_ERROR_COND (
+      !pocl_image_format_supports_access (image_format, access->flags),
+      CL_IMAGE_FORMAT_NOT_SUPPORTED);
   const pocl_image_formats formats
       = pocl_image_device_formats (device, access->type_index, access->flags);
   const cl_mem_flags one_way = CL_MEM_READ_ONLY | CL_MEM_WRITE_ONLY;
@@ -267,7 +261,8 @@ pocl_get_image_information (cl_channel_order ch_order,
   else if (ch_type == CL_SNORM_INT16 || ch_type == CL_UNORM_INT16 ||
            ch_type == CL_SIGNED_INT16 || ch_type == CL_UNSIGNED_INT16 ||
            ch_type == CL_UNORM_SHORT_555 || ch_type == CL_UNORM_SHORT_565 ||
-           ch_type == CL_HALF_FLOAT)
+           ch_type == CL_HALF_FLOAT || ch_type == CL_UNSIGNED_INT_RAW10_EXT ||
+           ch_type == CL_UNSIGNED_INT_RAW12_EXT)
     {
       *elem_size_out = 2; /* 16bit -> 2 bytes */
     }

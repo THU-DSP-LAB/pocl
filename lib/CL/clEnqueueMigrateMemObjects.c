@@ -76,7 +76,7 @@ POname(clEnqueueMigrateMemObjects) (cl_command_queue command_queue,
   for (i = 0; i < num_mem_objects; ++i)
     {
       cl_mem buf = mem_objects[i];
-      IMAGE1D_TO_BUFFER (buf);
+      buf = POCL_MEM_BS (buf);
       migr_infos = pocl_append_unique_migration_info (migr_infos, buf, 1);
     }
 

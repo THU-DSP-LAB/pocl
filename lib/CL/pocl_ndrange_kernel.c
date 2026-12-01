@@ -428,7 +428,7 @@ pocl_kernel_opaque_argument_refs (const _cl_command_run *run, cl_bool retain)
       else if (meta->arg_info[i].type == POCL_ARG_TYPE_IMAGE)
         {
           cl_mem image = *(const cl_mem *)value;
-          if (!IS_IMAGE1D_BUFFER (image))
+          if (!pocl_image_has_buffer (image))
             continue;
           if (retain)
             POname (clRetainMemObject) (image);

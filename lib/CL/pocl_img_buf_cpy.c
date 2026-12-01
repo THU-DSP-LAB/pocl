@@ -123,14 +123,20 @@ pocl_validate_rect_copy (cl_command_queue command_queue,
   if (src_is_image)
     {
       mod_region[0] = src_rect.extent.width;
-      mod_src_origin[0] *= src->image_elem_size * src->image_channels;
+      const size_t pixel_bytes = src->image_elem_size * src->image_channels;
+      if (!pocl_image_pixel_span (src->image_channel_data_type, pixel_bytes,
+                                  src_origin[0], &mod_src_origin[0]))
+        return CL_INVALID_VALUE;
       *src_row_pitch = src_rect.pitch.row;
       *src_slice_pitch = src_rect.pitch.slice;
     }
   if (dst_is_image)
     {
       mod_region[0] = dst_rect.extent.width;
-      mod_dst_origin[0] *= dst->image_elem_size * dst->image_channels;
+      const size_t pixel_bytes = dst->image_elem_size * dst->image_channels;
+      if (!pocl_image_pixel_span (dst->image_channel_data_type, pixel_bytes,
+                                  dst_origin[0], &mod_dst_origin[0]))
+        return CL_INVALID_VALUE;
       *dst_row_pitch = dst_rect.pitch.row;
       *dst_slice_pitch = dst_rect.pitch.slice;
     }

@@ -9,8 +9,10 @@ static const cl_image_format pocl_cuda_image_formats[] = {
   POCL_CUDA_RW_CHANNEL_TYPES (CL_RGBA),
   { CL_RGBA, CL_UNORM_INT16 },
   { CL_BGRA, CL_UNORM_INT8 },
-  /* Only the 2D table includes the final entry. */
-  { CL_R, CL_UNSIGNED_INT8 }
+  /* Only the 2D table includes the final three entries. */
+  { CL_R, CL_UNSIGNED_INT8 },
+  { CL_R, CL_UNSIGNED_INT_RAW10_EXT },
+  { CL_R, CL_UNSIGNED_INT_RAW12_EXT }
 };
 
 static const cl_image_format pocl_cuda_image_rw_formats[] = {
@@ -34,7 +36,7 @@ pocl_cuda_setup_software_images (cl_device_id dev)
   for (cl_int index = 0; index < NUM_OPENCL_IMAGE_TYPES; ++index)
     {
       dev->image_formats[index] = pocl_cuda_image_formats;
-      dev->num_image_formats[index] = format_count - (index != image2d);
+      dev->num_image_formats[index] = format_count - (index == image2d ? 0 : 3);
       dev->image_rw_formats[index] = pocl_cuda_image_rw_formats;
       dev->num_image_rw_formats[index] = rw_count;
     }

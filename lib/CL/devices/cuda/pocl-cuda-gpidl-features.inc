@@ -11,6 +11,35 @@ enum {
   GPIDL_PIPE_PACKET_BYTES = 1024
 };
 
+#if defined(ENABLE_SPIRV) && defined(HAVE_LLVM_SPIRV) \
+    && !defined(HAVE_LLVM_SPIRV_LIB)
+static bool
+pocl_cuda_has_wave5b_translator (void)
+{
+  const char *translator = pocl_get_path ("LLVM_SPIRV", LLVM_SPIRV);
+  const char *command[] = { translator, "--version", NULL };
+  char output[512];
+  size_t length = sizeof (output) - 1;
+  if (pocl_run_command_capture_output (output, &length, command) != 0)
+    {
+      POCL_MSG_WARN ("Unable to query the CUDA SPIR-V translator version\n");
+      return false;
+    }
+  output[length] = '\0';
+  unsigned major, minor, patch;
+  const char *version = strstr (output, "LLVM version ");
+  if (!version || sscanf (version, "LLVM version %u.%u.%u",
+                          &major, &minor, &patch) != 3
+      || major != 18 || minor != 1 || patch != 3)
+    {
+      POCL_MSG_WARN ("SPIR-V 1.4–1.6 and OptNone require the qualified "
+                     "LLVM-SPIRV 18.1.3 translator: %s\n", translator);
+      return false;
+    }
+  return true;
+}
+#endif
+
 static void
 pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
                                   pocl_cuda_device_data_t *data)
@@ -28,13 +57,24 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
   dev->single_fp_config |= CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT;
   data->integer_dot_product = true;
   pocl_cuda_setup_software_images (dev);
+#if defined(ENABLE_SPIRV) && defined(HAVE_LLVM_SPIRV) \
+    && !defined(HAVE_LLVM_SPIRV_LIB)
+  if (pocl_cuda_has_wave5b_translator ())
+    {
+      dev->supported_spir_v_versions
+          = "SPIR-V_1.0 SPIR-V_1.1 SPIR-V_1.2 SPIR-V_1.3 "
+            "SPIR-V_1.4 SPIR-V_1.5 SPIR-V_1.6";
+      dev->spirv_optnone_supported = CL_TRUE;
+    }
+#endif
   const bool fp16 = !pocl_get_bool_option ("POCL_CUDA_DISABLE_FP16", 0);
   const bool optional = !pocl_get_bool_option (
       "POCL_CUDA_WAVE1_OPTIONAL_FEATURES_DISABLED", 0);
 #define GPIDL_SBT_EXTENSIONS CUDA_DEVICE_EXTENSIONS \
   " cl_khr_extended_bit_ops cl_khr_integer_dot_product" \
   " cl_khr_async_work_group_copy_fence cl_khr_extended_async_copies" \
-  " cl_khr_3d_image_writes"
+  " cl_khr_3d_image_writes cl_khr_image2d_from_buffer cl_ext_image_raw10_raw12" \
+  " cl_ext_image_requirements_info cl_ext_image_from_buffer"
 #define GPIDL_OPTIONAL_EXTENSIONS GPIDL_SBT_EXTENSIONS \
   " cl_khr_kernel_clock cl_khr_subgroup_extended_types cl_khr_subgroups" \
   " cl_khr_subgroup_clustered_reduce cl_khr_subgroup_non_uniform_arithmetic" \
@@ -42,7 +82,7 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
   " cl_khr_subgroup_rotate cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_ballot"
 #define GPIDL_SBT_C_FEATURES CUDA_DEVICE_FEATURES_30 " " CUDA_DOT_VECTOR_FEATURE \
   " " CUDA_DOT_PACKED_FEATURE \
-  " __opencl_c_images __opencl_c_read_write_images __opencl_c_3d_image_writes"
+  " __opencl_c_images __opencl_c_read_write_images __opencl_c_3d_image_writes __opencl_c_ext_image_raw10_raw12"
 #define GPIDL_OPTIONAL_C_FEATURES GPIDL_SBT_C_FEATURES " __opencl_c_subgroups " \
   CUDA_CLOCK_DEVICE_FEATURE " " CUDA_CLOCK_GROUP_FEATURE " " CUDA_CLOCK_SUBGROUP_FEATURE
 #define GPIDL_GENERIC_C_FEATURES GPIDL_OPTIONAL_C_FEATURES \

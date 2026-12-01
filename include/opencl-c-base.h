@@ -481,6 +481,8 @@ typedef enum memory_order
 #define CLK_UNSIGNED_INT8     0x10DA
 #define CLK_UNSIGNED_INT16    0x10DB
 #define CLK_UNSIGNED_INT32    0x10DC
+#define CLK_UNSIGNED_INT_RAW10_EXT 0x10E3
+#define CLK_UNSIGNED_INT_RAW12_EXT 0x10E4
 #define CLK_HALF_FLOAT        0x10DD
 #define CLK_FLOAT             0x10DE
 #define CLK_UNORM_INT24       0x10DF

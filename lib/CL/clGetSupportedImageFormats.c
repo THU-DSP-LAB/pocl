@@ -23,6 +23,7 @@
 
 #include "pocl_cl.h"
 #include "pocl_image_util.h"
+#include "pocl_image_layout.h"
 
 extern CL_API_ENTRY cl_int CL_API_CALL
 POname(clGetSupportedImageFormats) (cl_context           context,
@@ -44,31 +45,19 @@ CL_API_SUFFIX__VERSION_1_0
   POCL_RETURN_ERROR_ON ((idx < 0), CL_INVALID_VALUE,
                         "invalid image type\n");
 
-  const cl_mem_flags one_way = CL_MEM_READ_ONLY | CL_MEM_WRITE_ONLY;
-  cl_uint count;
-  const cl_image_format *formats;
-  if (flags & CL_MEM_KERNEL_READ_AND_WRITE)
+  const pocl_image_formats available
+      = pocl_image_context_formats (context, idx, flags);
+  cl_uint count = 0;
+  for (cl_uint i = 0; i < available.count; ++i)
     {
-      count = context->num_image_rw_formats[idx];
-      formats = context->image_rw_formats[idx];
+      const cl_image_format *entry = &available.entries[i];
+      if (!pocl_image_format_supports_access (entry, flags))
+        continue;
+      if (image_formats && count < num_entries)
+        image_formats[count] = *entry;
+      ++count;
     }
-  else if (flags & one_way)
-    {
-      count = context->num_image_formats[idx];
-      formats = context->image_formats[idx];
-    }
-  else
-    {
-      count = context->num_image_read_write_mem_formats[idx];
-      formats = context->image_read_write_mem_formats[idx];
-    }
-  if (image_formats != NULL)
-    {
-      num_entries = min (num_entries, count);
-      if (num_entries)
-        memcpy (image_formats, formats, sizeof (cl_image_format) * num_entries);
-    }
-  if (num_image_formats != NULL)
+  if (num_image_formats)
     *num_image_formats = count;
 
   return CL_SUCCESS;

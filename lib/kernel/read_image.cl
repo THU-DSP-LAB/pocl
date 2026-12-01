@@ -409,6 +409,21 @@ pocl_image_result_for_format (int data_type)
 }
 
 #ifdef POCL_CUDA_SOFTWARE_IMAGES
+#define POCL_CLK_UNSIGNED_INT_RAW10_EXT 0x10E3
+#define POCL_CLK_UNSIGNED_INT_RAW12_EXT 0x10E4
+
+static inline uint4
+pocl_cuda_read_packed_raw (global const uchar *row, size_t x, int type)
+{
+  const uint low_bits = type == POCL_CLK_UNSIGNED_INT_RAW10_EXT ? 2 : 4;
+  const uint group_pixels = 8 / low_bits;
+  const uint lane = x % group_pixels;
+  global const uchar *group = row + (x / group_pixels) * (group_pixels + 1);
+  const uint low_mask = (1U << low_bits) - 1;
+  const uint low = (group[group_pixels] >> (lane * low_bits)) & low_mask;
+  return (uint4)(((uint)group[lane] << low_bits) | low, 0, 0, 1);
+}
+
 static inline uint4
 pocl_cuda_read_storage_bits (global dev_image_t *image, size_t index)
 {
@@ -483,6 +498,18 @@ pocl_read_pixel (global dev_image_t *img, int4 coord, pocl_image_result kind)
   const size_t row = array1d ? img->_slice_pitch_pixels : img->_row_pitch_pixels;
   const size_t index = coord.x + coord.y * row + coord.z * img->_slice_pitch_pixels;
 #ifdef POCL_CUDA_SOFTWARE_IMAGES
+  if (data_type == POCL_CLK_UNSIGNED_INT_RAW10_EXT
+      || data_type == POCL_CLK_UNSIGNED_INT_RAW12_EXT)
+    {
+      // Packed formats use byte pitches in the software image descriptor.
+      const size_t row_offset
+          = outside ? 0 : coord.y * row + coord.z * img->_slice_pitch_pixels;
+      global const uchar *packed_row = (global const uchar *)data + row_offset;
+      const uint4 loaded = pocl_cuda_read_packed_raw (
+          packed_row, outside ? 0 : (size_t)coord.x, data_type);
+      return select (loaded, (uint4)(0, 0, 0, 1), (int4)-(int)outside);
+    }
+
   /* Every image has a pixel at index 0. An out-of-range coordinate uses
      that safe address while the resulting lane returns its border value. */
   const uint4 loaded = pocl_cuda_decode_pixel (

@@ -30,8 +30,10 @@ POP_COMPILER_DIAGS
 IGNORE_COMPILER_WARNING("-Wunused-parameter")
 #include <llvm/Support/Casting.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/PassTimingInfo.h>
 #include <llvm/IR/Verifier.h>
+#include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/Support/CommandLine.h>
 #include <llvm/Support/SourceMgr.h>
 
@@ -50,6 +52,8 @@ POP_COMPILER_DIAGS
 #include "pocl_llvm_api.h"
 #include "pocl_run_command.h"
 #include "pocl_spir.h"
+#include "pocl_spirv_ptr_bitcast.hh"
+#include "pocl_spirv_optnone.hh"
 #include "pocl_util.h"
 
 #include <iostream>
@@ -336,12 +340,169 @@ static std::string specConstantOptions(cl_program Program) {
   return Values.empty() ? Values : "--spec-const=" + Values;
 }
 
+// Match the software kernel library's sampler overloads plus the
+// trailing float LOD argument emitted by the SPIR-V translator.
+static bool isCudaExplicitLodRead(const llvm::Function &Function) {
+  static const std::regex Signature(
+      "_Z(11read_image[fih]|12read_imageui)"
+      "((14ocl_image1d|21ocl_image1d_buffer)_(ro|rw)11ocl_sampler[if]|"
+      "(14ocl_image2d|20ocl_image1d_array)_(ro|rw)11ocl_samplerDv2_[if]|"
+      "(14ocl_image3d|20ocl_image2d_array)_(ro|rw)11ocl_samplerDv4_[if])f");
+  const auto Name = Function.getName();
+  return Function.isDeclaration() && Function.arg_size() == 4
+         && Function.getFunctionType()->getParamType(3)->isFloatTy()
+         && std::regex_match(Name.begin(), Name.end(), Signature);
+}
+
+static bool lowerCudaBaseLevelRead(llvm::Function &Function) {
+  llvm::SmallVector<llvm::CallInst *, 4> Calls;
+  for (llvm::User *User : Function.users()) {
+    auto *Call = llvm::dyn_cast<llvm::CallInst>(User);
+    if (!Call || Call->getCalledFunction() != &Function)
+      continue;
+    const auto *Lod = llvm::dyn_cast<llvm::ConstantFP>(Call->getArgOperand(3));
+    if (Lod && Lod->isZero())
+      Calls.push_back(Call);
+  }
+  if (Calls.empty())
+    return false;
+
+  auto *Type = Function.getFunctionType();
+  auto *BaseType = llvm::FunctionType::get(Type->getReturnType(),
+                                           Type->params().take_front(3), false);
+  auto Base = Function.getParent()->getOrInsertFunction(
+      Function.getName().drop_back(), BaseType);
+  for (auto *Call : Calls) {
+    llvm::IRBuilder<> Builder(Call);
+    auto *Read = Builder.CreateCall(
+        Base, {Call->getArgOperand(0), Call->getArgOperand(1),
+               Call->getArgOperand(2)});
+    Read->setCallingConv(Call->getCallingConv());
+    Call->replaceAllUsesWith(Read);
+    Call->eraseFromParent();
+  }
+  return true;
+}
+
+// CUDA software images have one mip level. Convert base-level reads
+// to ordinary software sampling without accepting nonzero mip levels.
+static bool lowerCudaBaseLevelReads(llvm::Module &Module) {
+  llvm::SmallVector<llvm::Function *, 4> Declarations;
+  for (auto &Function : Module)
+    if (isCudaExplicitLodRead(Function))
+      Declarations.push_back(&Function);
+
+  bool Changed = false;
+  for (auto *Function : Declarations)
+    Changed |= lowerCudaBaseLevelRead(*Function);
+  return Changed;
+}
+
+static bool markOptNone(llvm::Function *Function) {
+  if (!Function || Function->isDeclaration())
+    return false;
+  Function->removeFnAttr(llvm::Attribute::AlwaysInline);
+  Function->addFnAttr(llvm::Attribute::NoInline);
+  Function->addFnAttr(llvm::Attribute::OptimizeNone);
+  return true;
+}
+
+static bool markOptNoneSymbols(llvm::Module &Module,
+                               const pocl::spirv::OptNoneFunction &Entry) {
+  llvm::Function *Kernel = nullptr;
+  for (const auto &Name : Entry.EntryPoints) {
+    auto *Function = Module.getFunction(Name);
+    if (Function && Function->getCallingConv() == llvm::CallingConv::SPIR_KERNEL) {
+      Kernel = Function;
+      break;
+    }
+  }
+
+  for (const auto &Symbol : Entry.Symbols) {
+    auto *Function = Module.getFunction(Symbol);
+    // The translator retains only one wrapper when entry names share an ID.
+    if (!Function && Kernel && Entry.EntryPoints.count(Symbol)) {
+      llvm::ValueToValueMapTy Mapping;
+      Function = llvm::CloneFunction(Kernel, Mapping);
+      Function->setName(Symbol);
+    }
+    if (!markOptNone(Function))
+      return false;
+  }
+  return true;
+}
+
+static bool applyOptNone(llvm::Module &Module,
+                         const pocl::spirv::OptNoneFunctions &Functions) {
+  for (const auto &[Id, Entry] : Functions) {
+    (void)Id;
+    if (!Entry.Symbols.empty()) {
+      if (!markOptNoneSymbols(Module, Entry))
+        return false;
+      continue;
+    }
+    auto *Function = Module.getFunction(Entry.Marker);
+    if (!markOptNone(Function))
+      return false;
+    Function->setName(Entry.OriginalName);
+  }
+  return true;
+}
+
+struct SpirvBitcodeAdaptation {
+  bool CudaImages;
+  unsigned PhysicalPointerWidth;
+  const std::set<unsigned> &RewrittenAddressSpaces;
+};
+
+static bool validateSpirvPointerLayout(const llvm::Module &Module,
+                                       SpirvBitcodeAdaptation Options) {
+  const auto &Layout = Module.getDataLayout();
+  for (unsigned Space : Options.RewrittenAddressSpaces)
+    if (Layout.getPointerSizeInBits(Space) != Options.PhysicalPointerWidth)
+      return false;
+  return true;
+}
+
+static int adaptSpirvBitcode(const char *Path, SpirvBitcodeAdaptation Options,
+                             const pocl::spirv::OptNoneFunctions &Functions) {
+  char *Bytes = nullptr;
+  uint64_t Size = 0;
+  if (pocl_read_file(Path, &Bytes, &Size))
+    return -1;
+  llvm::LLVMContext Context;
+  std::unique_ptr<llvm::Module> Module(parseModuleIRMem(Bytes, Size, &Context));
+  free(Bytes);
+  if (!Module || !validateSpirvPointerLayout(*Module, Options))
+    return -1;
+  if (!applyOptNone(*Module, Functions))
+    return -1;
+  const bool ChangedImage = Options.CudaImages && lowerCudaBaseLevelReads(*Module);
+  if (!ChangedImage && Functions.empty())
+    return 0;
+  if (llvm::verifyModule(*Module, &llvm::errs()))
+    return -1;
+  return pocl_write_module(Module.get(), Path);
+}
+
 int pocl_regen_spirv_binary(cl_program Program, cl_uint DeviceI) {
   cl_device_id Device = Program->devices[DeviceI];
   std::vector<uint8_t> Input;
   if (!normalizeSpirv(Program, Input))
     return CL_INVALID_BINARY;
 
+  pocl::spirv::OptNoneFunctions OptNone;
+  if (!pocl::spirv::prepareOptNone(Input, OptNone))
+    return CL_INVALID_BINARY;
+
+  std::set<unsigned> RewrittenAddressSpaces;
+  if (!pocl::spirv::rewritePointerBitcasts(Input, Device->address_bits,
+                                           &RewrittenAddressSpaces))
+    return CL_INVALID_BINARY;
+
+  const bool CudaImages = Device->llvm_target_triplet &&
+      llvm::StringRef(Device->llvm_target_triplet).starts_with("nvptx") &&
+      Device->image_support;
   const char *Target = Device->generic_as_support
                            ? "--spirv-target-env=CL2.0"
                            : "--spirv-target-env=CL1.2";
@@ -367,6 +528,13 @@ int pocl_regen_spirv_binary(cl_program Program, cl_uint DeviceI) {
   errcode = pocl_run_command(Args.data());
   POCL_GOTO_ERROR_ON(errcode, CL_INVALID_BINARY,
                      "External command (llvm-spirv translator) failed!\n");
+  if (CudaImages || !RewrittenAddressSpaces.empty() || !OptNone.empty()) {
+    const SpirvBitcodeAdaptation Adaptation{
+        CudaImages, Device->address_bits, RewrittenAddressSpaces};
+    errcode = adaptSpirvBitcode(BitcodePath, Adaptation, OptNone);
+    POCL_GOTO_ERROR_ON(errcode, CL_INVALID_BINARY,
+                       "SPIR-V bitcode adaptation failed\n");
+  }
   errcode = pocl_reload_program_bc(BitcodePath, Program, DeviceI);
   POCL_GOTO_ERROR_ON(errcode, CL_INVALID_BINARY,
                      "Can't read llvm-spirv converted bitcode file\n");

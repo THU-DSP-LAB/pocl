@@ -41,6 +41,7 @@
 #include "pocl_llvm.h"
 #include "pocl_mem_management.h"
 #include "pocl_runtime_config.h"
+#include "pocl_run_command.h"
 #include "pocl_timing.h"
 #include "pocl_semaphore.h"
 #include "pocl_util.h"

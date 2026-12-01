@@ -83,7 +83,7 @@ pocl_fill_memobj_image_metadata (cl_mem mem, const pocl_image_metadata_t *meta)
 }
 
 static cl_int
-pocl_image_creation_layout (pocl_image_metadata_t *meta, void *host_ptr,
+pocl_image_creation_layout (pocl_image_metadata_t *meta, int external_layout,
                             size_t *size)
 {
   const cl_image_desc *desc = meta->desc;
@@ -99,19 +99,24 @@ pocl_image_creation_layout (pocl_image_metadata_t *meta, void *host_ptr,
                        : type == CL_MEM_OBJECT_IMAGE3D ? desc->image_depth : 1;
   const size_t pixel = (size_t)meta->elem_size * meta->channels;
 
+  const cl_channel_type channel_type = meta->format->image_channel_data_type;
+  const int packed_raw = channel_type == CL_UNSIGNED_INT_RAW10_EXT
+                         || channel_type == CL_UNSIGNED_INT_RAW12_EXT;
   size_t minimum_row, minimum_slice;
   if (!desc->image_width || !height || !slices || !pixel
-      || __builtin_mul_overflow (desc->image_width, pixel, &minimum_row))
+      || !pocl_image_pixel_span (channel_type, pixel, desc->image_width,
+                                 &minimum_row))
     return CL_INVALID_IMAGE_SIZE;
 
   /* Keep PoCL's legacy explicit scanline pitch for a 1D buffer image.
      The single logical row remains bounded by its associated backing buffer. */
-  if (!host_ptr && !meta->is_gl_texture && type != CL_MEM_OBJECT_IMAGE1D_BUFFER
+  if (!external_layout && !meta->is_gl_texture && !desc->buffer
+      && type != CL_MEM_OBJECT_IMAGE1D_BUFFER
       && (desc->image_row_pitch || desc->image_slice_pitch))
     return CL_INVALID_IMAGE_DESCRIPTOR;
 
   meta->row_pitch = desc->image_row_pitch ? desc->image_row_pitch : minimum_row;
-  if (meta->row_pitch < minimum_row || meta->row_pitch % pixel)
+  if (meta->row_pitch < minimum_row || (!packed_raw && meta->row_pitch % pixel))
     return CL_INVALID_IMAGE_DESCRIPTOR;
   if (__builtin_mul_overflow (meta->row_pitch, height, &minimum_slice))
     return CL_INVALID_IMAGE_SIZE;
@@ -128,6 +133,57 @@ pocl_image_creation_layout (pocl_image_metadata_t *meta, void *host_ptr,
                               slices, size))
     return CL_INVALID_IMAGE_SIZE;
   return CL_SUCCESS;
+}
+
+cl_int
+pocl_image_required_bytes (const cl_image_format *format,
+                           const cl_image_desc *desc, size_t *size)
+{
+  pocl_image_metadata_t meta = { .format = format, .desc = desc };
+  pocl_get_image_information (format->image_channel_order,
+                              format->image_channel_data_type,
+                              &meta.channels, &meta.elem_size);
+  return pocl_image_creation_layout (&meta, 1, size);
+}
+
+static int
+pocl_device_accepts_image_buffer (cl_device_id device, cl_mem_object_type type)
+{
+  if (type == CL_MEM_OBJECT_IMAGE1D_BUFFER)
+    return 1;
+  const char *extensions = device->extensions;
+  return extensions
+         && (strstr (extensions, "cl_ext_image_from_buffer")
+             || (type == CL_MEM_OBJECT_IMAGE2D
+                 && pocl_image2d_buffer_enabled (device)));
+}
+
+static int
+pocl_buffer_image_access_valid (cl_mem_flags backing, cl_mem_flags image)
+{
+  const cl_mem_flags kernel = CL_MEM_READ_WRITE | CL_MEM_READ_ONLY
+                             | CL_MEM_WRITE_ONLY;
+  const cl_mem_flags host = CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_WRITE_ONLY
+                           | CL_MEM_HOST_NO_ACCESS;
+  const cl_mem_flags device_access = image & kernel;
+  const cl_mem_flags host_access = image & host;
+  if ((image & ~(kernel | host))
+      || (device_access & (device_access - 1))
+      || (host_access & (host_access - 1)))
+    return 0;
+
+  const cl_mem_flags kernel_rw = CL_MEM_READ_WRITE;
+  if ((backing & CL_MEM_READ_ONLY)
+      && (device_access & (kernel_rw | CL_MEM_WRITE_ONLY)))
+    return 0;
+  if ((backing & CL_MEM_WRITE_ONLY)
+      && (device_access & (kernel_rw | CL_MEM_READ_ONLY)))
+    return 0;
+  if ((backing & CL_MEM_HOST_NO_ACCESS)
+      && (host_access & (CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_WRITE_ONLY)))
+    return 0;
+  return !((backing & CL_MEM_HOST_READ_ONLY && host_access & CL_MEM_HOST_WRITE_ONLY)
+           || (backing & CL_MEM_HOST_WRITE_ONLY && host_access & CL_MEM_HOST_READ_ONLY));
 }
 
 cl_mem
@@ -184,12 +240,25 @@ pocl_create_image_internal (cl_context context, cl_mem_flags flags,
       |= (unsigned)((intptr_t)egl_display | (intptr_t)egl_image);
 #endif
 
+    const int buffer_backed = image_desc->buffer != NULL
+                              || image_type == CL_MEM_OBJECT_IMAGE1D_BUFFER;
+    const cl_mem_flags kernel_access = CL_MEM_READ_ONLY | CL_MEM_WRITE_ONLY
+        | CL_MEM_READ_WRITE | CL_MEM_KERNEL_READ_AND_WRITE;
+    const cl_mem_flags access_flags
+        = (buffer_backed && IS_CL_OBJECT_VALID (image_desc->buffer)
+           && !(flags & kernel_access))
+            ? flags | (image_desc->buffer->flags & kernel_access) : flags;
+    POCL_GOTO_ERROR_COND (
+        !pocl_image_format_supports_access (image_format, access_flags),
+        CL_IMAGE_FORMAT_NOT_SUPPORTED);
     const pocl_image_access access = { image_type_idx, meta.is_gl_texture,
-                                       flags };
+                                       access_flags };
     for (i = 0; i < context->num_devices; i++)
       {
         cl_device_id dev = context->devices[i];
-        if (!dev->image_support || (*(dev->available) == CL_FALSE))
+        if (!dev->image_support || (*(dev->available) == CL_FALSE)
+            || (buffer_backed && !pocl_device_accepts_image_buffer (dev,
+                                                                    image_type)))
           continue;
         else
           {
@@ -211,12 +280,16 @@ pocl_create_image_internal (cl_context context, cl_mem_flags flags,
     pocl_get_image_information (image_format->image_channel_order,
                                 image_format->image_channel_data_type,
                                 &meta.channels, &meta.elem_size);
-    errcode = pocl_image_creation_layout (&meta, host_ptr, &size);
+    errcode = pocl_image_creation_layout (&meta, host_ptr != NULL, &size);
     if (errcode != CL_SUCCESS)
-      goto ERROR;
+      {
+        if (buffer_backed && errcode == CL_INVALID_IMAGE_DESCRIPTOR)
+          errcode = CL_INVALID_IMAGE_FORMAT_DESCRIPTOR;
+        goto ERROR;
+      }
 
     /* Create buffer and fill in missing parts */
-    if (image_desc->image_type == CL_MEM_OBJECT_IMAGE1D_BUFFER)
+    if (buffer_backed)
       {
         POCL_GOTO_ERROR_COND (!IS_CL_OBJECT_VALID (image_desc->buffer)
                               || image_desc->buffer->type != CL_MEM_OBJECT_BUFFER,
@@ -226,24 +299,49 @@ pocl_create_image_internal (cl_context context, cl_mem_flags flags,
                               CL_INVALID_CONTEXT);
         POCL_GOTO_ERROR_COND ((host_ptr != NULL), CL_INVALID_HOST_PTR);
 
-        POCL_GOTO_ERROR_ON   ((image_desc->buffer->parent != NULL),
-                              CL_INVALID_MEM_OBJECT,
-                              "pocl does not support Image 1D"
-                              " Buffer over SubBuffers\n");
+        POCL_GOTO_ERROR_COND (
+            !pocl_buffer_image_access_valid (image_desc->buffer->flags, flags),
+            CL_INVALID_VALUE);
 
+        int has_ext_backing = 0;
+        for (i = 0; i < context->num_devices; ++i)
+          {
+            const char *extensions = context->devices[i]->extensions;
+            has_ext_backing |= extensions
+                               && strstr (extensions, "cl_ext_image_from_buffer");
+          }
+        POCL_GOTO_ERROR_COND (
+            image_type == CL_MEM_OBJECT_IMAGE1D_BUFFER && !has_ext_backing
+                && image_desc->buffer->parent != NULL,
+            CL_INVALID_MEM_OBJECT);
         POCL_GOTO_ERROR_ON ((image_desc->buffer->size < size),
-                            CL_INVALID_MEM_OBJECT,
+                            image_type == CL_MEM_OBJECT_IMAGE1D_BUFFER
+                                    && !has_ext_backing
+                                ? CL_INVALID_MEM_OBJECT : CL_INVALID_IMAGE_SIZE,
                             "Invalid buffer sizes: image_desc->buffer->size"
                             " %zu || Required size: %zu\n",
                             image_desc->buffer->size, size);
+
+        cl_mem b = image_desc->buffer;
+        const size_t pixel_bytes = meta.channels * meta.elem_size;
+        const cl_channel_type channel_type = image_format->image_channel_data_type;
+        const size_t base_alignment
+            = (channel_type == CL_UNSIGNED_INT_RAW10_EXT
+               || channel_type == CL_UNSIGNED_INT_RAW12_EXT)
+                  ? 1 : pixel_bytes * POCL_IMAGE2D_BUFFER_BASE_ALIGNMENT_PIXELS;
+        POCL_GOTO_ERROR_COND (
+            (has_ext_backing || image_type == CL_MEM_OBJECT_IMAGE2D)
+                && (b->origin % base_alignment
+                    || ((b->flags & CL_MEM_USE_HOST_PTR)
+                        && (uintptr_t)b->mem_host_ptr % base_alignment)),
+            CL_INVALID_IMAGE_FORMAT_DESCRIPTOR);
 
         mem = (cl_mem) calloc (1, sizeof (struct _cl_mem));
         POCL_GOTO_ERROR_COND ((mem == NULL), CL_OUT_OF_HOST_MEMORY);
         POCL_INIT_OBJECT (mem, context);
 
-        cl_mem b = image_desc->buffer;
         mem->is_image = CL_TRUE;
-        mem->type = CL_MEM_OBJECT_IMAGE1D_BUFFER;
+        mem->type = image_type;
         mem->device_supports_this_image = device_image_support;
         device_image_support = NULL;
         mem->buffer = b;
@@ -254,6 +352,7 @@ pocl_create_image_internal (cl_context context, cl_mem_flags flags,
         mem->context = context;
 
         mem->parent = b;
+        mem->mem_host_ptr = b->mem_host_ptr;
         pocl_cl_mem_inherit_flags (mem, b, flags);
         pocl_fill_memobj_image_metadata (mem, &meta);
 
@@ -266,8 +365,6 @@ pocl_create_image_internal (cl_context context, cl_mem_flags flags,
       }
     else
       {
-        POCL_GOTO_ERROR_COND ((image_desc->buffer != NULL),
-                              CL_INVALID_OPERATION);
         int host_ptr_is_svm = CL_FALSE;
 
         if ((flags & CL_MEM_USE_HOST_PTR) && host_ptr != NULL)

@@ -50,6 +50,9 @@ CL_API_SUFFIX__VERSION_1_2
       return NULL;
     }
 
+  if (strcmp (func_name, "clGetImageRequirementsInfoEXT") == 0)
+    return (void *)&POname (clGetImageRequirementsInfoEXT);
+
 #ifdef BUILD_ICD
   if (strcmp (func_name, "clIcdGetPlatformIDsKHR") == 0)
     return (void *)&POname(clIcdGetPlatformIDsKHR);

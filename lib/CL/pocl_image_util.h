@@ -51,6 +51,8 @@ int pocl_has_conflicting_mapping (cl_mem backing, const mem_mapping_t *probe);
 void pocl_hold_image_wrappers (_cl_command_node *command, cl_mem src,
                                cl_mem dst);
 
+cl_int pocl_image_required_bytes (const cl_image_format *format,
+                                  const cl_image_desc *desc, size_t *size);
 extern void pocl_get_image_information (cl_channel_order ch_order,
                                         cl_channel_type ch_type,
                                         int *host_channels,

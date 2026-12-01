@@ -160,6 +160,25 @@ pocl_validate_fill_image (cl_command_queue command_queue, cl_mem image,
   return pocl_check_image_origin_region (image, origin, region);
 }
 
+/* Packed RAW fill repeats the same red value throughout a storage group. */
+static size_t
+pocl_pack_raw_fill (char *pattern, cl_channel_type type, cl_uint red)
+{
+  const unsigned low_bits = type == CL_UNSIGNED_INT_RAW10_EXT ? 2 : 4;
+  const unsigned group_pixels = 8 / low_bits;
+  const cl_uint max_value = (1u << (8 + low_bits)) - 1;
+  const cl_uint value = min (red, max_value);
+  const cl_uint low = value & ((1u << low_bits) - 1);
+  unsigned char *bytes = (unsigned char *)pattern;
+  bytes[group_pixels] = 0;
+  for (unsigned i = 0; i < group_pixels; ++i)
+    {
+      bytes[i] = value >> low_bits;
+      bytes[group_pixels] |= low << (i * low_bits);
+    }
+  return group_pixels + 1;
+}
+
 cl_int
 pocl_fill_image_common (cl_command_buffer_khr command_buffer,
                         cl_command_queue command_queue, cl_mem image,
@@ -183,10 +202,14 @@ pocl_fill_image_common (cl_command_buffer_khr command_buffer,
   memcpy(&fill_color_vec, fill_color, 16);
 
   size_t px = image->image_elem_size * image->image_channels;
-  char fill_pattern[16];
-  pocl_write_pixel_zero (fill_pattern, fill_color_vec,
-                         image->image_channel_order, image->image_elem_size,
-                         image->image_channel_data_type);
+  char fill_pattern[16] = { 0 };
+  const cl_channel_type type = image->image_channel_data_type;
+  if (type == CL_UNSIGNED_INT_RAW10_EXT || type == CL_UNSIGNED_INT_RAW12_EXT)
+    px = pocl_pack_raw_fill (fill_pattern, type, fill_color_vec.s[0]);
+  else
+    pocl_write_pixel_zero (fill_pattern, fill_color_vec,
+                           image->image_channel_order, image->image_elem_size,
+                           type);
 
   /* The fill color is:
    *

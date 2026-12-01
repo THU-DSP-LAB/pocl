@@ -96,7 +96,7 @@ unlink_content_size_buffers (cl_mem memobj)
 void
 pocl_release_mem_device_resources (cl_mem memobj)
 {
-  if (IS_IMAGE1D_BUFFER (memobj))
+  if (pocl_image_has_buffer (memobj))
     return;
 
   for (unsigned i = 0; i < memobj->context->num_devices; ++i)
@@ -123,7 +123,7 @@ pocl_release_mem_device_resources (cl_mem memobj)
 }
 
 static cl_int
-release_image1d_buffer (cl_mem memobj)
+release_buffer_backed_image (cl_mem memobj)
 {
   cl_mem buffer = memobj->buffer;
   cl_context context = buffer->context;
@@ -239,8 +239,8 @@ POname(clReleaseMemObject)(cl_mem memobj) CL_API_SUFFIX__VERSION_1_0
       POCL_ATOMIC_DEC (buffer_c);
     }
 
-  if (IS_IMAGE1D_BUFFER (memobj))
-    return release_image1d_buffer (memobj);
+  if (pocl_image_has_buffer (memobj))
+    return release_buffer_backed_image (memobj);
 
   destroy_mem_object (memobj);
   return CL_SUCCESS;

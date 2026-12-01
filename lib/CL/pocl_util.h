@@ -491,10 +491,11 @@ while (0)
     }                                                                   \
   while (0)
 
-#define IMAGE1D_TO_BUFFER(mem)                                                \
-  mem = ((mem->is_image && (mem->type == CL_MEM_OBJECT_IMAGE1D_BUFFER))       \
-             ? mem->buffer                                                    \
-             : mem);
+static inline int
+pocl_image_has_buffer (cl_mem image)
+{
+  return image && image->is_image && image->buffer != NULL;
+}
 
 #define IS_IMAGE1D_BUFFER(mem)                                        \
   (mem && mem->is_image && (mem->type == CL_MEM_OBJECT_IMAGE1D_BUFFER))

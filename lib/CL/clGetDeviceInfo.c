@@ -23,6 +23,7 @@
 */
 
 #include "pocl_util.h"
+#include "pocl_image_layout.h"
 
 #ifdef DEVELOPER_MODE
 /* A version for querying the info and in case the device returns
@@ -144,11 +145,11 @@ POname(clGetDeviceInfo)(cl_device_id   device,
     POCL_RETURN_DEVICE_INFO_WITH_IMG_CHECK (cl_uint, device->max_samplers);
 
   case CL_DEVICE_IMAGE_PITCH_ALIGNMENT:
-    /* Creating a 2D image from a buffer is not supported */
-    POCL_RETURN_GETINFO(cl_uint, 0);
+    POCL_RETURN_GETINFO (cl_uint, pocl_image2d_buffer_enabled (device)
+        ? POCL_IMAGE2D_BUFFER_PITCH_ALIGNMENT_PIXELS : 0);
   case CL_DEVICE_IMAGE_BASE_ADDRESS_ALIGNMENT:
-    /* Creating a 2D image from a buffer is not supported */
-    POCL_RETURN_GETINFO(cl_uint, 0);
+    POCL_RETURN_GETINFO (cl_uint, pocl_image2d_buffer_enabled (device)
+        ? POCL_IMAGE2D_BUFFER_BASE_ALIGNMENT_PIXELS : 0);
 
   case CL_DEVICE_MAX_PARAMETER_SIZE:
     POCL_RETURN_DEVICE_INFO_WITH_IMPL_CHECK(size_t, device->max_parameter_size);

@@ -49,6 +49,11 @@ void pocl_setup_spirv_queries(cl_device_id dev) {
 
   SpirvExtendedInstructionSets.push_back("OpenCL.std");
 
+  if (dev->spirv_optnone_supported) {
+    SpirvExtensions.push_back("SPV_EXT_optnone");
+    SpirvCapabilities.push_back(static_cast<cl_uint>(spv::Capability::OptNoneEXT));
+  }
+
   SpirvCapabilities.push_back(static_cast<cl_uint>(spv::Capability::Addresses));
   SpirvCapabilities.push_back(
       static_cast<cl_uint>(spv::Capability::Float16Buffer));
@@ -76,7 +81,9 @@ void pocl_setup_spirv_queries(cl_device_id dev) {
         static_cast<cl_uint>(spv::Capability::SampledBuffer));
   }
 
-  // TODO: SPIR-V 1.6 support and Capability::UniformDecoration
+  if (has_spirv_version(dev, CL_MAKE_VERSION(1, 6, 0)))
+    SpirvCapabilities.push_back(
+        static_cast<cl_uint>(spv::Capability::UniformDecoration));
 
   if (dev->max_read_write_image_args != 0) {
     SpirvCapabilities.push_back(
