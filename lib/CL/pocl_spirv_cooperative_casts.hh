@@ -38,7 +38,7 @@ inline bool isMatrixCast(spv::Op Op) {
 
 struct MatrixCastIndex {
   std::map<uint32_t, uint32_t> Values;
-  std::set<uint32_t> Matrices;
+  std::map<uint32_t, uint32_t> Matrices;
   std::map<uint32_t, uint32_t> Pointees, Arrays, ScalarBytes;
   std::map<uint32_t, std::pair<uint32_t, uint32_t>> Vectors;
   uint32_t Void = 0;
@@ -56,7 +56,7 @@ struct MatrixCastIndex {
     if (Op == spv::Op::OpCapability && Count == 2)
       Linkage |= Words[1] == uint32_t(spv::Capability::Linkage);
     if (uint32_t(Op) == MatrixTypeOpcode && Count == 7)
-      Matrices.insert(Words[1]);
+      Matrices.emplace(Words[1], Words[2]);
     if (Op == spv::Op::OpTypePointer && Count == 4)
       Pointees.emplace(Words[1], Words[3]);
     if (Op == spv::Op::OpTypeVoid && Count == 2)
@@ -198,8 +198,24 @@ inline bool importMatrixMemory(MatrixCastImports &Imports,
   return true;
 }
 
-// LLVM-SPIRV 18 uses scalar LLVM casts for matrix conversions. Preserve the
-// opcode and types as an imported call until the register fragments exist.
+inline bool importMatrixTimesScalar(MatrixCastImports &Imports,
+                                    const MatrixCastIndex &Index,
+                                    const uint32_t *Inst, size_t Offset) {
+  const auto Matrix = Index.Matrices.find(Inst[1]);
+  const auto Source = Index.Values.find(Inst[3]);
+  const auto Scalar = Index.Values.find(Inst[4]);
+  if (Matrix == Index.Matrices.end() || Source == Index.Values.end() ||
+      Source->second != Matrix->first || Scalar == Index.Values.end() ||
+      Scalar->second != Matrix->second)
+    return false;
+  Imports.add(Offset, {Matrix->first, uint32_t(spv::Op::OpMatrixTimesScalar),
+                       {Matrix->first, Matrix->second}, {Inst[3], Inst[4]}});
+  return true;
+}
+
+// LLVM-SPIRV 18 expects ordinary shader matrices for MatrixTimesScalar
+// and LLVM scalar casts for matrix conversions. Preserve the typed operands
+// and opcode as an imported call until fragment lowering.
 inline bool prepareMatrixCasts(std::vector<uint8_t> &Bytes) {
   if (Bytes.size() < 5 * sizeof(uint32_t) || Bytes.size() % sizeof(uint32_t))
     return false;
@@ -237,6 +253,10 @@ inline bool prepareMatrixCasts(std::vector<uint8_t> &Bytes) {
     } else if (Op == spv::Op::OpAccessChain && Count == 6) {
       importMatrixAccess(Imports, Index, Words.data() + I, I);
     }
+    if (Op == spv::Op::OpMatrixTimesScalar && Count >= 3
+        && Index.Matrices.count(Words[I + 1])
+        && (Count != 5 || !importMatrixTimesScalar (Imports, Index, Words.data() + I, I)))
+      return false;
     if ((uint32_t(Op) == MatrixLoadOpcode || uint32_t(Op) == MatrixStoreOpcode) &&
         !importMatrixMemory(Imports, Index, Words.data() + I, I))
       return false;

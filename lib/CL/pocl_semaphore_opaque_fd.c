@@ -5,18 +5,16 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <limits.h>
-#include <linux/futex.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
-#include <time.h>
+#include <sys/inotify.h>
+#include <stddef.h>
 #include <unistd.h>
 
-enum { GPIDL_SEMAPHORE_FD_ABI = 1 };
+enum { GPIDL_SEMAPHORE_FD_ABI = 2 };
 static const uint64_t semaphore_magic = UINT64_C (0x475049444c53454d);
 static const int size_seals = F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
 
@@ -25,6 +23,7 @@ typedef struct
   uint64_t magic;
   uint32_t abi;
   uint32_t payload;
+  unsigned char notification;
 } shared_semaphore;
 
 struct pocl_semaphore_opaque_fd
@@ -77,7 +76,7 @@ pocl_semaphore_fd_create (void)
     }
   pocl_semaphore_opaque_fd *handle = map_owned_semaphore (fd);
   if (handle != NULL)
-    *handle->state = (shared_semaphore){ semaphore_magic, GPIDL_SEMAPHORE_FD_ABI, 0 };
+    *handle->state = (shared_semaphore){ semaphore_magic, GPIDL_SEMAPHORE_FD_ABI, 0, 0 };
   return handle;
 }
 
@@ -156,7 +155,6 @@ pocl_semaphore_fd_transition (pocl_semaphore_opaque_fd *handle,
   if (!__atomic_compare_exchange_n (&handle->state->payload, &expected, desired,
                                     0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
     return 0;
-  syscall (SYS_futex, &handle->state->payload, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
   return 1;
 }
 
@@ -190,19 +188,28 @@ pocl_semaphore_fd_unreserve (pocl_semaphore_opaque_fd *handle)
   while (flock (handle->fd, LOCK_UN) != 0)
     if (errno != EINTR)
       abort ();
+
+  /* A write through the fd wakes importers after the reservation is gone.
+     Changes through a mapped page alone do not generate inotify events. */
+  static const unsigned char value = 0;
+  ssize_t written;
+  do
+    written = pwrite (handle->fd, &value, sizeof (value),
+                       offsetof (shared_semaphore, notification));
+  while (written < 0 && errno == EINTR);
+  if (written != sizeof (value))
+    {
+      perror ("pocl semaphore reservation notification");
+      abort ();
+    }
 }
 
 int
-pocl_semaphore_fd_wait_change (const pocl_semaphore_opaque_fd *handle,
-                               uint32_t observed)
+pocl_semaphore_fd_watch (int watcher, const pocl_semaphore_opaque_fd *handle)
 {
-  /* Bound an individual wait so the scheduler can also check OpenCL events. */
-  static const struct timespec recheck = { .tv_nsec = 20000000 };
-  long result = syscall (SYS_futex, &handle->state->payload, FUTEX_WAIT,
-                         observed, &recheck, NULL, 0);
-  if (result == 0 || errno == EAGAIN || errno == EINTR)
-    return 0;
-  return errno;
+  char path[64];
+  snprintf (path, sizeof (path), "/proc/self/fd/%d", handle->fd);
+  return inotify_add_watch (watcher, path, IN_MODIFY | IN_CLOSE_WRITE);
 }
 
 #else
@@ -259,11 +266,12 @@ void pocl_semaphore_fd_unreserve (pocl_semaphore_opaque_fd *handle)
 {
   (void)handle;
 }
-int pocl_semaphore_fd_wait_change (const pocl_semaphore_opaque_fd *handle,
-                                   uint32_t observed)
+int pocl_semaphore_fd_watch (int watcher, const pocl_semaphore_opaque_fd *handle)
 {
+  (void)watcher;
   (void)handle;
-  (void)observed;
-  return ENOSYS;
+  errno = ENOSYS;
+  return -1;
 }
+
 #endif

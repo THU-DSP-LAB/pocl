@@ -11,9 +11,16 @@ pocl_cuda_schedule_ready (cl_event event)
       && !event->failed_dependency
       && !pocl_semaphore_command_ready (event->command->command.semaphore))
     {
-      if (pocl_semaphore_monitor_external (event->command->command.semaphore) == 0)
+      pocl_semaphore_command *operation = event->command->command.semaphore;
+      const int status = pocl_semaphore_monitor_external (operation);
+      if (status != 0)
+        {
+          POCL_MSG_ERR ("Unable to watch external semaphore: %s\n",
+                        strerror (status));
+          event->failed_dependency = 1;
+        }
+      else if (!pocl_semaphore_command_ready (operation))
         return;
-      event->failed_dependency = 1;
     }
   data->scheduled = 1;
   pocl_cuda_queue_data_t *queue_data = event->queue->data;

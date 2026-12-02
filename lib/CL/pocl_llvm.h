@@ -32,6 +32,12 @@ extern "C" {
 #endif
 
 
+#if defined(ENABLE_SPIRV) && defined(HAVE_LLVM_SPIRV) \
+    && !defined(HAVE_LLVM_SPIRV_LIB)
+  POCL_EXPORT
+  int pocl_llvm_has_modern_spirv_translator (void);
+#endif
+
   void InitializeLLVM ();
   void UnInitializeLLVM ();
 

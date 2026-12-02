@@ -32,8 +32,8 @@
 #include "utlist.h"
 #include <assert.h>
 
-CL_API_ENTRY void * CL_API_CALL
-POname(clEnqueueMapBuffer)(cl_command_queue command_queue,
+void *
+pocl_enqueue_map_buffer(cl_command_queue command_queue,
                    cl_mem           buffer,
                    cl_bool          blocking_map,
                    cl_map_flags     map_flags,
@@ -42,7 +42,8 @@ POname(clEnqueueMapBuffer)(cl_command_queue command_queue,
                    cl_uint          num_events_in_wait_list,
                    const cl_event * event_wait_list,
                    cl_event *       event,
-                   cl_int *         errcode_ret) CL_API_SUFFIX__VERSION_1_0
+                   cl_int *         errcode_ret,
+                   cl_command_type event_type)
 {
   cl_int errcode = CL_SUCCESS;
   cl_device_id device = NULL;
@@ -143,9 +144,9 @@ POname(clEnqueueMapBuffer)(cl_command_queue command_queue,
 
   errcode = pocl_append_buffer_usage (&usage, buffer, rdonly);
   if (errcode == CL_SUCCESS)
-    errcode = pocl_create_command (&cmd, command_queue, CL_COMMAND_MAP_BUFFER,
-                                    event, num_events_in_wait_list,
-                                    event_wait_list, usage);
+    errcode = pocl_create_map_buffer_command (
+        &cmd, command_queue, event_type, event, num_events_in_wait_list,
+        event_wait_list, usage);
   if (errcode != CL_SUCCESS)
     goto ERROR;
 
@@ -187,5 +188,22 @@ ERROR:
     *errcode_ret = errcode;
 
   return NULL;
+}
+CL_API_ENTRY void * CL_API_CALL
+POname(clEnqueueMapBuffer)(cl_command_queue command_queue,
+                   cl_mem           buffer,
+                   cl_bool          blocking_map,
+                   cl_map_flags     map_flags,
+                   size_t           offset,
+                   size_t           size,
+                   cl_uint          num_events_in_wait_list,
+                   const cl_event * event_wait_list,
+                   cl_event *       event,
+                   cl_int *         errcode_ret) CL_API_SUFFIX__VERSION_1_0
+{
+  return pocl_enqueue_map_buffer (
+    command_queue, buffer, blocking_map, map_flags, offset, size,
+    num_events_in_wait_list, event_wait_list, event, errcode_ret,
+    CL_COMMAND_MAP_BUFFER);
 }
 POsym(clEnqueueMapBuffer)

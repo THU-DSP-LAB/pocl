@@ -185,6 +185,138 @@ descriptor_geometry_valid (cl_context context, const cl_image_desc *desc,
   return 1;
 }
 
+typedef struct
+{
+  cl_image_desc desc;
+  cl_image_requirements_info_ext axis;
+  cl_uint limit;
+} image_extent_query;
+
+static cl_bool
+nonmonotone_row_pitch (const image_extent_query *query)
+{
+  return query->axis == CL_IMAGE_REQUIREMENTS_MAX_WIDTH_EXT
+         && !query->desc.image_row_pitch && query->desc.image_slice_pitch;
+}
+
+static cl_uint
+buffer_extent_limit (image_extent_query query, const cl_image_format *format)
+{
+  size_t *extents[] = { &query.desc.image_width, &query.desc.image_height,
+                        &query.desc.image_depth, &query.desc.image_array_size };
+  size_t *extent = extents[query.axis - CL_IMAGE_REQUIREMENTS_MAX_WIDTH_EXT];
+  const size_t capacity = query.desc.buffer->size;
+  cl_uint upper = min ((size_t)query.limit, capacity);
+  if (nonmonotone_row_pitch (&query))
+    {
+      /* An implicit row pitch must divide the explicit slice pitch. */
+      upper = min ((size_t)upper, query.desc.image_slice_pitch);
+      for (; upper; --upper)
+        {
+          size_t bytes;
+          *extent = upper;
+          if (pocl_image_required_bytes (format, &query.desc, &bytes)
+                  == CL_SUCCESS
+              && bytes <= capacity)
+            return upper;
+        }
+      return 0;
+    }
+
+  cl_uint lower = 0;
+  while (lower < upper)
+    {
+      const cl_uint probe = lower + (upper - lower) / 2 + 1;
+      size_t bytes;
+      *extent = probe;
+      if (pocl_image_required_bytes (format, &query.desc, &bytes)
+              == CL_SUCCESS
+          && bytes <= capacity)
+        lower = probe;
+      else
+        upper = probe - 1;
+    }
+  return lower;
+}
+
+static cl_uint
+typed_buffer_extent_limit (cl_context context, image_extent_query query,
+                           image_query_access access)
+{
+  size_t *extents[] = { &query.desc.image_width, &query.desc.image_height,
+                        &query.desc.image_depth, &query.desc.image_array_size };
+  for (unsigned i = 0; i < sizeof (extents) / sizeof (extents[0]); ++i)
+    if (*extents[i] == 0)
+      *extents[i] = context_image_limit (
+          context, access.type, CL_IMAGE_REQUIREMENTS_MAX_WIDTH_EXT + i);
+
+  const cl_int index = pocl_opencl_image_type_to_index (access.type);
+  const pocl_image_formats formats
+      = pocl_image_context_formats (context, index, access.flags);
+  for (;;)
+    {
+      const cl_uint initial = query.limit;
+      for (cl_uint i = 0; i < formats.count && query.limit; ++i)
+        query.limit = buffer_extent_limit (query, &formats.entries[i]);
+      /* Each format can have a different set of admissible divisors. An
+         unchanged bound is supported by every format in the context. */
+      if (query.limit == initial || !query.limit
+          || !nonmonotone_row_pitch (&query))
+        return query.limit;
+    }
+}
+
+static cl_uint
+backed_extent_limit_once (cl_context context, image_extent_query query,
+                     image_query_geometry geometry, cl_mem_flags flags)
+{
+  const cl_mem_object_type types[] = {
+    CL_MEM_OBJECT_IMAGE1D, CL_MEM_OBJECT_IMAGE1D_BUFFER,
+    CL_MEM_OBJECT_IMAGE1D_ARRAY, CL_MEM_OBJECT_IMAGE2D,
+    CL_MEM_OBJECT_IMAGE2D_ARRAY, CL_MEM_OBJECT_IMAGE3D
+  };
+  for (unsigned i = 0; i < sizeof (types) / sizeof (types[0]); ++i)
+    {
+      cl_mem_object_type type = types[i];
+      if ((geometry.desc->image_type && geometry.desc->image_type != type)
+          || context_image_limit (context, type, query.axis) == 0)
+        continue;
+      query.desc.image_type = type;
+      if (geometry.format)
+        {
+          size_t *extents[] = {
+            &query.desc.image_width, &query.desc.image_height,
+            &query.desc.image_depth, &query.desc.image_array_size
+          };
+          for (unsigned axis = 0; axis < sizeof (extents) / sizeof (extents[0]); ++axis)
+            if (*extents[axis] == 0)
+              *extents[axis] = context_image_limit (
+                  context, type, CL_IMAGE_REQUIREMENTS_MAX_WIDTH_EXT + axis);
+          query.limit = buffer_extent_limit (query, geometry.format);
+        }
+      else
+        query.limit = typed_buffer_extent_limit (
+            context, query, (image_query_access){ type, flags });
+      query.desc = *geometry.desc;
+    }
+  return query.limit;
+}
+
+static cl_uint
+backed_extent_limit (cl_context context, image_extent_query query,
+                     const cl_image_format *format, cl_mem_flags flags)
+{
+  const image_query_geometry geometry = { &query.desc, format };
+  for (;;)
+    {
+      const cl_uint limit
+          = backed_extent_limit_once (context, query, geometry, flags);
+      if (limit == query.limit || !limit || !nonmonotone_row_pitch (&query))
+        return limit;
+      query.limit = limit;
+    }
+}
+
 CL_API_ENTRY cl_int CL_API_CALL
 POname (clGetImageRequirementsInfoEXT) (
     cl_context context, const cl_mem_properties *properties, cl_mem_flags flags,
@@ -210,8 +342,12 @@ POname (clGetImageRequirementsInfoEXT) (
     {
       POCL_RETURN_ERROR_COND (!descriptor_geometry_valid (context, desc, param),
                               CL_INVALID_IMAGE_DESCRIPTOR);
-      const cl_uint limit = context_image_limit (context, type, param);
+      cl_uint limit = context_image_limit (context, type, param);
       POCL_RETURN_ERROR_COND (limit == 0, CL_INVALID_IMAGE_DESCRIPTOR);
+      if (desc && desc->buffer)
+        limit = backed_extent_limit (
+            context, (image_extent_query){ *desc, param, limit },
+            format, flags);
       POCL_RETURN_GETINFO (cl_uint, limit);
     }
 

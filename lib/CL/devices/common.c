@@ -753,7 +753,7 @@ pocl_exec_command (_cl_command_node *node)
 
     case CL_COMMAND_SVM_MAP:
       pocl_update_event_running (event);
-      if (DEVICE_MMAP_IS_NOP (dev))
+      if (cmd->svm_map.svm_ptr == NULL || DEVICE_MMAP_IS_NOP (dev))
         ; // no-op
       else
         {

@@ -23,6 +23,7 @@
 */
 
 #include "pocl_cl.h"
+#include "pocl_image_layout.h"
 #include "pocl_util.h"
 
 CL_API_ENTRY cl_int CL_API_CALL
@@ -51,7 +52,8 @@ POname(clEnqueueSVMMap) (cl_command_queue command_queue,
   POCL_RETURN_ERROR_COND ((*(command_queue->device->available) == CL_FALSE),
                           CL_DEVICE_NOT_AVAILABLE);
 
-  POCL_RETURN_ERROR_COND ((size == 0), CL_INVALID_VALUE);
+  POCL_RETURN_ERROR_COND ((size == 0 || !pocl_valid_map_flags (map_flags)),
+                          CL_INVALID_VALUE);
 
   POCL_RETURN_ERROR_COND ((svm_ptr == NULL), CL_INVALID_VALUE);
 
@@ -69,27 +71,31 @@ POname(clEnqueueSVMMap) (cl_command_queue command_queue,
 
   if (svm_ptr_pocl != NULL)
     {
-      /* If it's nullptr, it must be a system allocation. */
       assert (svm_ptr_pocl->shadow_cl_mem != NULL);
-      POname (clEnqueueMapBuffer (
-          command_queue, svm_ptr_pocl->shadow_cl_mem, CL_FALSE, map_flags,
-          (char *)svm_ptr - (char *)svm_ptr_pocl->vm_ptr, size,
-          num_events_in_wait_list, event_wait_list, completion, &errcode));
+      pocl_enqueue_map_buffer (
+        command_queue, svm_ptr_pocl->shadow_cl_mem, CL_FALSE, map_flags,
+        (char *)svm_ptr - (char *)svm_ptr_pocl->vm_ptr, size,
+        num_events_in_wait_list, event_wait_list, completion, &errcode,
+        CL_COMMAND_SVM_MAP);
+    }
+  else
+    {
+      _cl_command_node *cmd = NULL;
+      errcode = pocl_create_command (
+        &cmd, command_queue, CL_COMMAND_SVM_MAP, completion,
+        num_events_in_wait_list, event_wait_list, NULL);
       if (errcode != CL_SUCCESS)
         return errcode;
-      if (completion != NULL)
-        (*completion)->command_type = CL_COMMAND_SVM_MAP;
-      if (blocking_map == CL_TRUE)
-        errcode = POname (clWaitForEvents) (1, completion);
-      if (temporary != NULL)
-        POname (clReleaseEvent) (temporary);
-      return errcode;
+
+      /* Fine-grained system memory is already accessible to the host. */
+      cmd->command.svm_map.svm_ptr = NULL;
+      pocl_command_enqueue (command_queue, cmd);
     }
 
-  if (blocking_map == CL_TRUE)
-    return POname(clFinish)(command_queue);
-  else
-    return CL_SUCCESS;
-
+  if (errcode == CL_SUCCESS && blocking_map == CL_TRUE)
+    errcode = POname (clWaitForEvents) (1, completion);
+  if (temporary != NULL)
+    POname (clReleaseEvent) (temporary);
+  return errcode;
 }
 POsym(clEnqueueSVMMap)

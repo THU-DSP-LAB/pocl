@@ -62,6 +62,7 @@ POP_COMPILER_DIAGS
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -450,6 +451,73 @@ static bool applyOptNone(llvm::Module &Module,
     Function->setName(Entry.OriginalName);
   }
   return true;
+}
+
+static bool probeSpirvTranslator(const char *Translator, uint32_t Version) {
+  // SPIR-V Kernel "probe": void probe() { return; }, marked OptNoneEXT.
+  const uint32_t Words[] = {
+      spv::MagicNumber, Version, 0, 5, 0,
+      0x00020011, 4, 0x00020011, 6, 0x00020011,
+      pocl::spirv::OptNoneCapability, 0x0005000a,
+      0x5f565053, 0x5f545845, 0x6e74706f, 0x00656e6f,
+      0x0003000e, 2, 2, 0x0005000f, 6, 1, 0x626f7270, 0x65,
+      0x00020013, 2, 0x00030021, 3, 2,
+      0x00050036, 2, 1, pocl::spirv::OptNoneControl, 3,
+      0x000200f8, 4, 0x000100fd, 0x00010038,
+  };
+  const auto *Begin = reinterpret_cast<const uint8_t *>(Words);
+  std::vector<uint8_t> Input(Begin, Begin + sizeof(Words));
+  pocl::spirv::OptNoneFunctions OptNone;
+  if (!pocl::spirv::prepareOptNone(Input, OptNone) || OptNone.size() != 1)
+    return false;
+
+  char Spirv[POCL_MAX_PATHNAME_LENGTH] = {};
+  char Bitcode[POCL_MAX_PATHNAME_LENGTH] = {};
+  const char *Command[] = {Translator, "--spirv-target-env=CL2.0",
+                           "--spirv-ext=-all", "-r", "-o", Bitcode, Spirv, nullptr};
+  char *Bytes = nullptr;
+  uint64_t Size = 0;
+  const bool Converted =
+      pocl_cache_write_spirv(Spirv, reinterpret_cast<const char *>(Input.data()),
+                             Input.size()) == 0 &&
+      pocl_cache_tempname(Bitcode, ".bc", nullptr) == 0 &&
+      pocl_run_command(Command) == 0 &&
+      pocl_read_file(Bitcode, &Bytes, &Size) == 0;
+  if (Bitcode[0])
+    pocl_remove(Bitcode);
+  if (Spirv[0])
+    pocl_remove(Spirv);
+  std::unique_ptr<char, decltype(&free)> Buffer(Bytes, free);
+  if (!Converted)
+    return false;
+
+  llvm::LLVMContext Context;
+  std::unique_ptr<llvm::Module> Module(parseModuleIRMem(Buffer.get(), Size, &Context));
+  if (!Module || !applyOptNone(*Module, OptNone) || llvm::verifyModule(*Module))
+    return false;
+  const auto *Kernel = Module->getFunction("probe");
+  return Kernel && !Kernel->isDeclaration() &&
+         Kernel->getCallingConv() == llvm::CallingConv::SPIR_KERNEL &&
+         Kernel->hasFnAttribute(llvm::Attribute::NoInline) &&
+         Kernel->hasFnAttribute(llvm::Attribute::OptimizeNone);
+}
+
+int pocl_llvm_has_modern_spirv_translator() {
+  static std::mutex Mutex;
+  static std::map<std::string, bool> Capabilities;
+  const std::string Translator = pocl_get_path("LLVM_SPIRV", LLVM_SPIRV);
+  const std::lock_guard Lock(Mutex);
+  const auto Found = Capabilities.find(Translator);
+  if (Found != Capabilities.end())
+    return Found->second;
+  constexpr uint32_t Versions[] = {0x00010400, 0x00010500, 0x00010600};
+  const bool Supported = std::all_of(std::begin(Versions), std::end(Versions),
+      [&](uint32_t Version) { return probeSpirvTranslator(Translator.c_str(), Version); });
+  Capabilities.emplace(Translator, Supported);
+  if (!Supported)
+    POCL_MSG_WARN("SPIR-V 1.4–1.6 / OptNone translation probe failed: %s\n",
+                  Translator.c_str());
+  return Supported;
 }
 
 struct SpirvBitcodeAdaptation {

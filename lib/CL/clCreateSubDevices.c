@@ -34,6 +34,37 @@
    and possibly correct the cache information accordingly.
    */
 
+static cl_device_partition_property
+partition_interval_size (const cl_device_partition_property *properties,
+                         cl_uint index)
+{
+  return properties[properties[0] == CL_DEVICE_PARTITION_EQUALLY
+                        ? 1 : index + 1];
+}
+
+static cl_int
+validate_partition_intervals (cl_device_id device,
+                              const cl_device_partition_property *properties,
+                              cl_uint count)
+{
+  if (count == 0 || count > device->max_sub_devices)
+    return CL_INVALID_DEVICE_PARTITION_COUNT;
+
+  cl_uint remaining = device->max_compute_units;
+  for (cl_uint i = 0; i < count; ++i)
+    {
+      const cl_device_partition_property size
+          = partition_interval_size (properties, i);
+      if (size <= 0 || (uint64_t)size > remaining)
+        return CL_INVALID_DEVICE_PARTITION_COUNT;
+      remaining -= size;
+    }
+
+  /* A single interval covering the parent does not partition the device. */
+  return count == 1 && remaining == 0 ? CL_DEVICE_PARTITION_FAILED
+                                      : CL_SUCCESS;
+}
+
 CL_API_ENTRY cl_int CL_API_CALL
 POname(clCreateSubDevices)(cl_device_id in_device,
                            const cl_device_partition_property *properties,
@@ -90,34 +121,15 @@ POname(clCreateSubDevices)(cl_device_id in_device,
        // error out if properties isn't zero-terminated
        POCL_GOTO_ERROR_COND (properties[2] != 0, CL_INVALID_VALUE);
 
-       POCL_GOTO_ERROR_COND (
-           properties[1] == in_device->max_compute_units,
-           CL_DEVICE_PARTITION_FAILED);
-
        count_devices = in_device->max_compute_units / properties[1];
        num_props = 3; // partition type, CUs per device, terminating 0
      }
    else if (properties[0] == CL_DEVICE_PARTITION_BY_COUNTS)
      {
-       uint64_t total_cus = 0;
-       i = 1;
-       while (properties[i] != 0)
-         {
-           count_devices++;
-           POCL_GOTO_ERROR_COND (
-               properties[i] < 0
-                   || (uint64_t)properties[i] > in_device->max_compute_units - total_cus,
-               CL_INVALID_DEVICE_PARTITION_COUNT);
-           total_cus += properties[i];
-           ++i;
-         }
-       /* error out if the total number of CUs surpasses the number of device
-        * CUs, or if we have to many subdevices */
-       POCL_GOTO_ERROR_COND ((total_cus == 0),
-                             CL_INVALID_DEVICE_PARTITION_COUNT);
-       POCL_GOTO_ERROR_COND ((total_cus > in_device->max_compute_units),
-                             CL_INVALID_DEVICE_PARTITION_COUNT);
-       POCL_GOTO_ERROR_COND ((count_devices > in_device->max_sub_devices),
+       while (count_devices < in_device->max_sub_devices
+              && properties[count_devices + 1] != 0)
+         ++count_devices;
+       POCL_GOTO_ERROR_COND (properties[count_devices + 1] != 0,
                              CL_INVALID_DEVICE_PARTITION_COUNT);
        num_props = count_devices
                    + 2; /* partition type, one spec per device, terminating 0 */
@@ -131,6 +143,10 @@ POname(clCreateSubDevices)(cl_device_id in_device,
                            "is not supported by Pocl\n",
                            (unsigned int)properties[0]);
      }
+
+   errcode = validate_partition_intervals (in_device, properties, count_devices);
+   if (errcode != CL_SUCCESS)
+     goto ERROR;
 
    // num_devices must be greater than or equal to count_devices if non-zero
    POCL_GOTO_ERROR_COND((num_devices && num_devices < count_devices), CL_INVALID_VALUE);
@@ -174,9 +190,7 @@ POname(clCreateSubDevices)(cl_device_id in_device,
          }
 
        new_devs[i]->max_sub_devices = new_devs[i]->max_compute_units
-           = (properties[0] == CL_DEVICE_PARTITION_EQUALLY
-                  ? properties[1]
-                  : properties[i + 1]);
+           = partition_interval_size (properties, i);
 
        /* for devices with 1 CU, report zero subdevices and
         * no partitioning support. */

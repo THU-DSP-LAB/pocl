@@ -34,6 +34,7 @@
 #include <iostream>
 #include <map>
 #include <random>
+#include <stdexcept>
 
 #include "pocl_opencl.h"
 
@@ -768,6 +769,49 @@ int TestFGSVM(cl::Platform Platform) {
     return EXIT_SUCCESS;
 }
 
+static void TestSystemMapEvents(const cl::Context &Context,
+                                const cl::Device &Device)
+{
+  cl::CommandQueue Producer(Context, Device, 0);
+  cl::CommandQueue Consumer(Context, Device, 0);
+  cl::UserEvent Gate(Context);
+  cl::Event Dependency;
+  const std::vector<cl::Event> WaitList{Gate};
+  Producer.enqueueMarkerWithWaitList(&WaitList, &Dependency);
+  Producer.flush();
+
+  int SystemMemory = 0;
+  cl_event RawMap = nullptr;
+  cl_event Wait = Dependency();
+  const cl_int Enqueue = ::clEnqueueSVMMap(
+      Consumer(), CL_FALSE, CL_MAP_READ, &SystemMemory, sizeof(SystemMemory),
+      1, &Wait, &RawMap);
+  if (Enqueue != CL_SUCCESS)
+    throw cl::Error(Enqueue, "non-blocking system SVM map");
+  if (RawMap == nullptr)
+    throw std::runtime_error("system SVM map did not return an event");
+  cl::Event Map(RawMap);
+  Consumer.flush();
+  if (Map.getInfo<CL_EVENT_COMMAND_TYPE>() != CL_COMMAND_SVM_MAP ||
+      Map.getInfo<CL_EVENT_COMMAND_EXECUTION_STATUS>() <= CL_COMPLETE)
+    throw std::runtime_error("system SVM map bypassed its pending dependency");
+  Gate.setStatus(CL_COMPLETE);
+  Map.wait();
+
+  cl::UserEvent FailedGate(Context);
+  cl::Event FailedDependency;
+  const std::vector<cl::Event> FailedWaitList{FailedGate};
+  Producer.enqueueMarkerWithWaitList(&FailedWaitList, &FailedDependency);
+  Producer.flush();
+  FailedGate.setStatus(CL_INVALID_OPERATION);
+  Wait = FailedDependency();
+  const cl_int Status = ::clEnqueueSVMMap(
+      Consumer(), CL_TRUE, CL_MAP_READ, &SystemMemory, sizeof(SystemMemory),
+      1, &Wait, nullptr);
+  if (Status != CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST)
+    throw std::runtime_error("blocking system SVM map ignored dependency failure");
+}
+
 int TestSSVM(cl::Platform Platform) {
 
   bool AllOK = true;
@@ -798,6 +842,7 @@ int TestSSVM(cl::Platform Platform) {
       return 77;
     }
 
+    TestSystemMapEvents(Context, SuitableDevices[0]);
     cl::CommandQueue Queue(Context, SuitableDevices[0], 0);
 
     cl::Program::Sources Sources({GetAddrSourceCode});

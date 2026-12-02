@@ -95,6 +95,41 @@ pocl_choose_local_size (cl_device_id dev, cl_kernel kernel, unsigned device_i,
         &local[0], &local[1], &local[2]);
 }
 
+static size_t
+pocl_wg_gcd (size_t a, size_t b)
+{
+  while (b)
+    {
+      const size_t remainder = a % b;
+      a = b;
+      b = remainder;
+    }
+  return a;
+}
+
+static cl_bool
+pocl_full_subgroups (size_t size, const size_t global[3],
+                     const size_t local[3])
+{
+  for (unsigned i = 0; i < 3; ++i)
+    size /= pocl_wg_gcd (size, pocl_wg_gcd (global[i], local[i]));
+  return size == 1;
+}
+
+static void
+pocl_choose_full_subgroup (size_t size, const size_t global[3],
+                            const pocl_work_group_limits *limits,
+                            size_t local[3])
+{
+  for (unsigned i = 0; i < 3; ++i)
+    {
+      local[i] = pocl_wg_gcd (size, global[i]);
+      while (local[i] > limits->item[i])
+        local[i] /= 2;
+      size /= local[i];
+    }
+}
+
 cl_int
 pocl_kernel_calc_wg_size (cl_device_id dev, cl_kernel kernel,
                          unsigned device_i,
@@ -135,6 +170,10 @@ pocl_kernel_calc_wg_size (cl_device_id dev, cl_kernel kernel,
     memcpy (local, required, sizeof (local));
   else if (!empty)
     pocl_choose_local_size (dev, kernel, device_i, limits.group, global, local);
+  const size_t subgroup = kernel->meta->reqd_sub_group_size;
+  if (subgroup && !empty && !local_work_size && !has_required
+      && !pocl_full_subgroups (subgroup, global, local))
+    pocl_choose_full_subgroup (subgroup, global, &limits, local);
   if (has_required && memcmp (local, required, sizeof (local)) != 0)
     return CL_INVALID_WORK_GROUP_SIZE;
 
@@ -144,6 +183,8 @@ pocl_kernel_calc_wg_size (cl_device_id dev, cl_kernel kernel,
                                            uniform && !empty ? global : NULL);
   if (status != CL_SUCCESS)
     return status;
+  if (subgroup && !empty && !pocl_full_subgroups (subgroup, global, local))
+    return CL_INVALID_WORK_GROUP_SIZE;
   if (dev->ops->verify_ndrange_sizes)
     {
       status = dev->ops->verify_ndrange_sizes (offset, global, local);

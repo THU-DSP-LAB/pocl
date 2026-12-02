@@ -9,17 +9,20 @@ typedef struct {
 typedef struct {
   uint lane;
   uint leader;
+  uint mask;
 } pipe_participants;
 
 static inline pipe_participants
 pipe_group_participants (bool subgroup)
 {
   if (!subgroup)
-    return (pipe_participants){ (uint)get_local_linear_id (), 0 };
+    return (pipe_participants){ (uint)get_local_linear_id (), 0, 0 };
 
-  uint lane;
-  __asm__ volatile ("mov.u32 %0, %%laneid;" : "=r"(lane));
-  return (pipe_participants){ lane, 0 };
+  uint lane, mask;
+  __asm__ volatile ("mov.u32 %0, %%laneid;\n\t"
+                    "activemask.b32 %1;"
+                    : "=r"(lane), "=r"(mask) :: "memory");
+  return (pipe_participants){ lane, 0, mask };
 }
 
 static inline ulong
@@ -43,20 +46,15 @@ pipe_wg_broadcast (ulong token, uint lane)
 static inline ulong
 pipe_sg_broadcast (ulong token, pipe_participants participants)
 {
-  uint low = (uint)token;
-  uint high = (uint)(token >> 32);
-  uint result_low, result_high;
+  uint low, high;
   __asm__ volatile (
-      "{\n\t"
-      ".reg .b32 collective_mask;\n\t"
-      "activemask.b32 collective_mask;\n\t"
-      "shfl.sync.idx.b32 %0, %2, %4, 31, collective_mask;\n\t"
-      "shfl.sync.idx.b32 %1, %3, %4, 31, collective_mask;\n\t"
-      "}"
-      : "=&r"(result_low), "=r"(result_high)
-      : "r"(low), "r"(high), "r"(participants.leader)
+      "shfl.sync.idx.b32 %0, %2, %4, 31, %5;\n\t"
+      "shfl.sync.idx.b32 %1, %3, %4, 31, %5;"
+      : "=&r"(low), "=r"(high)
+      : "r"((uint)token), "r"((uint)(token >> 32)),
+        "r"(participants.leader), "r"(participants.mask)
       : "memory");
-  return ((ulong)result_high << 32) | result_low;
+  return ((ulong)high << 32) | low;
 }
 
 static inline ulong

@@ -343,6 +343,22 @@ inline Value *lowerComposite(IRBuilder<> &IR, CallInst &Call,
   return IR.CreateInsertElement(Packed, Element, Index);
 }
 
+inline Value *lowerTimesScalar(IRBuilder<> &IR, CallInst &Call,
+                               const Fragments &Values) {
+  if (Call.arg_size() != 2 || !isSupportedTile(Call.getType()) ||
+      Call.getArgOperand(0)->getType() != Call.getType())
+    return nullptr;
+  Type *Component = cast<TargetExtType>(Call.getType())->getTypeParameter(0);
+  Value *Factor = Call.getArgOperand(1);
+  Value *Fragment = Values.lookup(Call.getArgOperand(0));
+  if (!Fragment || Fragment->getType() != FixedVectorType::get(Component, LaneElements)
+      || Factor->getType() != Component)
+    return nullptr;
+  Value *Splat = IR.CreateVectorSplat(LaneElements, Factor);
+  return Component->isFloatingPointTy() ? IR.CreateFMul(Fragment, Splat)
+                                       : IR.CreateMul(Fragment, Splat);
+}
+
 inline Value *lowerValueOp(IRBuilder<> &IR, CallInst &Call,
                            const Fragments &Values) {
   auto Name = opcodeName(Call.getCalledFunction()->getName());
@@ -351,6 +367,8 @@ inline Value *lowerValueOp(IRBuilder<> &IR, CallInst &Call,
     unsigned Opcode;
     if (OpcodeText.getAsInteger(10, Opcode))
       return nullptr;
+    if (Opcode == uint32_t(spv::Op::OpMatrixTimesScalar))
+      return lowerTimesScalar(IR, Call, Values);
     if (Opcode == uint32_t(spv::Op::OpCompositeExtract) ||
         Opcode == uint32_t(spv::Op::OpCompositeInsert))
       return lowerComposite(IR, Call, Name, Values);

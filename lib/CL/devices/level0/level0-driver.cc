@@ -423,7 +423,8 @@ void Level0Queue::appendEventToList(_cl_command_node *Cmd, const char **Msg,
     break;
 
   case CL_COMMAND_SVM_MAP:
-    svmMap(cmd->svm_map.svm_ptr);
+    if (cmd->svm_map.svm_ptr != nullptr)
+      svmMap(cmd->svm_map.svm_ptr);
     *Msg = "Event SVM Map              ";
     break;
 

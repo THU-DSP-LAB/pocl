@@ -540,10 +540,16 @@ pocl_preallocate_buffers (cl_device_id dev,
   return CL_TRUE;
 }
 
-cl_int
-pocl_create_command_struct (_cl_command_node **cmd,
-                            cl_command_queue command_queue,
-                            cl_command_type command_type,
+typedef struct
+{
+  cl_command_type node;
+  cl_command_type event;
+} pocl_command_types;
+
+static cl_int
+pocl_create_typed_command_struct (_cl_command_node **cmd,
+                                  cl_command_queue command_queue,
+                                  pocl_command_types types,
                             cl_event *event_p,
                             cl_uint num_events,
                             const cl_event *wait_list,
@@ -556,15 +562,14 @@ pocl_create_command_struct (_cl_command_node **cmd,
   *cmd = pocl_mem_manager_new_command ();
   POCL_RETURN_ERROR_COND ((*cmd == NULL), CL_OUT_OF_HOST_MEMORY);
 
-  (*cmd)->type = command_type;
+  (*cmd)->type = types.node;
 
   event = &((*cmd)->sync.event.event);
-  errcode = pocl_create_event (event, command_queue, command_type,
+  errcode = pocl_create_event (event, command_queue, types.event,
                                migration_infos, command_queue->context);
 
   if (errcode != CL_SUCCESS)
     goto ERROR;
-  (*event)->command_type = command_type;
 
   /* If host application wants this commands event
      one reference for the host and one for the runtime/driver. */
@@ -593,13 +598,25 @@ pocl_create_command_struct (_cl_command_node **cmd,
   POCL_MSG_PRINT_EVENTS (
       "Created immediate command struct: CMD %p (event %" PRIu64
       " / %p, type: %s)\n",
-      *cmd, (*event)->id, *event, pocl_command_to_str (command_type));
+      *cmd, (*event)->id, *event, pocl_command_to_str (types.event));
   return CL_SUCCESS;
 
 ERROR:
   pocl_mem_manager_free_command (*cmd);
   *cmd = NULL;
   return errcode;
+}
+
+cl_int
+pocl_create_command_struct (_cl_command_node **cmd,
+                            cl_command_queue command_queue,
+                            cl_command_type command_type, cl_event *event_p,
+                            cl_uint num_events, const cl_event *wait_list,
+                            pocl_buffer_migration_info *migration_infos)
+{
+  return pocl_create_typed_command_struct (
+      cmd, command_queue, (pocl_command_types){ command_type, command_type },
+      event_p, num_events, wait_list, migration_infos);
 }
 
 /**
@@ -612,7 +629,7 @@ ERROR:
 static cl_int
 pocl_create_command_full (_cl_command_node **cmd,
                           cl_command_queue command_queue,
-                          cl_command_type command_type,
+                          pocl_command_types types,
                           cl_event *event_p,
                           cl_uint num_events,
                           const cl_event *wait_list,
@@ -656,8 +673,8 @@ pocl_create_command_full (_cl_command_node **cmd,
     }
 
   /* Keep the caller's original buffer list intact for error cleanup. */
-  err = pocl_create_command_struct (cmd, command_queue, command_type, event_p,
-                                    num_events, wait_list, actual_buffers);
+  err = pocl_create_typed_command_struct (cmd, command_queue, types, event_p,
+                                          num_events, wait_list, actual_buffers);
   if (err)
     {
       pocl_discard_alias_migrations (buffer_usage);
@@ -734,7 +751,7 @@ pocl_create_command_full (_cl_command_node **cmd,
           pocl_create_migration_commands (
             dev, &size_events[i], final_event, mi->buffer->size_buffer,
             &(mi->buffer->size_buffer)->device_ptrs[dev->global_mem_id],
-            mi->read_only, command_type, mig_flags,
+            mi->read_only, types.node, mig_flags,
             mi->buffer->size_buffer->size, NULL);
         }
       ++i;
@@ -780,7 +797,7 @@ pocl_create_command_full (_cl_command_node **cmd,
       pocl_create_migration_commands (
         dev, NULL, final_event, mi->buffer,
         &mi->buffer->device_ptrs[dev->global_mem_id], mi->read_only,
-        command_type, mig_flags, migration_size, &prev_migr_event);
+        types.node, mig_flags, migration_size, &prev_migr_event);
 
       ++i;
     }
@@ -803,7 +820,10 @@ pocl_create_command_migrate (_cl_command_node **cmd,
 
 {
   return pocl_create_command_full (
-    cmd, command_queue, CL_COMMAND_MIGRATE_MEM_OBJECTS, event_p, num_events,
+    cmd, command_queue,
+    (pocl_command_types){ CL_COMMAND_MIGRATE_MEM_OBJECTS,
+                          CL_COMMAND_MIGRATE_MEM_OBJECTS },
+    event_p, num_events,
     wait_list, migration_infos, flags);
 }
 
@@ -822,8 +842,21 @@ pocl_create_command (_cl_command_node **cmd,
                      const cl_event *wait_list,
                      pocl_buffer_migration_info *migration_infos)
 {
-  return pocl_create_command_full (cmd, command_queue, command_type, event_p,
-                                   num_events, wait_list, migration_infos, 0);
+  return pocl_create_command_full (
+      cmd, command_queue, (pocl_command_types){ command_type, command_type },
+      event_p, num_events, wait_list, migration_infos, 0);
+}
+
+cl_int
+pocl_create_map_buffer_command (_cl_command_node **cmd,
+                                cl_command_queue command_queue,
+                                cl_command_type event_type, cl_event *event_p,
+                                cl_uint num_events, const cl_event *wait_list,
+                                pocl_buffer_migration_info *migration_infos)
+{
+  return pocl_create_command_full (
+      cmd, command_queue, (pocl_command_types){ CL_COMMAND_MAP_BUFFER, event_type },
+      event_p, num_events, wait_list, migration_infos, 0);
 }
 
 /* call with node->sync.event.event UNLOCKED */

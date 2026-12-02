@@ -33,6 +33,8 @@ struct pocl_semaphore_link
   pocl_semaphore_link *prev;
   pocl_semaphore_link *next;
   pocl_semaphore_link *failed_wait;
+  pocl_semaphore_link *watch_next;
+  int watch_id;
 };
 
 struct pocl_semaphore_command
@@ -45,6 +47,8 @@ struct pocl_semaphore_command
   cl_bool wake_pending;
   cl_bool external_reserved;
   cl_bool external_monitor;
+  uint64_t watch_generation;
+  pocl_semaphore_link *reservation_blocker;
   pocl_semaphore_command *wake_next;
   event_node *reserved_edges;
   pocl_semaphore_link links[];

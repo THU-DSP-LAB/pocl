@@ -22,6 +22,7 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_shared.h"
 #include "pocl_util.h"
 
 CL_API_ENTRY cl_int CL_API_ENTRY POname (clGetKernelSubGroupInfo) (
@@ -79,8 +80,18 @@ CL_API_ENTRY cl_int CL_API_ENTRY POname (clGetKernelSubGroupInfo) (
     {
       POCL_RETURN_ERROR_ON ((input_value == NULL
                              || input_value_size < sizeof (size_t)
-                             || input_value_size > sizeof (size_t) * 3),
+                             || input_value_size > sizeof (size_t) * 3
+                             || input_value_size % sizeof (size_t) != 0),
                             CL_INVALID_VALUE, "NDRange not given.");
+      if (kernel->meta->reqd_sub_group_size)
+        {
+          size_t offset[3], local[3], groups[3];
+          const cl_int status = pocl_kernel_calc_wg_size (
+              device, kernel, dev_i, input_value_size / sizeof (size_t),
+              NULL, input_value, input_value, offset, local, groups);
+          if (status != CL_SUCCESS)
+            return status;
+        }
     }
 
   /************************************************************************/

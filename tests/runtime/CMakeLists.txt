@@ -188,6 +188,7 @@ add_test(NAME "runtime/test_command_buffer_multi_device" COMMAND "test_command_b
 add_test(NAME "runtime/test_device_address" COMMAND "test_device_address")
 
 add_test(NAME "runtime/test_svm" COMMAND "test_svm")
+set_tests_properties("runtime/test_svm" PROPERTIES TIMEOUT 180)
 
 add_test(NAME "runtime/test_subbuffers" COMMAND "test_subbuffers")
 

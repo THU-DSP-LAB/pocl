@@ -3007,7 +3007,8 @@ remote_start_command (remote_device_data_t *d, _cl_command_node *node)
       return;
 
     case CL_COMMAND_SVM_MAP:
-      if (pocl_remote_async_map_svm_buffer (d, node) > 0)
+      if (node->command.svm_map.svm_ptr == NULL
+          || pocl_remote_async_map_svm_buffer (d, node) > 0)
         goto EARLY_FINISH;
       return;
 

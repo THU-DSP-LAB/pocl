@@ -92,6 +92,34 @@ inline bool eraseReplaced(ArrayRef<Instruction *> Operations,
   return true;
 }
 
+inline bool requireFullSubgroups(Module &M,
+                                 ArrayRef<Instruction *> Operations) {
+  SmallPtrSet<Function *, 16> Seen;
+  SmallVector<Function *, 16> Pending;
+  for (Instruction *Inst : Operations)
+    if (Seen.insert(Inst->getFunction()).second)
+      Pending.push_back(Inst->getFunction());
+  while (!Pending.empty()) {
+    Function *Fn = Pending.pop_back_val();
+    if (Fn->getCallingConv() == CallingConv::SPIR_KERNEL) {
+      auto *Required = ConstantAsMetadata::get(
+          ConstantInt::get(Type::getInt32Ty(M.getContext()), SubgroupSize));
+      if (auto *Prior = Fn->getMetadata("intel_reqd_sub_group_size"))
+        if (Prior->getNumOperands() != 1 ||
+            Prior->getOperand(0).get() != Required)
+          return false;
+      Fn->setMetadata("intel_reqd_sub_group_size",
+                      MDNode::get(M.getContext(), Required));
+      continue;
+    }
+    for (User *U : Fn->users())
+      if (auto *Call = dyn_cast<CallBase>(U))
+        if (Seen.insert(Call->getFunction()).second)
+          Pending.push_back(Call->getFunction());
+  }
+  return true;
+}
+
 inline bool lowerCore(Module &M, bool &Changed) {
   SmallVector<Instruction *, 16> Operations;
   for (Function &Fn : M) {
@@ -107,6 +135,8 @@ inline bool lowerCore(Module &M, bool &Changed) {
       if (!Seen.contains(&Block))
         collectBlock(Block, Operations);
   }
+  if (!requireFullSubgroups(M, Operations))
+    return false;
   Fragments Values;
   for (Instruction *Inst : Operations)
     if (!lowerInstruction(M, *Inst, Values))

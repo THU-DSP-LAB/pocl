@@ -2,6 +2,12 @@
 #include "pocl_mem_management.h"
 #include "utlist.h"
 #include <errno.h>
+#ifdef __linux__
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <sys/inotify.h>
+#include <unistd.h>
+#endif
 
 cl_int
 pocl_reserve_semaphore_edges (pocl_semaphore_command *operation,
@@ -95,6 +101,8 @@ reserve_external (pocl_semaphore_command *operation)
     }
   operation->external_reserved = i == operation->count;
   if (!operation->external_reserved)
+    operation->reservation_blocker = &operation->links[i];
+  if (!operation->external_reserved)
     while (i > 0)
       {
         pocl_semaphore_opaque_fd *fd = operation->links[--i].semaphore->opaque_fd;
@@ -129,43 +137,210 @@ pocl_semaphore_command_ready (pocl_semaphore_command *operation)
 {
   cl_context context = operation->event->context;
   POCL_LOCK (context->semaphore_lock);
+  operation->reservation_blocker = NULL;
   const int ready = ready_locked (operation)
                     && (operation->poisoned || reserve_external (operation));
   POCL_UNLOCK (context->semaphore_lock);
   return ready;
 }
 
-static void *
-monitor_external (void *argument)
-{
-  pocl_semaphore_command *operation = argument;
-  cl_event event = operation->event;
-  pocl_semaphore_opaque_fd *fd = NULL;
-  for (cl_uint i = 0; fd == NULL && i < operation->count; ++i)
-    fd = operation->links[i].semaphore->opaque_fd;
+#ifdef __linux__
+static pthread_mutex_t watch_lock = PTHREAD_MUTEX_INITIALIZER;
+static int watch_fd = -1;
+static int watch_stop = -1;
+static pthread_t watch_thread;
+static int watch_running;
+static pocl_semaphore_link *watch_links;
 
-  while (1)
-    {
-      const int status = pocl_semaphore_fd_wait_change (fd, pocl_semaphore_fd_payload (fd));
-      POCL_LOCK_OBJ (event);
-      const int finished = event->status != CL_QUEUED || event->command == NULL;
-      if (!finished)
-        {
-          if (status != 0 && status != ETIMEDOUT)
-            event->failed_dependency = 1;
-          event->queue->device->ops->notify (event->queue->device, event, NULL);
-        }
-      POCL_UNLOCK_OBJ (event);
-      if (finished)
-        break;
-    }
-  pocl_release_semaphore_command (operation);
-  return NULL;
+static int
+watch_id_in_use (int id)
+{
+  for (pocl_semaphore_link *link = watch_links; link; link = link->watch_next)
+    if (link->watch_id == id)
+      return 1;
+  return 0;
 }
+
+static void
+remove_watches_locked (pocl_semaphore_command *operation)
+{
+  pocl_semaphore_link **link = &watch_links;
+  while (*link)
+    {
+      pocl_semaphore_link *current = *link;
+      if (current->operation != operation)
+        {
+          link = &current->watch_next;
+          continue;
+        }
+      *link = current->watch_next;
+      if (!watch_id_in_use (current->watch_id))
+        inotify_rm_watch (watch_fd, current->watch_id);
+    }
+}
+
+static pocl_semaphore_command *
+watch_next_command (int id, uint64_t generation)
+{
+  pocl_semaphore_command *operation = NULL;
+  PTHREAD_CHECK (pthread_mutex_lock (&watch_lock));
+  for (pocl_semaphore_link *link = watch_links; link; link = link->watch_next)
+    {
+      if ((id >= 0 && link->watch_id != id)
+          || link->operation->watch_generation == generation)
+        continue;
+      operation = link->operation;
+      operation->watch_generation = generation;
+      POCL_ATOMIC_INC (operation->references);
+      break;
+    }
+  PTHREAD_CHECK (pthread_mutex_unlock (&watch_lock));
+  return operation;
+}
+
+static void
+notify_watch_commands (int id, uint64_t generation)
+{
+  pocl_semaphore_command *operation;
+  while ((operation = watch_next_command (id, generation)) != NULL)
+    {
+      cl_event event = operation->event;
+      POCL_LOCK_OBJ (event);
+      const pocl_semaphore_link *blocker = operation->reservation_blocker;
+      if (event->command != NULL && event->status == CL_QUEUED
+          && (id < 0 || blocker == NULL || blocker->watch_id == id))
+        event->queue->device->ops->notify (event->queue->device, event, NULL);
+      POCL_UNLOCK_OBJ (event);
+      pocl_release_semaphore_command (operation);
+    }
+}
+
+typedef union
+{
+  struct inotify_event alignment;
+  char bytes[4096];
+} watch_messages;
+
+static uint64_t
+handle_watch_messages (const watch_messages *messages, size_t length,
+                       uint64_t generation)
+{
+  for (size_t pos = 0; pos < length;)
+    {
+      const struct inotify_event *message
+          = (const struct inotify_event *)(messages->bytes + pos);
+      if (message->mask & (IN_MODIFY | IN_CLOSE_WRITE | IN_Q_OVERFLOW))
+        notify_watch_commands (message->wd, ++generation);
+      pos += sizeof (*message) + message->len;
+    }
+  return generation;
+}
+
+static void *
+monitor_external (void *unused)
+{
+  (void)unused;
+  struct pollfd descriptors[] = {
+    { .fd = watch_stop, .events = POLLIN },
+    { .fd = watch_fd, .events = POLLIN },
+  };
+  watch_messages messages;
+  uint64_t generation = 0;
+  for (;;)
+    {
+      const int status = poll (descriptors, 2, -1);
+      if (status < 0 && errno == EINTR)
+        continue;
+      if (status < 0)
+        {
+          perror ("pocl semaphore watcher poll");
+          abort ();
+        }
+      if (descriptors[0].revents)
+        return NULL;
+      const ssize_t length = read (watch_fd, messages.bytes, sizeof (messages.bytes));
+      if (length < 0 && errno == EINTR)
+        continue;
+      if (length <= 0)
+        {
+          perror ("pocl semaphore watcher read");
+          abort ();
+        }
+      generation = handle_watch_messages (&messages, (size_t)length, generation);
+    }
+}
+
+static int
+register_watches_locked (pocl_semaphore_command *operation)
+{
+  for (cl_uint i = 0; i < operation->count; ++i)
+    {
+      pocl_semaphore_link *link = &operation->links[i];
+      const pocl_semaphore_opaque_fd *fd = link->semaphore->opaque_fd;
+      if (fd == NULL)
+        continue;
+      link->watch_id = pocl_semaphore_fd_watch (watch_fd, fd);
+      if (link->watch_id < 0)
+        return errno;
+      link->watch_next = watch_links;
+      watch_links = link;
+    }
+  return 0;
+}
+
+static int
+start_watcher_locked (void)
+{
+  watch_stop = eventfd (0, EFD_CLOEXEC);
+  if (watch_stop < 0)
+    return errno;
+  const int status = pthread_create (&watch_thread, NULL, monitor_external, NULL);
+  if (status == 0)
+    watch_running = 1;
+  else
+    {
+      close (watch_stop);
+      watch_stop = -1;
+    }
+  return status;
+}
+
+static void __attribute__ ((destructor))
+stop_watcher (void)
+{
+  if (!watch_running)
+    return;
+  int status;
+  do
+    status = eventfd_write (watch_stop, 1);
+  while (status != 0 && errno == EINTR);
+  if (status != 0)
+    {
+      perror ("pocl semaphore watcher shutdown");
+      abort ();
+    }
+  PTHREAD_CHECK (pthread_join (watch_thread, NULL));
+  close (watch_stop);
+  close (watch_fd);
+}
+
+static void
+unmonitor_external (pocl_semaphore_command *operation)
+{
+  if (!operation->external_monitor)
+    return;
+  PTHREAD_CHECK (pthread_mutex_lock (&watch_lock));
+  remove_watches_locked (operation);
+  operation->external_monitor = CL_FALSE;
+  PTHREAD_CHECK (pthread_mutex_unlock (&watch_lock));
+  pocl_release_semaphore_command (operation);
+}
+#endif
 
 int
 pocl_semaphore_monitor_external (pocl_semaphore_command *operation)
 {
+#ifdef __linux__
   if (operation->external_monitor)
     return 0;
   cl_uint i = 0;
@@ -174,23 +349,32 @@ pocl_semaphore_monitor_external (pocl_semaphore_command *operation)
   if (i == operation->count)
     return 0;
 
-  pthread_attr_t attr;
-  int status = pthread_attr_init (&attr);
-  if (status != 0)
-    return status;
-  status = pthread_attr_setdetachstate (&attr, PTHREAD_CREATE_DETACHED);
+  PTHREAD_CHECK (pthread_mutex_lock (&watch_lock));
+  if (watch_fd < 0)
+    watch_fd = inotify_init1 (IN_CLOEXEC);
+  int status = watch_fd < 0 ? errno : register_watches_locked (operation);
+  if (status == 0 && !watch_running)
+    status = start_watcher_locked ();
   if (status == 0)
     {
-      pthread_t thread;
       POCL_ATOMIC_INC (operation->references);
-      status = pthread_create (&thread, &attr, monitor_external, operation);
-      if (status != 0)
-        pocl_release_semaphore_command (operation);
-      else
-        operation->external_monitor = CL_TRUE;
+      operation->external_monitor = CL_TRUE;
     }
-  pthread_attr_destroy (&attr);
+  else
+    {
+      remove_watches_locked (operation);
+      if (!watch_running && watch_fd >= 0)
+        {
+          close (watch_fd);
+          watch_fd = -1;
+        }
+    }
+  PTHREAD_CHECK (pthread_mutex_unlock (&watch_lock));
   return status;
+#else
+  (void)operation;
+  return 0;
+#endif
 }
 
 void
@@ -297,6 +481,9 @@ pocl_publish_semaphore_wakeups (pocl_semaphore_command *pending)
 pocl_semaphore_command *
 pocl_finish_semaphore_command (pocl_semaphore_command *operation, cl_int status)
 {
+#ifdef __linux__
+  unmonitor_external (operation);
+#endif
   cl_context context = operation->event->context;
   pocl_semaphore_command *pending = NULL;
   POCL_LOCK (context->semaphore_lock);

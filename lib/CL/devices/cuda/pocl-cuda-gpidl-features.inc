@@ -11,35 +11,6 @@ enum {
   GPIDL_PIPE_PACKET_BYTES = 1024
 };
 
-#if defined(ENABLE_SPIRV) && defined(HAVE_LLVM_SPIRV) \
-    && !defined(HAVE_LLVM_SPIRV_LIB)
-static bool
-pocl_cuda_has_wave5b_translator (void)
-{
-  const char *translator = pocl_get_path ("LLVM_SPIRV", LLVM_SPIRV);
-  const char *command[] = { translator, "--version", NULL };
-  char output[512];
-  size_t length = sizeof (output) - 1;
-  if (pocl_run_command_capture_output (output, &length, command) != 0)
-    {
-      POCL_MSG_WARN ("Unable to query the CUDA SPIR-V translator version\n");
-      return false;
-    }
-  output[length] = '\0';
-  unsigned major, minor, patch;
-  const char *version = strstr (output, "LLVM version ");
-  if (!version || sscanf (version, "LLVM version %u.%u.%u",
-                          &major, &minor, &patch) != 3
-      || major != 18 || minor != 1 || patch != 3)
-    {
-      POCL_MSG_WARN ("SPIR-V 1.4–1.6 and OptNone require the qualified "
-                     "LLVM-SPIRV 18.1.3 translator: %s\n", translator);
-      return false;
-    }
-  return true;
-}
-#endif
-
 static void
 pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
                                   pocl_cuda_device_data_t *data)
@@ -59,7 +30,7 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
   pocl_cuda_setup_software_images (dev);
 #if defined(ENABLE_SPIRV) && defined(HAVE_LLVM_SPIRV) \
     && !defined(HAVE_LLVM_SPIRV_LIB)
-  if (pocl_cuda_has_wave5b_translator ())
+  if (pocl_llvm_has_modern_spirv_translator ())
     {
       dev->supported_spir_v_versions
           = "SPIR-V_1.0 SPIR-V_1.1 SPIR-V_1.2 SPIR-V_1.3 "
