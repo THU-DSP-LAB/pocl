@@ -2815,13 +2815,13 @@ pocl_vulkan_build_poclbinary (cl_program program, cl_uint device_i)
   _cl_command_node cmd;
   cl_device_id device = program->devices[device_i];
 
-  assert (program->build_status == CL_BUILD_SUCCESS);
+  assert (program->device_state[device_i].status == CL_BUILD_SUCCESS);
   if (program->num_kernels == 0)
     return CL_SUCCESS;
 
   /* For binaries of other than Executable type (libraries, compiled but
    * not linked programs, etc), do not attempt to compile the kernels. */
-  if (program->binary_type != CL_PROGRAM_BINARY_TYPE_EXECUTABLE)
+  if (program->device_state[device_i].output_type != CL_PROGRAM_BINARY_TYPE_EXECUTABLE)
     return CL_SUCCESS;
 
   POCL_LOCK_OBJ (program);

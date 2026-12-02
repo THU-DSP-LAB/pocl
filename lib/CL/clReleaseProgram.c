@@ -69,13 +69,12 @@ POname(clReleaseProgram)(cl_program program) CL_API_SUFFIX__VERSION_1_0
       for (i = 0; i < program->num_devices; ++i)
         {
           cl_device_id device = program->devices[i];
-          if (device->ops->free_program && *(device->available) == CL_TRUE)
+          if (device->ops->free_program && *(device->available) == CL_TRUE
+              && (program->llvm_irs[i] || program->data[i]
+                  || program->device_state[i].status != CL_BUILD_NONE))
             device->ops->free_program (device, program, i);
         }
 
-      if (program->devices != program->context->devices
-          && program->devices != program->associated_devices)
-        POCL_MEM_FREE(program->devices);
       if (program->associated_devices != program->context->devices)
         POCL_MEM_FREE (program->associated_devices);
 
@@ -88,7 +87,7 @@ POname(clReleaseProgram)(cl_program program) CL_API_SUFFIX__VERSION_1_0
       POCL_MEM_FREE (program->spec_const_values);
 
       POCL_MEM_FREE(program->binary_sizes);
-      POCL_MEM_FREE(program->legacy_spir_inputs);
+      pocl_free_program_device_states (program);
       if (program->binaries)
         for (i = 0; i < program->associated_num_devices; ++i)
           POCL_MEM_FREE(program->binaries[i]);

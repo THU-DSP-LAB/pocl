@@ -36,7 +36,8 @@ extern "C" {
 
 
 /* check if buffer is pocl binary format, returns 1 if true */
-int pocl_binary_check_binary(cl_device_id device, const unsigned char *binary);
+int pocl_binary_check_binary (cl_device_id device, const unsigned char *binary,
+                              size_t length);
 
 
 
@@ -51,9 +52,8 @@ cl_int pocl_binary_serialize(cl_program program, unsigned device_i, size_t *size
 
 
 /* sets the program's build_hash[device_i] for creating a program directory */
-void pocl_binary_set_program_buildhash(cl_program program,
-                                       unsigned device_i,
-                                       const unsigned char *binary);
+cl_int pocl_binary_set_program_buildhash (cl_program program,
+                                         unsigned device_i);
 
 /* returns the number of kernels without unpacking the binary */
 cl_uint pocl_binary_get_kernel_count (cl_program program, unsigned device_i);

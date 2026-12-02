@@ -80,10 +80,16 @@ static void program_device_dir(char *path,
     assert(device_i < program->num_devices);
     assert(pocl_cache_buildhash_is_valid(program, device_i));
 
-    int bytes_written
-        = snprintf (path, POCL_MAX_PATHNAME_LENGTH, "%s/%s%s", cache_topdir,
-                    program->build_hash[device_i], append_path);
-    assert (bytes_written > 0 && bytes_written < POCL_MAX_PATHNAME_LENGTH);
+    const char *hash = (const char *)program->build_hash[device_i];
+    size_t root_len = strlen (cache_topdir);
+    size_t hash_len = strlen (hash);
+    size_t suffix_len = strlen (append_path);
+    if (root_len + 1 + hash_len + suffix_len >= POCL_MAX_PATHNAME_LENGTH)
+        POCL_ABORT ("PoCL program cache path exceeds the path limit\n");
+    memcpy (path, cache_topdir, root_len);
+    path[root_len++] = '/';
+    memcpy (path + root_len, hash, hash_len);
+    memcpy (path + root_len + hash_len, append_path, suffix_len + 1);
 }
 
 void pocl_cache_program_path(char*        path,
@@ -355,9 +361,13 @@ pocl_cache_write_header (char *header_path,
                          const char *header_content,
                          uint64_t header_size)
 {
-  int bytes_written = snprintf (header_path, POCL_MAX_PATHNAME_LENGTH, "%s/%s",
-                                cache_topdir, header_name);
-  assert (bytes_written > 0 && bytes_written < POCL_MAX_PATHNAME_LENGTH);
+  size_t root_len = strlen (cache_topdir);
+  size_t name_len = strlen (header_name);
+  if (root_len + 1 + name_len >= POCL_MAX_PATHNAME_LENGTH)
+    return CL_OUT_OF_RESOURCES;
+  memcpy (header_path, cache_topdir, root_len);
+  header_path[root_len++] = '/';
+  memcpy (header_path + root_len, header_name, name_len + 1);
   return pocl_write_file (header_path, header_content, header_size, 0);
 }
 
@@ -501,7 +511,7 @@ build_program_compute_hash (cl_program program, unsigned device_i,
                          strlen(program->compiler_options));
 
     pocl_SHA1_Update (&hash_ctx,
-                      (uint8_t *)&program->binary_type,
+                      (uint8_t *)&program->device_state[device_i].output_type,
                       sizeof(cl_program_binary_type));
 
 #ifdef ENABLE_LLVM
@@ -621,7 +631,11 @@ pocl_cache_init_topdir ()
 #endif
     }
 
-  if (needed >= POCL_MAX_PATHNAME_LENGTH)
+  const char *dir_suffix = use_kernel_cache ? "/tempdir" : "/_UNCACHED";
+  const char file_suffix[] = "/tempfile";
+  if (needed <= 0
+      || (size_t)needed + strlen (dir_suffix) >= POCL_MAX_PATHNAME_LENGTH
+      || (size_t)needed + sizeof (file_suffix) > POCL_MAX_PATHNAME_LENGTH)
     {
       POCL_MSG_ERR ("pocl: cache path longer than maximum filename length\n");
       return CL_FAILED;
@@ -646,26 +660,10 @@ pocl_cache_init_topdir ()
         return CL_FAILED;
       }
 
-    strncpy (tempfile_pattern, cache_topdir, POCL_MAX_PATHNAME_LENGTH);
-    size_t len = strlen (tempfile_pattern);
-    strncpy (tempfile_pattern + len, "/tempfile",
-             (POCL_MAX_PATHNAME_LENGTH - len));
-    tempfile_pattern[POCL_MAX_PATHNAME_LENGTH - 1] = 0;
-    assert (strlen (tempfile_pattern) < POCL_MAX_PATHNAME_LENGTH);
-
-    int bytes_written;
-    if (use_kernel_cache)
-      {
-        bytes_written = snprintf (tempdir_pattern, POCL_MAX_PATHNAME_LENGTH,
-                                  "%s/tempdir", cache_topdir);
-        assert (bytes_written > 0 && bytes_written < POCL_MAX_PATHNAME_LENGTH);
-      }
-    else
-      {
-        bytes_written = snprintf (tempdir_pattern, POCL_MAX_PATHNAME_LENGTH,
-                                  "%s/_UNCACHED", cache_topdir);
-        assert (bytes_written > 0 && bytes_written < POCL_MAX_PATHNAME_LENGTH);
-      }
+    memcpy (tempfile_pattern, cache_topdir, needed);
+    memcpy (tempfile_pattern + needed, file_suffix, sizeof (file_suffix));
+    memcpy (tempdir_pattern, cache_topdir, needed);
+    memcpy (tempdir_pattern + needed, dir_suffix, strlen (dir_suffix) + 1);
 
     cache_topdir_initialized = 1;
 
@@ -726,23 +724,21 @@ pocl_cache_create_program_cachedir (cl_program program, unsigned device_i,
     return 0;
 }
 
-void pocl_cache_cleanup_cachedir(cl_program program) {
-
-  /* only rm -rf if kernel cache is disabled */
-  if (use_kernel_cache)
+void
+pocl_cache_cleanup_program_device (cl_program program, cl_uint slot)
+{
+  if (use_kernel_cache || !pocl_cache_buildhash_is_valid (program, slot))
     return;
+  char cachedir[POCL_MAX_PATHNAME_LENGTH];
+  program_device_dir (cachedir, program, slot, "");
+  pocl_rm_rf (cachedir);
+}
 
-  unsigned i;
-
-  for (i = 0; i < program->num_devices; i++)
-    {
-      if (!pocl_cache_buildhash_is_valid (program, i))
-        continue;
-
-      char cachedir[POCL_MAX_PATHNAME_LENGTH];
-      program_device_dir (cachedir, program, i, "");
-      pocl_rm_rf (cachedir);
-    }
+void
+pocl_cache_cleanup_cachedir (cl_program program)
+{
+  for (cl_uint i = 0; i < program->num_devices; ++i)
+    pocl_cache_cleanup_program_device (program, i);
 }
 
 /******************************************************************************/

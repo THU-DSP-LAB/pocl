@@ -35,6 +35,9 @@
 /* pocl binary identifier */
 #define POCLCC_STRING_ID "poclbin"
 #define POCLCC_STRING_ID_LENGTH 8
+#define POCLCC_HEADER_SIZE                                                    \
+  (POCLCC_STRING_ID_LENGTH + 2 * sizeof (uint64_t) + 3 * sizeof (uint32_t)       \
+   + sizeof (SHA1_digest_t))
 /* changes for version 2: added program.bc right after header */
 /* changes for version 3: added flush_denorms flag into header */
 /* changes for version 4: kernel library is now linked into
@@ -86,13 +89,9 @@ typedef struct pocl_binary_kernel_s
   /* size of "arginfo" array of structs serialized */
   uint32_t arginfo_size;
 
-  /* size of the kernel_name string */
-  uint32_t sizeof_kernel_name;
   /* kernel_name string */
   char *kernel_name;
 
-  /* number of kernel arguments */
-  uint32_t num_args;
   /* number of kernel local variables */
   uint32_t num_locals;
 
@@ -118,7 +117,6 @@ typedef struct pocl_binary_kernel_s
   /* Stores: extra flags (POCL_KERNEL_HAS) */
   uint32_t flags;
 
-  uint32_t sizeof_attributes;
   char* attributes;
 
   /* arguments and argument metadata. Note that not everything is stored
@@ -190,26 +188,9 @@ typedef struct pocl_binary_s
       }                                           \
   } while (0)
 
-#define BUFFER_READ_STR2(elem, len)               \
-  do                                              \
-    {                                             \
-      BUFFER_READ(len, uint32_t);                 \
-      if (len)                                    \
-        {                                         \
-          elem = malloc (len + 1);                \
-          memcpy (elem, buffer, len);             \
-          elem[len] = 0;                          \
-          buffer += len;                          \
-        }                                         \
-    } while (0)
-
 #define BUFFER_STORE_STR(elem)                    \
   do { uint32_t len = strlen(elem);               \
     BUFFER_STORE_STR2(elem, len); } while (0)
-
-#define BUFFER_READ_STR(elem)                     \
-  do { uint32_t len = 0;                          \
-    BUFFER_READ_STR2(elem, len); } while (0)
 
 #define ADD_STRLEN(else_b)                        \
     if (serialized)                               \
@@ -227,8 +208,11 @@ typedef struct pocl_binary_s
 /***********************************************************/
 
 static unsigned char*
-read_header(pocl_binary *b, const unsigned char *buffer)
+read_header (pocl_binary *b, const unsigned char *buffer, size_t length)
 {
+  if (!buffer || length < POCLCC_HEADER_SIZE
+      || memcmp (buffer, POCLCC_STRING_ID, POCLCC_STRING_ID_LENGTH) != 0)
+    return NULL;
   memset(b, 0, sizeof(pocl_binary));
   memcpy(b->pocl_id, buffer, POCLCC_STRING_ID_LENGTH);
   buffer += POCLCC_STRING_ID_LENGTH;
@@ -241,6 +225,8 @@ read_header(pocl_binary *b, const unsigned char *buffer)
   buffer += sizeof(SHA1_digest_t);
   if (b->flags & POCL_BINARY_HAS_PROG_SCOPE_VARS)
     {
+      if (length - POCLCC_HEADER_SIZE < sizeof (uint64_t))
+        return NULL;
       BUFFER_READ (b->program_scope_var_bytes, uint64_t);
     }
   return (unsigned char*)buffer;
@@ -267,58 +253,75 @@ pocl_binary_get_device_id(cl_device_id device)
   return result;
 }
 
-static unsigned char*
-check_binary(cl_device_id device, const unsigned char *binary)
+int
+pocl_binary_check_binary (cl_device_id device, const unsigned char *binary,
+                          size_t length)
 {
   pocl_binary b;
-  unsigned char *p = read_header(&b, binary);
-  if (strncmp (b.pocl_id, POCLCC_STRING_ID, POCLCC_STRING_ID_LENGTH))
+  if (!read_header (&b, binary, length))
+    return 0;
+  if (b.version < FIRST_SUPPORTED_POCLCC_VERSION || b.version > POCLCC_VERSION)
     {
-      POCL_MSG_WARN ("File is not a pocl binary\n");
-      return NULL;
-    }
-  if (b.version < FIRST_SUPPORTED_POCLCC_VERSION)
-    {
-      POCL_MSG_WARN ("PoCLBinary version %i is not supported by "
-                     "this pocl (the minimal is: %i)\n",
-                     b.version, FIRST_SUPPORTED_POCLCC_VERSION);
-      return NULL;
+      POCL_MSG_WARN ("PoCLBinary version %u is outside supported range %u–%u\n",
+                   b.version, FIRST_SUPPORTED_POCLCC_VERSION, POCLCC_VERSION);
+      return 0;
     }
   uint64_t dev_id = pocl_binary_get_device_id(device);
   if (dev_id != b.device_id)
     {
       POCL_MSG_WARN ("PoCLBinary device id mismatch, DEVICE: %" PRIX64 ", BINARY: %" PRIX64 "\n",
                       dev_id, b.device_id);
-      return NULL;
+      return 0;
     }
-  return p;
-}
-
-int
-pocl_binary_check_binary(cl_device_id device, const unsigned char *binary)
-{
-  return (check_binary(device, binary) != NULL);
+  return 1;
 }
 
 /*****************************************************************************/
 
-void
-pocl_binary_set_program_buildhash(cl_program program,
-                                  unsigned device_i,
-                                  const unsigned char *binary)
+/* Serialized hashes are cache paths. Ordinary cache keys have an
+ * encoded digest with one separator. Uncached keys are single components. */
+static int
+valid_build_hash (const unsigned char *hash)
+{
+  size_t size = strnlen ((const char *)hash, sizeof (SHA1_digest_t));
+  if (!size || size >= sizeof (SHA1_digest_t))
+    return 0;
+
+  for (size_t i = 0; i < size; ++i)
+    {
+      unsigned char c = hash[i];
+      if (size == sizeof (SHA1_digest_t) - 1)
+        {
+          if (i == 2 ? c != '/' : c < 'A' || c > 'P')
+            return 0;
+        }
+      else if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                 || (c >= '0' && c <= '9') || c == '_' || c == '-'))
+        return 0;
+    }
+  return 1;
+}
+
+cl_int
+pocl_binary_set_program_buildhash (cl_program program, unsigned device_i)
 {
   pocl_binary b;
-  read_header(&b, binary);
-  memcpy(program->build_hash[device_i],
-         b.program_build_hash, sizeof(SHA1_digest_t));
+  if (!read_header (&b, program->pocl_binaries[device_i],
+                    program->pocl_binary_sizes[device_i])
+      || !valid_build_hash (b.program_build_hash))
+    return CL_INVALID_BINARY;
+  memcpy (program->build_hash[device_i], b.program_build_hash,
+          sizeof (SHA1_digest_t));
+  return CL_SUCCESS;
 }
 
 cl_uint
 pocl_binary_get_kernel_count (cl_program program, unsigned device_i)
 {
-  unsigned char *binary = program->pocl_binaries[device_i];
   pocl_binary b;
-  read_header(&b, binary);
+  if (!read_header (&b, program->pocl_binaries[device_i],
+                    program->pocl_binary_sizes[device_i]))
+    return 0;
   return b.num_kernels;
 }
 /***********************************************************/
@@ -533,166 +536,315 @@ pocl_binary_serialize_kernel_to_buffer(cl_program program,
   return end;
 }
 
-/**
- * Deserializes a single file from the binary to disk.
- *
- * Returns the number of bytes read.
- */
-static size_t
-deserialize_file (unsigned char* buffer,
-                  char* basedir,
-                  size_t offset)
+static int
+valid_cache_path (const unsigned char *path, size_t length, size_t offset)
 {
-  unsigned char* orig_buffer = buffer;
-  size_t len;
-
-  char* relpath = NULL;
-  BUFFER_READ_STR2 (relpath, len);
-  assert (len > 0);
-
-  char* content = NULL;
-  BUFFER_READ_STR2 (content, len);
-
-  char *p = basedir + offset;
-  strcpy (p, relpath);
-  free (relpath);
-
-  char *fullpath = basedir;
-  if (pocl_exists (fullpath))
-    goto RET;
-
-  char *dir = pocl_parent_path (strdup (basedir));
-  if (!pocl_exists (dir))
-    pocl_mkdir_p (dir);
-  free (dir);
-
-  if (len == 0)
-    pocl_touch_file (fullpath);
-  else
-    pocl_write_file (fullpath, content, len, 0);
-
-RET:
-  free (content);
-  return (buffer - orig_buffer);
-}
-
-/* Deserializes all files of a single pocl kernel cachedir.  */
-static unsigned char*
-recursively_deserialize_path (char* basedir, unsigned char* buffer, size_t bytes)
-{
-  size_t done = 0;
-  size_t offset = strlen (basedir);
-
-  while (done < bytes)
+  const size_t temp_suffix = sizeof ("_XXXXXX.temp");
+  if (offset >= POCL_MAX_PATHNAME_LENGTH - temp_suffix || length < 2
+      || length >= POCL_MAX_PATHNAME_LENGTH - offset - temp_suffix
+      || path[0] != '/' || memchr (path, '\0', length))
+    return 0;
+  size_t start = 1;
+  for (size_t i = 1; i <= length; ++i)
     {
-      done += deserialize_file (buffer + done, basedir, offset);
+      if (i < length && path[i] != '/')
+        continue;
+      size_t count = i - start;
+      if (count == 0 || (count == 1 && path[start] == '.')
+          || (count == 2 && path[start] == '.' && path[start + 1] == '.'))
+        return 0;
+      start = i + 1;
     }
-  basedir[offset] = 0;
-  assert(done == bytes);
-  return (buffer + done);
+  return 1;
 }
 
+static cl_bool
+valid_binary_type (cl_program_binary_type type)
+{
+  return type == CL_PROGRAM_BINARY_TYPE_NONE
+         || type == CL_PROGRAM_BINARY_TYPE_COMPILED_OBJECT
+         || type == CL_PROGRAM_BINARY_TYPE_LIBRARY
+         || type == CL_PROGRAM_BINARY_TYPE_EXECUTABLE;
+}
 
+/* The same file walker validates the complete payload before any cache
+ * writes, then extracts the validated records when a base path is supplied. */
+static cl_int
+deserialize_files (char *basedir, const unsigned char *buffer, size_t bytes,
+                   size_t offset)
+{
+  const unsigned char *end = buffer + bytes;
+  while (buffer < end)
+    {
+      if ((size_t)(end - buffer) < sizeof (uint32_t))
+        return CL_INVALID_BINARY;
+      uint32_t path_len;
+      BUFFER_READ (path_len, uint32_t);
+      if (path_len > (size_t)(end - buffer)
+          || !valid_cache_path (buffer, path_len, offset))
+        return CL_INVALID_BINARY;
+      if (basedir)
+        {
+          memcpy (basedir + offset, buffer, path_len);
+          basedir[offset + path_len] = '\0';
+        }
+      buffer += path_len;
+      if ((size_t)(end - buffer) < sizeof (uint32_t))
+        return CL_INVALID_BINARY;
+      uint32_t content_len;
+      BUFFER_READ (content_len, uint32_t);
+      if (content_len > (size_t)(end - buffer))
+        return CL_INVALID_BINARY;
+      if (basedir && !pocl_exists (basedir))
+        {
+          char *path = strdup (basedir);
+          if (!path)
+            return CL_OUT_OF_HOST_MEMORY;
+          char *dir = pocl_parent_path (path);
+          int error = pocl_mkdir_p (dir);
+          free (dir);
+          if (error || pocl_write_file (basedir, (const char *)buffer,
+                                        content_len, 0))
+            return CL_OUT_OF_RESOURCES;
+        }
+      buffer += content_len;
+      if (basedir)
+        basedir[offset] = '\0';
+    }
+  return CL_SUCCESS;
+}
 
-/* Deserializes a single kernel.
+typedef struct
+{
+  const unsigned char *next;
+  size_t remaining;
+} binary_cursor;
 
-   This has two modes of operation:
-
-   1) if kernel_index is >= 0 it only fills in pocl_binary_kernel
-   with metadata (doesn't unpack files) and only if the name matches - used by
-   pocl_binary_get_kernel_metadata()
-
-   2) if name_len and name_match are NULL, unpacks kernel cachedir on disk, but
-   does not set up kernel metadata of pocl_binary_kernel argument - used by
-   pocl_binary_deserialize()
- */
+static const unsigned char *
+consume_bytes (binary_cursor *cursor, size_t count)
+{
+  if (count > cursor->remaining)
+    return NULL;
+  const unsigned char *start = cursor->next;
+  cursor->next += count;
+  cursor->remaining -= count;
+  return start;
+}
 
 static int
-pocl_binary_deserialize_kernel_from_buffer (pocl_binary *b,
-                                            unsigned char **buf,
+consume_u32 (binary_cursor *cursor, uint32_t *value)
+{
+  const unsigned char *buffer = consume_bytes (cursor, sizeof (*value));
+  if (!buffer)
+    return 0;
+  BUFFER_READ (*value, uint32_t);
+  return 1;
+}
+
+static int
+consume_string (binary_cursor *cursor, cl_bool required)
+{
+  uint32_t size;
+  return consume_u32 (cursor, &size) && (!required || size != 0)
+         && consume_bytes (cursor, size) != NULL;
+}
+
+static int
+validate_arguments (binary_cursor *cursor, uint32_t count)
+{
+  const size_t fields = sizeof (cl_kernel_arg_access_qualifier)
+                        + sizeof (cl_kernel_arg_address_qualifier)
+                        + sizeof (cl_kernel_arg_type_qualifier)
+                        + 2 * sizeof (uint32_t);
+  for (uint32_t i = 0; i < count; ++i)
+    if (!consume_bytes (cursor, fields) || !consume_string (cursor, CL_FALSE)
+        || !consume_string (cursor, CL_FALSE))
+      return 0;
+  return cursor->remaining == 0;
+}
+
+static int
+validate_kernel_record (binary_cursor metadata, uint32_t arginfo_size)
+{
+  uint32_t num_args, num_locals, flags;
+  if (!consume_string (&metadata, CL_TRUE)
+      || !consume_u32 (&metadata, &num_args)
+      || !consume_u32 (&metadata, &num_locals)
+      || !consume_bytes (&metadata, OPENCL_MAX_DIMENSION * sizeof (uint64_t))
+      || num_locals > metadata.remaining / sizeof (uint64_t)
+      || !consume_bytes (&metadata, num_locals * sizeof (uint64_t))
+      || !consume_string (&metadata, CL_FALSE)
+      || !consume_bytes (&metadata, sizeof (uint32_t))
+      || !consume_u32 (&metadata, &flags))
+    return 0;
+
+  size_t fields = 0;
+  if (flags & POCL_KERNEL_HAS_SUBG_META)
+    fields += 2;
+  if (flags & POCL_KERNEL_HAS_WORKG_META)
+    fields += 5;
+  if (flags & POCL_KERNEL_HAS_REQD_SUBG_SIZE)
+    ++fields;
+  return consume_bytes (&metadata, fields * sizeof (uint32_t))
+         && metadata.remaining == arginfo_size
+         && validate_arguments (&metadata, num_args);
+}
+
+static int
+validate_binary_records (const pocl_binary *header,
+                         const unsigned char *start,
+                         const unsigned char *end, size_t basedir_len)
+{
+  binary_cursor payload = { start, end - start };
+  for (unsigned i = 0; i < header->root_entries; ++i)
+    {
+      const unsigned char *buffer = consume_bytes (&payload, sizeof (uint64_t));
+      if (!buffer)
+        return 0;
+      uint64_t bytes;
+      BUFFER_READ (bytes, uint64_t);
+      if (!bytes || bytes > payload.remaining
+          || deserialize_files (NULL, consume_bytes (&payload, bytes), bytes,
+                                basedir_len)
+                 != CL_SUCCESS)
+        return 0;
+    }
+  const size_t prefix_size = 2 * sizeof (uint64_t) + sizeof (uint32_t);
+  for (unsigned i = 0; i < header->num_kernels; ++i)
+    {
+      const unsigned char *buffer = consume_bytes (&payload, prefix_size);
+      if (!buffer)
+        return 0;
+      uint64_t record_size, files_size;
+      uint32_t args_size;
+      BUFFER_READ (record_size, uint64_t);
+      BUFFER_READ (files_size, uint64_t);
+      BUFFER_READ (args_size, uint32_t);
+      if (record_size < prefix_size
+          || record_size - prefix_size > payload.remaining
+          || files_size > record_size - prefix_size)
+        return 0;
+      size_t metadata_size = record_size - prefix_size - files_size;
+      binary_cursor metadata
+          = { consume_bytes (&payload, metadata_size), metadata_size };
+      if (!validate_kernel_record (metadata, args_size)
+          || deserialize_files (NULL, consume_bytes (&payload, files_size),
+                                files_size, basedir_len) != CL_SUCCESS)
+        return 0;
+    }
+  return payload.remaining == 0;
+}
+
+/* The validation pass has already checked every field's bounds. */
+static cl_int
+read_kernel_string (unsigned char **cursor, char **value)
+{
+  unsigned char *buffer = *cursor;
+  uint32_t size;
+  BUFFER_READ (size, uint32_t);
+  if (size)
+    {
+      *value = malloc ((size_t)size + 1);
+      if (!*value)
+        return CL_OUT_OF_HOST_MEMORY;
+      memcpy (*value, buffer, size);
+      (*value)[size] = '\0';
+    }
+  *cursor = buffer + size;
+  return CL_SUCCESS;
+}
+
+static cl_int
+decode_arguments (unsigned char *buffer, pocl_kernel_metadata_t *meta)
+{
+  if (meta->num_args)
+    {
+      meta->arg_info = calloc (meta->num_args, sizeof (*meta->arg_info));
+      if (!meta->arg_info)
+        return CL_OUT_OF_HOST_MEMORY;
+    }
+  for (unsigned i = 0; i < meta->num_args; ++i)
+    {
+      pocl_argument_info *arg = &meta->arg_info[i];
+      BUFFER_READ (arg->access_qualifier, cl_kernel_arg_access_qualifier);
+      BUFFER_READ (arg->address_qualifier, cl_kernel_arg_address_qualifier);
+      BUFFER_READ (arg->type_qualifier, cl_kernel_arg_type_qualifier);
+      BUFFER_READ (arg->type, uint32_t);
+      BUFFER_READ (arg->type_size, uint32_t);
+      if (read_kernel_string (&buffer, &arg->name)
+          || read_kernel_string (&buffer, &arg->type_name))
+        return CL_OUT_OF_HOST_MEMORY;
+    }
+  return CL_SUCCESS;
+}
+
+static cl_int
+decode_kernel_metadata (unsigned char *buffer, pocl_binary_kernel *kernel,
+                        pocl_kernel_metadata_t *meta)
+{
+  int error = read_kernel_string (&buffer, &kernel->kernel_name);
+  if (error)
+    return error;
+  BUFFER_READ (meta->num_args, uint32_t);
+  BUFFER_READ (kernel->num_locals, uint32_t);
+
+  for (unsigned i = 0; i < OPENCL_MAX_DIMENSION; ++i)
+    {
+      BUFFER_READ (kernel->reqd_wg_size[i], uint64_t);
+    }
+  if (kernel->num_locals)
+    {
+      kernel->local_sizes = calloc (kernel->num_locals, sizeof (size_t));
+      if (!kernel->local_sizes)
+        return CL_OUT_OF_HOST_MEMORY;
+    }
+  for (unsigned i = 0; i < kernel->num_locals; ++i)
+    {
+      uint64_t size;
+      BUFFER_READ (size, uint64_t);
+      kernel->local_sizes[i] = size;
+    }
+  if (read_kernel_string (&buffer, &kernel->attributes))
+    return CL_OUT_OF_HOST_MEMORY;
+  BUFFER_READ (kernel->has_arg_metadata, uint32_t);
+  BUFFER_READ (kernel->flags, uint32_t);
+
+  if (kernel->flags & POCL_KERNEL_HAS_SUBG_META)
+    {
+      BUFFER_READ (kernel->max_subgroups, uint32_t);
+      BUFFER_READ (kernel->compile_subgroups, uint32_t);
+    }
+  if (kernel->flags & POCL_KERNEL_HAS_WORKG_META)
+    {
+      BUFFER_READ (kernel->max_wg_size, uint32_t);
+      BUFFER_READ (kernel->preferred_wg_multiple, uint32_t);
+      BUFFER_READ (kernel->local_mem_size, uint32_t);
+      BUFFER_READ (kernel->private_mem_size, uint32_t);
+      BUFFER_READ (kernel->spill_mem_size, uint32_t);
+    }
+  if (kernel->flags & POCL_KERNEL_HAS_REQD_SUBG_SIZE)
+    {
+      BUFFER_READ (kernel->reqd_sub_group_size, uint32_t);
+    }
+  return decode_arguments (buffer, meta);
+}
+
+static cl_int
+pocl_binary_deserialize_kernel_from_buffer (unsigned char **cursor,
                                             pocl_binary_kernel *kernel,
                                             pocl_kernel_metadata_t *meta,
                                             char *basedir)
 {
-  unsigned i;
-  unsigned char *buffer = *buf;
-
-  memset(kernel, 0, sizeof(pocl_binary_kernel));
-  BUFFER_READ(kernel->struct_size, uint64_t);
-  BUFFER_READ(kernel->binaries_size, uint64_t);
-  BUFFER_READ(kernel->arginfo_size, uint32_t);
-  BUFFER_READ_STR2(kernel->kernel_name, kernel->sizeof_kernel_name);
-  BUFFER_READ(kernel->num_args, uint32_t);
-  BUFFER_READ(kernel->num_locals, uint32_t);
-
+  unsigned char *buffer = *cursor;
+  memset (kernel, 0, sizeof (*kernel));
+  BUFFER_READ (kernel->struct_size, uint64_t);
+  BUFFER_READ (kernel->binaries_size, uint64_t);
+  BUFFER_READ (kernel->arginfo_size, uint32_t);
+  *cursor += kernel->struct_size;
   if (meta)
-    {
-      for (i = 0; i < OPENCL_MAX_DIMENSION; i++)
-        {
-          BUFFER_READ (kernel->reqd_wg_size[i], uint64_t);
-        }
-      kernel->local_sizes = calloc (kernel->num_locals, sizeof (size_t));
-      for (i = 0; i < kernel->num_locals; i++)
-        {
-          uint64_t temp;
-          BUFFER_READ (temp, uint64_t);
-          kernel->local_sizes[i] = temp;
-        }
-
-      BUFFER_READ_STR2(kernel->attributes, kernel->sizeof_attributes);
-      BUFFER_READ (kernel->has_arg_metadata, uint32_t);
-      BUFFER_READ (kernel->flags, uint32_t);
-
-      if (kernel->flags & POCL_KERNEL_HAS_SUBG_META)
-        {
-          BUFFER_READ (kernel->max_subgroups, uint32_t);
-          BUFFER_READ (kernel->compile_subgroups, uint32_t);
-        }
-
-      if (kernel->flags & POCL_KERNEL_HAS_WORKG_META)
-        {
-          BUFFER_READ (kernel->max_wg_size, uint32_t);
-          BUFFER_READ (kernel->preferred_wg_multiple, uint32_t);
-          BUFFER_READ (kernel->local_mem_size, uint32_t);
-          BUFFER_READ (kernel->private_mem_size, uint32_t);
-          BUFFER_READ (kernel->spill_mem_size, uint32_t);
-        }
-
-      if (kernel->flags & POCL_KERNEL_HAS_REQD_SUBG_SIZE)
-        {
-          BUFFER_READ (kernel->reqd_sub_group_size, uint32_t);
-        }
-
-      meta->arg_info = calloc (kernel->num_args, sizeof (struct pocl_argument_info));
-      POCL_RETURN_ERROR_COND ((!meta->arg_info), CL_OUT_OF_HOST_MEMORY);
-
-      for (i = 0; i < kernel->num_args; i++)
-        {
-          pocl_argument_info *ai = &meta->arg_info[i];
-          BUFFER_READ (ai->access_qualifier, cl_kernel_arg_access_qualifier);
-          BUFFER_READ (ai->address_qualifier, cl_kernel_arg_address_qualifier);
-          BUFFER_READ (ai->type_qualifier, cl_kernel_arg_type_qualifier);
-
-          BUFFER_READ (ai->type, uint32_t);
-          BUFFER_READ (ai->type_size, uint32_t);
-          BUFFER_READ_STR (ai->name);
-          BUFFER_READ_STR (ai->type_name);
-        }
-
-    }
-  else
-    {
-      /* skip the arg_info and all kernel metadata */
-      buffer = *buf + (kernel->struct_size - kernel->binaries_size);
-      if (kernel->binaries_size > 0)
-        recursively_deserialize_path (basedir, buffer, kernel->binaries_size);
-      POCL_MEM_FREE (kernel->kernel_name);
-    }
-
-  /* always skip to the next kernel */
-  *buf = *buf + kernel->struct_size;
-  return CL_SUCCESS;
-
+    return decode_kernel_metadata (buffer, kernel, meta);
+  return deserialize_files (basedir, *cursor - kernel->binaries_size,
+                            kernel->binaries_size, strlen (basedir));
 }
 
 /***********************************************************/
@@ -711,7 +863,9 @@ pocl_binary_serialize(cl_program program, unsigned device_i, size_t *size)
   unsigned char *end_of_buffer = buffer + sizeof_buffer;
   unsigned char *start = buffer;
 
-  unsigned num_kernels = program->num_kernels;
+  const pocl_program_device_state *state = &program->device_state[device_i];
+  unsigned num_kernels = state->output_type == CL_PROGRAM_BINARY_TYPE_EXECUTABLE
+                             ? program->num_kernels : 0;
 
   char basedir[POCL_MAX_PATHNAME_LENGTH];
   pocl_cache_program_path (basedir, program, device_i);
@@ -723,11 +877,11 @@ pocl_binary_serialize(cl_program program, unsigned device_i, size_t *size)
   BUFFER_STORE(POCLCC_VERSION, uint32_t);
   BUFFER_STORE(num_kernels, uint32_t);
   uint64_t flags = POCL_BINARY_HAS_PROG_SCOPE_VARS;
-  if (program->flush_denorms)
+  if (state->flush_denorms)
     flags |= POCL_BINARY_FLAG_FLUSH_DENORMS;
-  if (program->requires_uniform_work_group_size)
+  if (state->requires_uniform_work_groups)
     flags |= POCL_BINARY_REQUIRES_UNIFORM_WORK_GROUPS;
-  flags |= ((uint64_t)program->binary_type << 32);
+  flags |= ((uint64_t)state->output_type << 32);
   BUFFER_STORE (flags, uint64_t);
 
   unsigned char *root_entries_save = buffer;
@@ -788,14 +942,17 @@ pocl_binary_deserialize(cl_program program, unsigned device_i)
   cl_device_id dev = program->devices[device_i];
   unsigned char *buffer = program->pocl_binaries[device_i];
   size_t sizeof_buffer = program->pocl_binary_sizes[device_i];
-  unsigned char *end_of_buffer = buffer + sizeof_buffer;
+  const unsigned char *binary = buffer;
 
   pocl_binary b;
-  buffer = read_header(&b, buffer);
-  program->flush_denorms = (b.flags & POCL_BINARY_FLAG_FLUSH_DENORMS);
-  if (b.flags & POCL_BINARY_REQUIRES_UNIFORM_WORK_GROUPS)
-    program->requires_uniform_work_group_size = CL_TRUE;
-  program->binary_type = (b.flags >> 32);
+  buffer = read_header (&b, buffer, sizeof_buffer);
+  if (!buffer)
+    return CL_INVALID_BINARY;
+  pocl_program_device_state *state = &program->device_state[device_i];
+  state->input_flush_denorms = (b.flags & POCL_BINARY_FLAG_FLUSH_DENORMS) != 0;
+  state->requires_uniform_work_groups
+      = (b.flags & POCL_BINARY_REQUIRES_UNIFORM_WORK_GROUPS) != 0;
+  state->input_type = (b.flags >> 32);
   program->global_var_total_size[device_i] = b.program_scope_var_bytes;
 
   if (dev->num_serialize_entries == 0)
@@ -804,37 +961,37 @@ pocl_binary_deserialize(cl_program program, unsigned device_i)
     dev->serialize_entries = DEFAULT_ENTRIES;
   }
 
-  assert (b.root_entries <= dev->num_serialize_entries);
-
-  //assert(pocl_binary_check_binary_header(&b));
-  assert (buffer < end_of_buffer);
+  if (b.root_entries > dev->num_serialize_entries
+      || !valid_binary_type (state->input_type))
+    return CL_INVALID_BINARY;
 
   char basedir[POCL_MAX_PATHNAME_LENGTH];
   pocl_cache_program_path (basedir, program, device_i);
   size_t basedir_len = strlen (basedir);
 
+  if (!validate_binary_records (&b, buffer, binary + sizeof_buffer, basedir_len))
+    return CL_INVALID_BINARY;
+
   for (i = 0; i < b.root_entries; ++i)
-  {
-    uint64_t bytes;
-    BUFFER_READ(bytes, uint64_t);
-    unsigned char* retval = recursively_deserialize_path (basedir, buffer, bytes);
-    assert (retval == buffer + bytes);
-    buffer += bytes;
-  }
+    {
+      uint64_t bytes;
+      BUFFER_READ (bytes, uint64_t);
+      cl_int err = deserialize_files (basedir, buffer, bytes, basedir_len);
+      if (err != CL_SUCCESS)
+        return err;
+      buffer += bytes;
+    }
 
   pocl_binary_kernel k;
   for (i = 0; i < b.num_kernels; i++)
     {
-      basedir[basedir_len] = 0;
-      if (pocl_binary_deserialize_kernel_from_buffer (&b, &buffer, &k, NULL, basedir)
-          != CL_SUCCESS)
-        goto ERROR;
-      assert (buffer <= end_of_buffer);
+      cl_int err = pocl_binary_deserialize_kernel_from_buffer (
+          &buffer, &k, NULL, basedir);
+      if (err != CL_SUCCESS)
+        return err;
     }
   return CL_SUCCESS;
 
-ERROR:
-  return CL_OUT_OF_HOST_MEMORY;
 }
 
 #define MAX_BINARY_SIZE (256 << 20)
@@ -851,7 +1008,9 @@ pocl_binary_sizeof_binary(cl_program program, unsigned device_i)
        * 2) we'll likely need the binary itself soon anyway,
        * 3) memory is COW these days.. */
   size_t res = 0;
-  unsigned char *temp_buf = malloc(MAX_BINARY_SIZE);
+  unsigned char *temp_buf = malloc (MAX_BINARY_SIZE);
+  if (!temp_buf)
+    return 0;
   program->pocl_binaries[device_i] = temp_buf;
   program->pocl_binary_sizes[device_i] = MAX_BINARY_SIZE;
 
@@ -862,10 +1021,9 @@ pocl_binary_sizeof_binary(cl_program program, unsigned device_i)
       return 0;
     }
 
-  program->pocl_binaries[device_i] = malloc(res);
+  unsigned char *binary = realloc (temp_buf, res);
+  program->pocl_binaries[device_i] = binary ? binary : temp_buf;
   program->pocl_binary_sizes[device_i] = res;
-  memcpy(program->pocl_binaries[device_i], temp_buf, res);
-  free(temp_buf);
   return res;
 
 }
@@ -884,9 +1042,9 @@ pocl_binary_get_kernels_metadata (cl_program program, unsigned device_i)
   pocl_binary_kernel k;
   memset(&k, 0, sizeof (pocl_binary_kernel));
 
-  unsigned char* buffer = read_header (&b, binary);
+  unsigned char* buffer = read_header (&b, binary, max_len);
   unsigned char* start = buffer;
-  POCL_RETURN_ERROR_ON ((!pocl_binary_check_binary (device, binary)),
+  POCL_RETURN_ERROR_ON ((!buffer || !pocl_binary_check_binary (device, binary, max_len)),
                         CL_INVALID_PROGRAM,
                         "Deserialized a binary, but it doesn't seem to be "
                         "for this device.\n");
@@ -910,17 +1068,17 @@ pocl_binary_get_kernels_metadata (cl_program program, unsigned device_i)
       pocl_kernel_metadata_t *km = &program->kernel_meta[j];
 
       memset (&k, 0, sizeof (pocl_binary_kernel));
-      if (pocl_binary_deserialize_kernel_from_buffer (&b, &buffer, &k, km,
-                                                      NULL))
+      errcode = pocl_binary_deserialize_kernel_from_buffer (&buffer, &k, km,
+                                                            NULL);
+      if (errcode)
         {
           POCL_MSG_ERR ("Can't deserialize kernel %u \n", j);
           POCL_MEM_FREE (k.local_sizes);
           POCL_MEM_FREE (k.attributes);
           POCL_MEM_FREE (k.kernel_name);
-          return CL_INVALID_PROGRAM;
+          return errcode;
         }
 
-      km->num_args = k.num_args;
       km->num_locals = k.num_locals;
       km->local_sizes = k.local_sizes;
       km->attributes = k.attributes;
@@ -928,6 +1086,8 @@ pocl_binary_get_kernels_metadata (cl_program program, unsigned device_i)
       km->name = k.kernel_name;
       km->data
           = (void **)calloc (program->associated_num_devices, sizeof (void *));
+      if (!km->data)
+        return CL_OUT_OF_HOST_MEMORY;
       assert (km->name);
 
       if (k.flags & POCL_KERNEL_HAS_SUBG_META)
@@ -935,11 +1095,12 @@ pocl_binary_get_kernels_metadata (cl_program program, unsigned device_i)
           if (km->max_subgroups == NULL)
             km->max_subgroups = (size_t *)calloc (
                 program->associated_num_devices, sizeof (size_t));
-          km->max_subgroups[device_i] = k.max_subgroups;
-
           if (km->compile_subgroups == NULL)
             km->compile_subgroups = (size_t *)calloc (
                 program->associated_num_devices, sizeof (size_t));
+          if (!km->max_subgroups || !km->compile_subgroups)
+            return CL_OUT_OF_HOST_MEMORY;
+          km->max_subgroups[device_i] = k.max_subgroups;
           km->compile_subgroups[device_i] = k.compile_subgroups;
         }
 
@@ -948,26 +1109,26 @@ pocl_binary_get_kernels_metadata (cl_program program, unsigned device_i)
           if (km->max_workgroup_size == NULL)
             km->max_workgroup_size = (size_t *)calloc (
                 program->associated_num_devices, sizeof (size_t));
-          km->max_workgroup_size[device_i] = k.max_wg_size;
-
           if (km->preferred_wg_multiple == NULL)
             km->preferred_wg_multiple = (size_t *)calloc (
                 program->associated_num_devices, sizeof (size_t));
-          km->preferred_wg_multiple[device_i] = k.preferred_wg_multiple;
-
           if (km->local_mem_size == NULL)
             km->local_mem_size = (cl_ulong *)calloc (
                 program->associated_num_devices, sizeof (cl_ulong));
-          km->local_mem_size[device_i] = k.local_mem_size;
-
           if (km->private_mem_size == NULL)
             km->private_mem_size = (cl_ulong *)calloc (
                 program->associated_num_devices, sizeof (cl_ulong));
-          km->private_mem_size[device_i] = k.private_mem_size;
-
           if (km->spill_mem_size == NULL)
             km->spill_mem_size = (cl_ulong *)calloc (
                 program->associated_num_devices, sizeof (cl_ulong));
+          if (!km->max_workgroup_size || !km->preferred_wg_multiple
+              || !km->local_mem_size || !km->private_mem_size
+              || !km->spill_mem_size)
+            return CL_OUT_OF_HOST_MEMORY;
+          km->max_workgroup_size[device_i] = k.max_wg_size;
+          km->preferred_wg_multiple[device_i] = k.preferred_wg_multiple;
+          km->local_mem_size[device_i] = k.local_mem_size;
+          km->private_mem_size[device_i] = k.private_mem_size;
           km->spill_mem_size[device_i] = k.spill_mem_size;
         }
 

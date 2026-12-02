@@ -139,7 +139,7 @@ pocl_kernel_calc_wg_size (cl_device_id dev, cl_kernel kernel,
     return CL_INVALID_WORK_GROUP_SIZE;
 
   cl_bool uniform = !dev->non_uniform_work_group_support
-                    || kernel->program->requires_uniform_work_group_size;
+                    || kernel->program->device_state[device_i].requires_uniform_work_groups;
   cl_int status = pocl_validate_local_size (&limits, local,
                                            uniform && !empty ? global : NULL);
   if (status != CL_SUCCESS)
@@ -631,14 +631,12 @@ pocl_ndrange_kernel_common (cl_command_buffer_khr command_buffer,
       (command_queue->context != kernel->context), CL_INVALID_CONTEXT,
       "kernel and command_queue are not from the same context\n");
 
-  cl_uint program_dev_i = CL_UINT_MAX;
+  cl_uint program_dev_i
+      = pocl_program_device_index (kernel->program, command_queue->device);
   cl_device_id realdev = pocl_real_dev (command_queue->device);
-  for (unsigned i = 0; i < kernel->program->num_devices; ++i)
-    {
-      if (kernel->program->devices[i] == realdev)
-        program_dev_i = i;
-    }
-  POCL_RETURN_ERROR_COND (program_dev_i == CL_UINT_MAX, CL_INVALID_PROGRAM_EXECUTABLE);
+  POCL_RETURN_ERROR_COND (
+      !pocl_program_device_executable (kernel->program, program_dev_i),
+      CL_INVALID_PROGRAM_EXECUTABLE);
   if (command_buffer != NULL && realdev->cmdbuf_khr_1_0
       && realdev->ops->validate_recorded_kernel != NULL)
     {

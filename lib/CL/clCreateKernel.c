@@ -50,11 +50,8 @@ POname(clCreateKernel)(cl_program program,
 
   POCL_GOTO_ERROR_COND ((!IS_CL_OBJECT_VALID (program)), CL_INVALID_PROGRAM);
 
-  POCL_GOTO_ERROR_ON((program->build_status == CL_BUILD_NONE),
-    CL_INVALID_PROGRAM_EXECUTABLE, "You must call clBuildProgram first!"
-      " (even for programs created with binaries)\n");
 
-  POCL_GOTO_ERROR_ON((program->build_status != CL_BUILD_SUCCESS),
+  POCL_GOTO_ERROR_ON((!pocl_program_has_executable (program)),
     CL_INVALID_PROGRAM_EXECUTABLE, "Last BuildProgram() was not successful\n");
 
   assert (program->num_devices != 0);
@@ -111,6 +108,8 @@ POname(clCreateKernel)(cl_program program,
 
   for (i = 0; i < program->num_devices; ++i)
     {
+      if (!pocl_program_device_executable (program, i))
+        continue;
       cl_device_id device = program->devices[i];
       if (device->ops->create_kernel && *(device->available) == CL_TRUE)
         {

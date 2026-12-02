@@ -97,6 +97,7 @@ POP_COMPILER_DIAGS
 #include "ProgramScopeVariables.h"
 #include "linker.h"
 #include "pocl_llvm_address_spaces.hh"
+#include "pocl_llvm_spir_abi.hh"
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(ENABLE_SPIRV)
 #include "pocl_llvm_spirv_clock.hh"
 #endif
@@ -392,7 +393,7 @@ int pocl_llvm_build_program(cl_program program,
     }
 
 #if !(defined(__x86_64__) && defined(__GNUC__))
-  if (program->flush_denorms) {
+  if (program->device_state[device_i].flush_denorms) {
     POCL_MSG_WARN("flush to zero is currently only implemented for "
                   "x86-64 & gcc/clang, ignoring flag\n");
   }
@@ -979,103 +980,6 @@ static bool normalizeLegacySpirKernelMetadata(llvm::Module &module,
   return true;
 }
 
-static std::string legacyImageArgumentName(llvm::StringRef arguments,
-                                           llvm::StringRef operation) {
-  static constexpr llvm::StringLiteral types[] = {
-      "ocl_image1d", "ocl_image2d", "ocl_image3d", "ocl_image1darray",
-      "ocl_image2darray", "ocl_image1dbuffer",
-  };
-  auto image = arguments;
-  unsigned length = 0;
-  if (image.consumeInteger(10, length) || length > image.size())
-    return arguments.str();
-  const auto type = image.take_front(length);
-  if (!llvm::is_contained(types, type))
-    return arguments.str();
-
-  std::string spelling = type.str();
-  const auto suffix = llvm::StringRef(spelling).drop_front(11);
-  if (!suffix.empty())
-    spelling.insert(11, "_");
-  const bool write = operation.starts_with("write_image");
-  spelling += write ? "_wo" : "_ro";
-  std::string signature = image.drop_front(length).str();
-  // The modern qualified image type adds a substitution before the vector.
-  if (write && llvm::StringRef(signature).ends_with("S_"))
-    signature.insert(signature.size() - 1, "0");
-  return std::to_string(spelling.size()) + spelling + signature;
-}
-
-static void bridgeLegacyImageSampler(llvm::Function &declaration,
-                                     const llvm::Function &builtin) {
-  const auto *source = declaration.getFunctionType();
-  auto *target = builtin.getFunctionType();
-  constexpr unsigned samplerIndex = 1;
-  if (source->isVarArg() || target->isVarArg() ||
-      source->getNumParams() != 3 || target->getNumParams() != 3 ||
-      source->getReturnType() != target->getReturnType() ||
-      source->getParamType(0) != target->getParamType(0) ||
-      source->getParamType(2) != target->getParamType(2) ||
-      !source->getParamType(samplerIndex)->isIntegerTy(32) ||
-      !target->getParamType(samplerIndex)->isPointerTy())
-    return;
-
-  auto &module = *declaration.getParent();
-  auto callee = module.getOrInsertFunction(builtin.getName(), target);
-  auto *calleeFunction = llvm::dyn_cast<llvm::Function>(callee.getCallee());
-  if (!calleeFunction || calleeFunction->getFunctionType() != target)
-    return;
-  calleeFunction->setCallingConv(builtin.getCallingConv());
-  llvm::IRBuilder<> builder(
-      llvm::BasicBlock::Create(module.getContext(), "entry", &declaration));
-  auto *sampler = builder.CreateIntToPtr(declaration.getArg(samplerIndex),
-                                         target->getParamType(samplerIndex));
-  auto *call = builder.CreateCall(
-      callee, {declaration.getArg(0), sampler, declaration.getArg(2)});
-  call->setCallingConv(builtin.getCallingConv());
-  declaration.setLinkage(llvm::GlobalValue::InternalLinkage);
-  declaration.addFnAttr(llvm::Attribute::AlwaysInline);
-  builder.CreateRet(call);
-}
-
-// Old SPIR producers encoded pointer qualifiers before the vendor address
-// space qualifier. Match the rewritten declaration against the device ABI.
-static void resolveLegacySpirBuiltins(llvm::Module &module,
-                                              const llvm::Module &library) {
-  static const std::regex qualifiers("P([KVr]+)U3AS([123])");
-  for (llvm::Function &declaration : module) {
-    if (!declaration.isDeclaration())
-      continue;
-
-    auto name = declaration.getName();
-    if (!name.consume_front("_Z"))
-      continue;
-    unsigned length = 0;
-    if (name.consumeInteger(10, length) || length > name.size())
-      continue;
-
-    const auto arguments = name.drop_front(length);
-    const auto imageArguments =
-        legacyImageArgumentName(arguments, name.take_front(length));
-    const auto rewritten = std::regex_replace(imageArguments, qualifiers,
-                                               "PU3AS$2$1");
-    if (arguments == rewritten)
-      continue;
-    const std::string symbol =
-        (declaration.getName().drop_back(arguments.size()) + rewritten).str();
-    const auto *builtin = library.getFunction(symbol);
-    if (!builtin || builtin->isDeclaration())
-      continue;
-    if (builtin->getFunctionType() == declaration.getFunctionType()) {
-      if (!module.getNamedValue(symbol))
-        declaration.setName(symbol);
-    } else if (name.take_front(length).starts_with("read_image") &&
-               llvm::StringRef(rewritten).contains("11ocl_sampler")) {
-      bridgeLegacyImageSampler(declaration, *builtin);
-    }
-  }
-}
-
 /* converts a "spir-unknown-unknown" module triple to target (CPU/CUDA etc)
  * triple, resets the datalayout to the target datalayout */
 static int pocl_convert_spir_bitcode_to_target(llvm::Module *p,
@@ -1227,8 +1131,13 @@ int pocl_llvm_link_program(cl_program program, unsigned device_i,
                                                 device);
     POCL_RETURN_ERROR_ON((error != CL_SUCCESS), CL_LINK_PROGRAM_FAILURE,
                          "could not convert SPIR to Target\n");
-    if (legacySpir)
-      resolveLegacySpirBuiltins(*TempModule, *LibraryModule);
+    if (legacySpir) {
+      auto Log = pocl::spir_abi::normalizeBuiltins(*TempModule, *LibraryModule);
+      if (!Log.empty()) {
+        appendToProgramBuildLog(program, device_i, Log);
+        return CL_LINK_PROGRAM_FAILURE;
+      }
+    }
 
     if (Linker::linkModules(*mod, std::move(TempModule))) {
       std::string msg = getDiagString(ctx);

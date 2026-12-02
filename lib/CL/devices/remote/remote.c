@@ -757,6 +757,8 @@ setup_relevant_devices (cl_program program, cl_device_id device,
 
   for (i = 0; i < program->num_devices; ++i)
     {
+      if (program->device_state[i].status != CL_BUILD_IN_PROGRESS)
+        continue;
       assert (program->devices[i]);
       unsigned real_i = i;
       if (strncmp (program->devices[i]->ops->device_name, remote_device_name,
@@ -785,9 +787,6 @@ setup_relevant_devices (cl_program program, cl_device_id device,
           else if (program->binary_sizes[real_i] > 0)
             {
               /* Target-specific binaries. */
-              pocl_cache_program_bc_path (program_bc_path, program, real_i);
-
-              assert (pocl_exists (program_bc_path));
               assert (program->binaries[real_i]);
 
               binaries[num_relevant_devices]

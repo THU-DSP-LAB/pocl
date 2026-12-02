@@ -69,3 +69,39 @@ add_llvm_check(SPIRV_NAME issue-1872-switch-to-a-bb-with-unreachable)
 add_llvm_check(SPIRV_NAME switch-to-unreachable-with-a-phi-in-dest)
 add_llvm_check(OPENCLC_NAME force-vector-width ENVIRONMENT "POCL_VECTORIZER_FORCE_VECTOR_WIDTH=4")
 add_llvm_check(OPENCLC_NAME prefer-vector-width ENVIRONMENT "POCL_VECTORIZER_PREFER_VECTOR_WIDTH=512")
+
+if(ENABLE_LLVM)
+  add_executable(test_legacy_spir_abi test_legacy_spir_abi.cpp)
+  target_compile_features(test_legacy_spir_abi PRIVATE cxx_std_17)
+  target_include_directories(test_legacy_spir_abi PRIVATE
+    "${CMAKE_SOURCE_DIR}/lib/CL" ${LLVM_INCLUDE_DIRS})
+  target_compile_options(test_legacy_spir_abi PRIVATE ${LLVM_CXXFLAGS_LIST})
+  target_compile_definitions(test_legacy_spir_abi PRIVATE ${LLVM_DEFINITIONS_LIST})
+  target_link_libraries(test_legacy_spir_abi PRIVATE
+    ${POCL_LLVM_LINK_TARGETS} ${LLVM_LINK_LIBRARIES} ${LLVM_SYSLIBS})
+  add_test(NAME "kernel_compiler_unit_tests/legacy_spir_abi"
+    COMMAND test_legacy_spir_abi)
+  set_tests_properties("kernel_compiler_unit_tests/legacy_spir_abi"
+    PROPERTIES TIMEOUT 30)
+endif()
+
+if(ENABLE_LLVM AND ENABLE_CUDA AND GPIDL_CUDA_FUNCTIONAL_MODEL)
+  set(legacy_spir_abi_bitcode)
+  foreach(fixture legacy_spir_abi legacy_spir_abi_conflict)
+    set(source "${CMAKE_CURRENT_SOURCE_DIR}/${fixture}.ll")
+    set(binary "${CMAKE_CURRENT_BINARY_DIR}/${fixture}.bc")
+    add_custom_command(OUTPUT "${binary}"
+      COMMAND "${HOST_LLVM_AS}" "${source}" -o "${binary}"
+      DEPENDS "${source}" VERBATIM)
+    list(APPEND legacy_spir_abi_bitcode "${binary}")
+  endforeach()
+  add_custom_target(test_legacy_spir_abi_bitcode DEPENDS ${legacy_spir_abi_bitcode})
+  add_executable(test_legacy_spir_abi_execution test_legacy_spir_abi_execution.c)
+  add_dependencies(test_legacy_spir_abi_execution test_legacy_spir_abi_bitcode)
+  target_link_libraries(test_legacy_spir_abi_execution PRIVATE ${POCLU_LINK_OPTIONS})
+  add_symlink_to_built_opencl_dynlib(test_legacy_spir_abi_execution)
+  add_test(NAME "kernel_compiler_unit_tests/legacy_spir_abi_execution"
+    COMMAND test_legacy_spir_abi_execution ${legacy_spir_abi_bitcode})
+  set_tests_properties("kernel_compiler_unit_tests/legacy_spir_abi_execution"
+    PROPERTIES ENVIRONMENT "POCL_DEVICES=cuda;POCL_BUILDING=1" TIMEOUT 180)
+endif()

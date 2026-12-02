@@ -140,13 +140,14 @@ append_to_build_log (cl_program program, unsigned device_i, const char *format,
   size_t l = 0;
   if (written > 0)
     {
-      if (written > 4096)
-        written = 4096;
+      if ((size_t)written >= sizeof (temp))
+        written = sizeof (temp) - 1;
       if (program->build_log[device_i])
         l = strlen (program->build_log[device_i]);
       size_t newl = l + (size_t)written;
       char *newp = (char *)realloc (program->build_log[device_i], newl + 1);
-      assert (newp);
+      if (!newp)
+        return;
       memcpy (newp + l, temp, (size_t)written);
       newp[newl] = 0;
       program->build_log[device_i] = newp;
@@ -204,9 +205,9 @@ process_options (const char *options, char *modded_options, char *link_options,
   size_t i = 1; /* terminating char */
   size_t needed = 0;
   char *temp_options = (char *) malloc (strlen (options) + 1);
-
-  memset (temp_options, 0, strlen (options) + 1);
-  strncpy (temp_options, options, strlen (options));
+  if (!temp_options)
+    return CL_OUT_OF_HOST_MEMORY;
+  strcpy (temp_options, options);
 
   if (pocl_escape_quoted_whitespace (temp_options, &replace_me) == -1)
   {
@@ -437,9 +438,8 @@ static void
 free_meta (cl_program program)
 {
   size_t i;
-  unsigned j;
 
-  if (program->num_kernels)
+  if (program->kernel_meta)
     {
       for (i = 0; i < program->num_kernels; i++)
         {
@@ -453,53 +453,36 @@ free_meta (cl_program program)
 }
 
 static void
-clean_program_on_rebuild (cl_program program, int from_error)
+clear_kernel_metadata (cl_program program)
 {
-  /* if we're rebuilding the program, release the kernels and reset log/status
-   */
-  cl_uint i;
-  if (!from_error && (program->build_status == CL_BUILD_NONE))
-    return;
-
-  /* CL_INVALID_OPERATION if there are kernel objects attached to program.
-     ...and we check for that earlier.
-   */
-  assert (program->kernels == NULL);
-
   free_meta (program);
-
   program->num_kernels = 0;
-  program->build_status = CL_BUILD_NONE;
-  program->binary_type = CL_PROGRAM_BINARY_TYPE_NONE;
+}
 
-  for (i = 0; i < program->num_devices;
-       ++i) // TODO associated_num_devices or not ???
+static void
+reset_device_build (cl_program program, cl_uint i)
+{
+  cl_device_id device = program->devices[i];
+  pocl_program_device_state *state = &program->device_state[i];
+  if (device->ops->free_program
+      && (state->status != CL_BUILD_NONE || program->data[i]
+          || program->llvm_irs[i]))
+    device->ops->free_program (device, program, i);
+  POCL_MEM_FREE (program->build_log[i]);
+  POCL_MEM_FREE (state->options);
+  POCL_MEM_FREE (state->effective_options);
+  state->status = CL_BUILD_IN_PROGRESS;
+  state->output_type = CL_PROGRAM_BINARY_TYPE_NONE;
+
+  if (!state->input_is_pocl)
     {
-      cl_device_id dev = program->devices[i];
-      if (!from_error)
-        POCL_MEM_FREE (program->build_log[i]);
+      pocl_cache_cleanup_program_device (program, i);
       memset (program->build_hash[i], 0, sizeof (SHA1_digest_t));
-      if (program->source || program->program_il)
-        {
-          if (dev->ops->free_program)
-            dev->ops->free_program (dev, program, i);
-          POCL_MEM_FREE (program->binaries[i]);
-          program->binary_sizes[i] = 0;
-          POCL_MEM_FREE (program->pocl_binaries[i]);
-          program->pocl_binary_sizes[i] = 0;
-        }
+      POCL_MEM_FREE (program->binaries[i]);
+      program->binary_sizes[i] = 0;
+      POCL_MEM_FREE (program->pocl_binaries[i]);
+      program->pocl_binary_sizes[i] = 0;
       program->global_var_total_size[i] = 0;
-    }
-
-  if (!from_error)
-    {
-      if (program->devices != program->context->devices
-          && program->devices != program->associated_devices)
-        {
-          POCL_MEM_FREE (program->devices);
-        }
-      program->num_devices = 0;
-      program->main_build_log[0] = 0;
     }
 }
 
@@ -515,6 +498,8 @@ setup_kernel_metadata (cl_program program)
   /* Get the kernel metadata, either from pocl binaries or device drivers */
   for (device_i = 0; device_i < program->num_devices; device_i++)
     {
+      if (!pocl_program_device_executable (program, device_i))
+        continue;
       cl_device_id device = program->devices[device_i];
       if (program->pocl_binaries[device_i])
         {
@@ -524,7 +509,11 @@ setup_kernel_metadata (cl_program program)
             {
               program->kernel_meta = (pocl_kernel_metadata_t *)calloc (
                   program->num_kernels, sizeof (pocl_kernel_metadata_t));
-              pocl_binary_get_kernels_metadata (program, device_i);
+              if (!program->kernel_meta)
+                return CL_OUT_OF_HOST_MEMORY;
+              cl_int err = pocl_binary_get_kernels_metadata (program, device_i);
+              if (err != CL_SUCCESS)
+                return err;
             }
           setup_successful = 1;
           break;
@@ -543,6 +532,10 @@ setup_kernel_metadata (cl_program program)
   POCL_RETURN_ERROR_ON (
       (setup_successful == 0), CL_INVALID_BINARY,
       "Could not find kernel metadata in the built program\n");
+
+  const char *options = program->device_state[device_i].effective_options;
+  program->metadata_arg_info_visible
+      = !options || strstr (options, "-cl-kernel-arg-info") != NULL;
 
   /* DBKs are named by the application. Overwrite the kernel names
      initialized by the metadata setup code with the requested ones.  */
@@ -587,30 +580,21 @@ setup_kernel_metadata (cl_program program)
   return CL_SUCCESS;
 }
 
-static void
-setup_device_kernel_hashes (cl_program program)
+static cl_int
+setup_device_kernel_hashes (cl_program program, cl_uint slot)
 {
-  cl_uint i, device_i;
-
-  if ((program->num_kernels == 0) || (program->num_devices == 0))
-    return;
-
-  assert (program->kernel_meta);
-  for (i = 0; i < program->num_kernels; ++i)
+  for (size_t i = 0; i < program->num_kernels; ++i)
     {
-      assert (program->kernel_meta[i].build_hash == NULL);
-      program->kernel_meta[i].build_hash = (pocl_kernel_hash_t *)calloc (
-          program->num_devices, sizeof (pocl_kernel_hash_t));
-    }
-
-  for (device_i = 0; device_i < program->num_devices; device_i++)
-    {
-      for (i = 0; i < program->num_kernels; ++i)
+      if (!program->kernel_meta[i].build_hash)
         {
-          /* calculate device-specific kernel hashes. */
-          pocl_calculate_kernel_hash (program, i, device_i);
+          program->kernel_meta[i].build_hash
+              = calloc (program->num_devices, sizeof (pocl_kernel_hash_t));
+          if (!program->kernel_meta[i].build_hash)
+            return CL_OUT_OF_HOST_MEMORY;
         }
+      pocl_calculate_kernel_hash (program, i, slot);
     }
+  return CL_SUCCESS;
 }
 
 static int
@@ -631,428 +615,497 @@ check_device_supports (cl_device_id device, cl_version cl_c_version)
     }
 }
 
-static cl_bool
-has_legacy_spir_inputs (cl_program program, cl_uint count,
-                        const cl_device_id *devices)
+typedef struct
 {
-  if (!program->legacy_spir_inputs)
-    return CL_FALSE;
+  int compile;
+  int link;
+  int build_error_code;
+  int create_library;
+  int spir_build;
+  int cxx_for_opencl;
+  int requires_cr_sqrt_div;
+  cl_version cl_c_version;
+  cl_uint num_headers;
+  const cl_program *headers;
+  const char **header_names;
+  cl_uint num_programs;
+  const cl_program *programs;
+  unsigned flush_denorms;
+} program_build;
+
+typedef struct
+{
+  cl_uint count;
+  cl_uint *slots;
+} build_targets;
+
+static cl_int
+select_build_targets (cl_program program, cl_uint count,
+                      const cl_device_id *devices, build_targets *targets)
+{
+  const cl_bool explicit_devices = count != 0;
+  if (!count)
+    {
+      count = program->num_devices;
+      devices = program->devices;
+    }
+  targets->slots = calloc (program->num_devices, sizeof (*targets->slots));
+  if (!targets->slots)
+    return CL_OUT_OF_HOST_MEMORY;
+
   for (cl_uint i = 0; i < count; ++i)
     {
-      cl_device_id root = pocl_real_dev (devices[i]);
+      if (!IS_CL_OBJECT_VALID (devices[i])
+          || (explicit_devices
+              && !pocl_program_has_associated_device (program, devices[i])))
+        return CL_INVALID_DEVICE;
+      cl_uint slot = pocl_program_device_index (program, devices[i]);
+      if (slot == CL_UINT_MAX)
+        return CL_INVALID_DEVICE;
+      if (!*program->devices[slot]->available)
+        return CL_DEVICE_NOT_AVAILABLE;
       cl_uint j = 0;
-      while (j < program->associated_num_devices
-             && program->associated_devices[j] != root)
+      while (j < targets->count && targets->slots[j] != slot)
         ++j;
-      if (j == program->associated_num_devices || !program->legacy_spir_inputs[j])
-        return CL_FALSE;
+      if (j == targets->count)
+        targets->slots[targets->count++] = slot;
     }
+  return CL_SUCCESS;
+}
+
+static cl_bool
+can_compile_program (cl_program program, const build_targets *targets)
+{
+  if (program->source || program->program_il)
+    return CL_TRUE;
+  for (cl_uint i = 0; i < targets->count; ++i)
+    if (program->device_state[targets->slots[i]].input_type
+        != CL_PROGRAM_BINARY_TYPE_INTERMEDIATE)
+      return CL_FALSE;
   return CL_TRUE;
 }
 
-cl_int
-compile_and_link_program(int compile_program,
-                         int link_program,
-                         cl_program program,
-                         cl_uint num_devices,
-                         const cl_device_id *device_list,
-                         const char *options,
-                         cl_uint num_input_headers,
-                         const cl_program *input_headers,
-                         const char **header_include_names,
-                         cl_uint num_input_programs,
-                         const cl_program *input_programs,
-                         void (CL_CALLBACK *pfn_notify) (cl_program program,
-                                                         void *user_data),
-                         void *user_data)
+static cl_int
+set_build_options (cl_program program, const char *options,
+                   program_build *config)
 {
-  char link_options[512];
-  int errcode, error;
-  int create_library = 0;
-  int requires_cr_sqrt_div = 0;
-  int spir_build = 0;
-  cl_version cl_c_version = 0;
-  int cxx_for_opencl = 0;
-  unsigned flush_denorms = 0;
-  cl_device_id *unique_devlist = NULL;
-  unsigned device_i = 0, actually_built = 0;
-  size_t i;
-  char *temp_options = NULL;
+  const char *extra = pocl_get_string_option ("POCL_EXTRA_BUILD_FLAGS", NULL);
+  char *combined = NULL;
+  if (extra)
+    {
+      const char *base = options ? options : "";
+      size_t length = strlen (base) + strlen (extra) + 2;
+      combined = malloc (length);
+      if (!combined)
+        return CL_OUT_OF_HOST_MEMORY;
+      snprintf (combined, length, "%s %s", base, extra);
+      options = combined;
+    }
 
-  const char *extra_build_options =
-    pocl_get_string_option ("POCL_EXTRA_BUILD_FLAGS", NULL);
-
-  int build_error_code
-      = (link_program ? CL_BUILD_PROGRAM_FAILURE : CL_COMPILE_PROGRAM_FAILURE);
-
-  POCL_GOTO_LABEL_COND (PFN_NOTIFY, (!IS_CL_OBJECT_VALID (program)),
-                        CL_INVALID_PROGRAM);
-
-  POCL_GOTO_LABEL_COND (PFN_NOTIFY, (num_devices > 0 && device_list == NULL),
-                        CL_INVALID_VALUE);
-  POCL_GOTO_LABEL_COND (PFN_NOTIFY, (num_devices == 0 && device_list != NULL),
-                        CL_INVALID_VALUE);
-
-  for (cl_uint index = 0; index < num_devices; ++index)
-    POCL_GOTO_LABEL_COND (PFN_NOTIFY, device_list[index] == NULL,
-                         CL_INVALID_DEVICE);
-
-  POCL_GOTO_LABEL_COND (PFN_NOTIFY, (pfn_notify == NULL && user_data != NULL),
-                        CL_INVALID_VALUE);
-
-  POCL_LOCK_OBJ (program);
-
-  POCL_GOTO_LABEL_ON (FINISH, program->kernels, CL_INVALID_OPERATION,
-                      "Program already has kernels\n");
-
-  POCL_GOTO_LABEL_ON (
-      FINISH,
-      (program->source == NULL && program->binaries == NULL
-       && program->builtin_kernel_names == NULL),
-      CL_INVALID_PROGRAM,
-      "Program doesn't have sources, binaries nor builtin-kernel names. You "
-      "need "
-      "to call clCreateProgramWith{Binary|Source|BuiltinKernels} first\n");
-
-  POCL_GOTO_LABEL_ON (FINISH,
-                      ((program->source == NULL) &&
-                        (program->program_il == NULL) && (link_program == 0)
-                        && !has_legacy_spir_inputs (
-                            program,
-                            num_devices ? num_devices
-                                        : program->associated_num_devices,
-                            num_devices ? device_list
-                                        : program->associated_devices)),
-                      CL_INVALID_OPERATION,
-                      "Cannot clCompileProgram when program has no source\n");
-
-  program->main_build_log[0] = 0;
-
-  TP_BUILD_PROGRAM (program->context->id, program->id);
-
-  /* TODO this should be somehow utilized at linking */
+  cl_int err = CL_SUCCESS;
   POCL_MEM_FREE (program->compiler_options);
-  if (program->source || program->program_il || !compile_program)
-    program->requires_uniform_work_group_size = CL_FALSE;
-  for (cl_uint input_index = 0; input_index < num_input_programs;
-       ++input_index)
-    if (input_programs[input_index]->requires_uniform_work_group_size)
-      program->requires_uniform_work_group_size = CL_TRUE;
-
-  if (extra_build_options)
+  if (options)
     {
-      size_t len = (options != NULL) ? strlen (options) : 0;
-      len += strlen (extra_build_options) + 2;
-      temp_options = (char *)malloc (len);
-      temp_options[0] = 0;
-      if (options != NULL)
-        {
-          strcpy (temp_options, options);
-          strcat (temp_options, " ");
-        }
-      strcat (temp_options, extra_build_options);
-    }
-  else
-    temp_options = (char*) options;
-
-  if (temp_options)
-    {
-      i = strlen (temp_options);
-      size_t size = i + 512; /* add some space for pocl-added options */
-      program->compiler_options = (char *)malloc (size);
-      errcode = process_options (
-          temp_options, program->compiler_options, link_options, program,
-          compile_program, link_program, &create_library, &flush_denorms,
-          &requires_cr_sqrt_div, &spir_build, &cl_c_version, &cxx_for_opencl, size);
-      if (errcode != CL_SUCCESS)
-        {
-          goto ERROR;
-        }
-    }
-
-  /* Source defaults to an OpenCL C 1.x standard without -cl-std. */
-  if (program->source && !cxx_for_opencl && cl_c_version < CL_MAKE_VERSION (2, 0, 0))
-    program->requires_uniform_work_group_size = CL_TRUE;
-
-  /* The build option -x spir is only needed for the old SPIR format.
-     When creating a SPIR-V program via clCreateProgramWithIL, it's not
-     needed and we just assume if the program_il blob is there, we want
-     to also build it. */
-  spir_build = spir_build || program->program_il != NULL;
-
-  POCL_MSG_PRINT_LLVM ("building program with options %s\n",
-                       program->compiler_options);
-
-  program->flush_denorms = flush_denorms;
-  clean_program_on_rebuild (program, 0);
-
-  /* adjust device list to what we're building for */
-  if (num_devices == 0)
-    {
-      program->num_devices = program->associated_num_devices;
-      program->devices = program->associated_devices;
-    }
-  else
-    {
-      /* convert subdevices to devices and remove duplicates */
-      cl_uint real_num_devices = 0;
-      unique_devlist = pocl_unique_device_list (device_list, num_devices,
-                                                &real_num_devices);
-      program->num_devices = real_num_devices;
-      program->devices = unique_devlist;
-    }
-
-  /* if program will be compiled using clCompileProgram its binary_type
-   * will be set to CL_PROGRAM_BINARY_TYPE_COMPILED_OBJECT.
-   *
-   * if program was created by clLinkProgram which is called
-   * with the –createlibrary link option its binary_type will be set to
-   * CL_PROGRAM_BINARY_TYPE_LIBRARY.
-   */
-  program->binary_type = CL_PROGRAM_BINARY_TYPE_EXECUTABLE;
-  if (create_library)
-    program->binary_type = CL_PROGRAM_BINARY_TYPE_LIBRARY;
-  if (compile_program && !link_program)
-    program->binary_type = CL_PROGRAM_BINARY_TYPE_COMPILED_OBJECT;
-  if (program->num_builtin_kernels > 0)
-    program->binary_type = CL_PROGRAM_BINARY_TYPE_NONE;
-
-  POCL_MSG_PRINT_LLVM ("building program for %u devs with options %s\n",
-                       program->num_devices, program->compiler_options);
-
-  for (device_i = 0; device_i < program->num_devices; ++device_i)
-    POCL_MSG_PRINT_LLVM ("   BUILDING for device: %s\n",
-                         program->devices[device_i]->short_name);
-
-  /* check the devices in the supplied devices-to-build-for list */
-  cl_uint num_found = 0;
-  for (i = 0; i < program->num_devices; ++i)
-    {
-      cl_device_id dev = program->devices[i];
-      POCL_GOTO_ERROR_COND ((*dev->available == CL_FALSE),
-                            CL_DEVICE_NOT_AVAILABLE);
-      for (cl_uint j = 0; j < program->associated_num_devices; ++j)
-        if (program->associated_devices[j] == dev)
-          ++num_found;
-    }
-  POCL_GOTO_ERROR_ON (
-      (num_found < program->num_devices), build_error_code,
-      "Some of the devices on the argument-supplied list are "
-      "not available for the program, or do not exist: %u < %u\n",
-      actually_built, program->num_devices);
-
-  /* Build the program for all requested devices. */
-  for (device_i = 0; device_i < program->num_devices; ++device_i)
-    {
-      cl_device_id device = program->devices[device_i];
-
-      if (cxx_for_opencl
-          && !strstr (device->extensions, "cl_ext_cxx_for_opencl"))
-        APPEND_TO_BUILD_LOG_GOTO (build_error_code,
-                                  "Device does not support C++ for OpenCL.\n");
-
-      if (!pocl_get_bool_option ("POCL_IGNORE_CL_STD", 0) && cl_c_version
-          && check_device_supports (device, cl_c_version))
-        {
-          APPEND_TO_BUILD_LOG_GOTO (
-              build_error_code,
-              "Build option -cl-std specified OpenCL C version %u.%u,"
-              "but device %s doesn't support that OpenCL C version.\n",
-              CL_VERSION_MAJOR (cl_c_version), CL_VERSION_MINOR (cl_c_version),
-              device->short_name);
-        }
-
-      if (requires_cr_sqrt_div
-          && !(device->single_fp_config & CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT))
-        APPEND_TO_BUILD_LOG_GOTO (build_error_code,
-                                  REQUIRES_CR_SQRT_DIV_ERR " %s\n",
-                                  device->short_name);
-
-      /* clCreateProgramWithDefinedBuiltinKernels */
-      if (program->builtin_kernel_attributes)
-        {
-          if (device->ops->build_defined_builtin == NULL)
-            APPEND_TO_BUILD_LOG_GOTO (
-              build_error_code,
-              "%s device's driver does not support building "
-              "programs with defined builtin kernels (DBKs)\n",
-              device->long_name);
-
-          error = device->ops->build_defined_builtin (program, device_i);
-          if (error != CL_SUCCESS)
-            APPEND_TO_BUILD_LOG_GOTO (CL_BUILD_PROGRAM_FAILURE,
-                                      "Device %s failed to build the "
-                                      "program with DBKs\n",
-                                      device->long_name);
-        }
-      /* clCreateProgramWithBuiltinKernels */
-      else if (program->builtin_kernel_names)
-        {
-          if (device->ops->build_builtin == NULL)
-            APPEND_TO_BUILD_LOG_GOTO (
-              build_error_code,
-              "%s device's driver does not "
-              "support building programs with builtin kernels\n",
-              device->long_name);
-
-          error = device->ops->build_builtin (program, device_i);
-          if (error != CL_SUCCESS)
-            APPEND_TO_BUILD_LOG_GOTO (CL_BUILD_PROGRAM_FAILURE,
-                                      "Device %s failed to build the "
-                                      "program with builtin kernels\n",
-                                      device->long_name);
-        }
-      /* only link the program/library */
-      else if (!compile_program && link_program)
-        {
-          assert (num_input_programs > 0);
-          for (cl_uint input = 0; input < num_input_programs; ++input)
-            POCL_MSG_PRINT_LLVM ("Program %" PRId64 " links input %" PRId64
-                                 "\n", program->id, input_programs[input]->id);
-
-          if (device->ops->link_program == NULL)
-            APPEND_TO_BUILD_LOG_GOTO (CL_LINK_PROGRAM_FAILURE,
-                                      "%s device's driver does "
-                                      "not support linking programs\n",
-                                      device->long_name);
-
-          error = device->ops->link_program (program, device_i,
-                                             num_input_programs,
-                                             input_programs, create_library);
-          if (error != CL_SUCCESS)
-            APPEND_TO_BUILD_LOG_GOTO (CL_LINK_PROGRAM_FAILURE,
-                                      "Device %s failed to link the program\n",
-                                      device->long_name);
-        }
-      /* compile and/or link from source */
-      else if (program->source)
-        {
-          if (device->ops->build_source == NULL)
-            APPEND_TO_BUILD_LOG_GOTO (
-                build_error_code,
-                "%s device's driver does not "
-                "support building programs from source\n",
-                device->long_name);
-
-          error = device->ops->build_source (
-              program, device_i, num_input_headers, input_headers,
-              header_include_names, (create_library ? 0 : link_program));
-
-          if (error != CL_SUCCESS)
-            {
-              if (program->build_log[device_i])
-                POCL_MSG_ERR ("Build log for device %s:\n%s\n",
-                              device->long_name, program->build_log[device_i]);
-              APPEND_TO_BUILD_LOG_GOTO (build_error_code,
-                                        "Device %s failed to build"
-                                        " the program\n",
-                                        device->long_name);
-            }
-        }
-      /* compile and/or link from binary */
+      char link_options[512];
+      size_t capacity = strlen (options) + 512;
+      program->compiler_options = calloc (capacity, 1);
+      if (!program->compiler_options)
+        err = CL_OUT_OF_HOST_MEMORY;
       else
-        {
-          if (device->ops->build_binary == NULL)
-            APPEND_TO_BUILD_LOG_GOTO (build_error_code,
-                                      "%s device's driver does not support "
-                                      "building programs from binaries\n",
-                                      device->long_name);
-
-          if ((program->binary_sizes[device_i] == 0)
-              && (program->pocl_binary_sizes[device_i] == 0)
-              && (program->program_il_size == 0))
-            APPEND_TO_BUILD_LOG_GOTO (CL_INVALID_BINARY,
-                                      "No poclbinaries nor binaries "
-                                      "for device %s - can't build "
-                                      "the program\n",
-                                      device->short_name);
-
-          error = device->ops->build_binary (
-              program, device_i, (create_library ? 0 : link_program),
-              spir_build);
-
-          if (error != CL_SUCCESS)
-            {
-              if (program->build_log[device_i])
-                POCL_MSG_ERR ("Build log for device %s:\n%s\n",
-                              device->long_name, program->build_log[device_i]);
-              APPEND_TO_BUILD_LOG_GOTO (build_error_code,
-                                        "Device %s failed to build"
-                                        " the program\n",
-                                        device->long_name);
-            }
-        }
-
-      /* Maintain a 'last_accessed' file in every program's
-       * cache directory. Will be useful for a cache pruning script
-       * that flushes old directories based on LRU */
-      if (!program->builtin_kernel_names)
-        pocl_cache_update_program_last_access (program, device_i);
-
-      ++actually_built;
+        err = process_options (
+            options, program->compiler_options, link_options, program,
+            config->compile, config->link, &config->create_library,
+            &config->flush_denorms, &config->requires_cr_sqrt_div,
+            &config->spir_build, &config->cl_c_version, &config->cxx_for_opencl,
+            capacity);
     }
-  assert (actually_built == program->num_devices);
-  assert(program->num_kernels == 0);
+  free (combined);
+  config->spir_build |= program->program_il != NULL;
+  return err;
+}
 
-  /* for executables & programs with builtin kernels,
-   * setup the kernel metadata */
-  /* if the program is not a finished executable, we don't need
-   * to setup kernel metadata */
-  if (program->binary_type == CL_PROGRAM_BINARY_TYPE_EXECUTABLE
-      || program->binary_type == CL_PROGRAM_BINARY_TYPE_NONE)
+static cl_int
+build_program_device (cl_program program, cl_uint device_i,
+                      const program_build *config)
+{
+  cl_device_id device = program->devices[device_i];
+  int errcode;
+
+  if (config->cxx_for_opencl
+      && !strstr (device->extensions, "cl_ext_cxx_for_opencl"))
+    APPEND_TO_BUILD_LOG_GOTO (config->build_error_code,
+                              "Device does not support C++ for OpenCL.\n");
+
+  if (!pocl_get_bool_option ("POCL_IGNORE_CL_STD", 0) && config->cl_c_version
+      && check_device_supports (device, config->cl_c_version))
     {
-      errcode = setup_kernel_metadata (program);
-      if (errcode != CL_SUCCESS)
-        {
-          POCL_MSG_ERR ("Program build: kernel metadata setup failed\n");
-          goto ERROR;
-        }
-
-      setup_device_kernel_hashes (program);
+      APPEND_TO_BUILD_LOG_GOTO (
+          config->build_error_code,
+          "Build option -cl-std specified OpenCL C version %u.%u,"
+          "but device %s doesn't support that OpenCL C version.\n",
+          CL_VERSION_MAJOR (config->cl_c_version), CL_VERSION_MINOR (config->cl_c_version),
+          device->short_name);
     }
 
-  if (link_program
-      && (program->binary_type == CL_PROGRAM_BINARY_TYPE_EXECUTABLE
-          || program->binary_type == CL_PROGRAM_BINARY_TYPE_NONE))
-    {
-      for (device_i = 0; device_i < program->num_devices; device_i++)
-        {
-          cl_device_id device = program->devices[device_i];
-          if (!device->ops->post_build_program)
-            continue;
+  if (config->requires_cr_sqrt_div
+      && !(device->single_fp_config & CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT))
+    APPEND_TO_BUILD_LOG_GOTO (config->build_error_code,
+                              REQUIRES_CR_SQRT_DIV_ERR " %s\n",
+                              device->short_name);
 
-          errcode = device->ops->post_build_program (program, device_i);
-          if (errcode != CL_SUCCESS)
-            {
-              if (!compile_program && errcode == CL_BUILD_PROGRAM_FAILURE)
-                APPEND_TO_BUILD_LOG_GOTO (
-                    CL_LINK_PROGRAM_FAILURE,
-                    "Device %s could not finalize the linked executable\n",
-                    device->long_name);
-              POCL_MSG_ERR ("Program build: post-build-program failed\n");
-              goto ERROR;
-            }
-        }
-    }
 
-  TP_BUILD_PROGRAM (program->context->id, program->id);
-
-  program->build_status = CL_BUILD_SUCCESS;
-  errcode = CL_SUCCESS;
-  goto FINISH;
+  return CL_SUCCESS;
 
 ERROR:
-  clean_program_on_rebuild (program, 1);
-  program->build_status = CL_BUILD_ERROR;
+  return errcode;
+}
 
-FINISH:
-  if (temp_options != options)
-    free (temp_options);
+static cl_int
+invoke_device_build (cl_program program, cl_uint device_i,
+                     const program_build *config)
+{
+  cl_device_id device = program->devices[device_i];
+  int errcode, error;
+
+  /* clCreateProgramWithDefinedBuiltinKernels */
+  if (program->builtin_kernel_attributes)
+    {
+      if (device->ops->build_defined_builtin == NULL)
+        APPEND_TO_BUILD_LOG_GOTO (
+          config->build_error_code,
+          "%s device's driver does not support building "
+          "programs with defined builtin kernels (DBKs)\n",
+          device->long_name);
+
+      error = device->ops->build_defined_builtin (program, device_i);
+      if (error != CL_SUCCESS)
+        APPEND_TO_BUILD_LOG_GOTO (CL_BUILD_PROGRAM_FAILURE,
+                                  "Device %s failed to build the "
+                                  "program with DBKs\n",
+                                  device->long_name);
+    }
+  /* clCreateProgramWithBuiltinKernels */
+  else if (program->builtin_kernel_names)
+    {
+      if (device->ops->build_builtin == NULL)
+        APPEND_TO_BUILD_LOG_GOTO (
+          config->build_error_code,
+          "%s device's driver does not "
+          "support building programs with builtin kernels\n",
+          device->long_name);
+
+      error = device->ops->build_builtin (program, device_i);
+      if (error != CL_SUCCESS)
+        APPEND_TO_BUILD_LOG_GOTO (CL_BUILD_PROGRAM_FAILURE,
+                                  "Device %s failed to build the "
+                                  "program with builtin kernels\n",
+                                  device->long_name);
+    }
+  /* only link the program/library */
+  else if (!config->compile && config->link)
+    {
+      assert (config->num_programs > 0);
+      for (cl_uint input = 0; input < config->num_programs; ++input)
+        POCL_MSG_PRINT_LLVM ("Program %" PRId64 " links input %" PRId64
+                             "\n", program->id, config->programs[input]->id);
+
+      if (device->ops->link_program == NULL)
+        APPEND_TO_BUILD_LOG_GOTO (CL_LINK_PROGRAM_FAILURE,
+                                  "%s device's driver does "
+                                  "not support linking programs\n",
+                                  device->long_name);
+
+      error = device->ops->link_program (program, device_i,
+                                         config->num_programs,
+                                         config->programs, config->create_library);
+      if (error != CL_SUCCESS)
+        APPEND_TO_BUILD_LOG_GOTO (CL_LINK_PROGRAM_FAILURE,
+                                  "Device %s failed to link the program\n",
+                                  device->long_name);
+    }
+  /* compile and/or link from source */
+  else if (program->source)
+    {
+      if (device->ops->build_source == NULL)
+        APPEND_TO_BUILD_LOG_GOTO (
+            config->build_error_code,
+            "%s device's driver does not "
+            "support building programs from source\n",
+            device->long_name);
+
+      error = device->ops->build_source (
+          program, device_i, config->num_headers, config->headers,
+          config->header_names, (config->link && !config->create_library));
+
+      if (error != CL_SUCCESS)
+        {
+          if (program->build_log[device_i])
+            POCL_MSG_ERR ("Build log for device %s:\n%s\n",
+                          device->long_name, program->build_log[device_i]);
+          APPEND_TO_BUILD_LOG_GOTO (config->build_error_code,
+                                    "Device %s failed to build"
+                                    " the program\n",
+                                    device->long_name);
+        }
+    }
+  /* compile and/or link from binary */
+  else
+    {
+      if (device->ops->build_binary == NULL)
+        APPEND_TO_BUILD_LOG_GOTO (config->build_error_code,
+                                  "%s device's driver does not support "
+                                  "building programs from binaries\n",
+                                  device->long_name);
+
+      if ((program->binary_sizes[device_i] == 0)
+          && (program->pocl_binary_sizes[device_i] == 0)
+          && (program->program_il_size == 0))
+        APPEND_TO_BUILD_LOG_GOTO (CL_INVALID_BINARY,
+                                  "No poclbinaries nor binaries "
+                                  "for device %s - can't build "
+                                  "the program\n",
+                                  device->short_name);
+
+      error = device->ops->build_binary (
+          program, device_i, (config->link && !config->create_library),
+          config->spir_build);
+
+      if (error != CL_SUCCESS)
+        {
+          if (program->build_log[device_i])
+            POCL_MSG_ERR ("Build log for device %s:\n%s\n",
+                          device->long_name, program->build_log[device_i]);
+          APPEND_TO_BUILD_LOG_GOTO (config->build_error_code,
+                                    "Device %s failed to build"
+                                    " the program\n",
+                                    device->long_name);
+        }
+    }
+
+
+  if (!program->builtin_kernel_names)
+    pocl_cache_update_program_last_access (program, device_i);
+  return CL_SUCCESS;
+
+ERROR:
+  return errcode;
+}
+
+static cl_int
+prepare_device_build (cl_program program, cl_uint device_i,
+                      const program_build *config)
+{
+  pocl_program_device_state *state = &program->device_state[device_i];
+  if (program->compiler_options)
+    {
+      state->effective_options = strdup (program->compiler_options);
+      if (!state->effective_options)
+        return CL_OUT_OF_HOST_MEMORY;
+    }
+  state->flush_denorms = state->input_is_pocl
+                           ? state->input_flush_denorms : config->flush_denorms;
+  if (!state->input_is_pocl)
+    {
+      state->requires_uniform_work_groups
+          = program->requires_uniform_work_group_size
+            || (program->source && !config->cxx_for_opencl
+                && config->cl_c_version < CL_MAKE_VERSION (2, 0, 0));
+      for (cl_uint i = 0; i < config->num_programs; ++i)
+        {
+          cl_program input = config->programs[i];
+          cl_uint slot = pocl_program_device_index (input,
+                                                    program->devices[device_i]);
+          state->requires_uniform_work_groups
+              |= input->device_state[slot].requires_uniform_work_groups;
+        }
+    }
+
+  if (state->input_is_pocl)
+    state->output_type = state->input_type;
+  else if (config->create_library)
+    state->output_type = CL_PROGRAM_BINARY_TYPE_LIBRARY;
+  else if (!config->link)
+    state->output_type = CL_PROGRAM_BINARY_TYPE_COMPILED_OBJECT;
+  else if (!program->num_builtin_kernels)
+    state->output_type = CL_PROGRAM_BINARY_TYPE_EXECUTABLE;
+
+  if (state->input_binary)
+    {
+      program->binaries[device_i] = malloc (state->input_size);
+      if (!program->binaries[device_i])
+        return CL_OUT_OF_HOST_MEMORY;
+      memcpy (program->binaries[device_i], state->input_binary,
+              state->input_size);
+      program->binary_sizes[device_i] = state->input_size;
+    }
+
+  return CL_SUCCESS;
+}
+
+static void
+fail_device_build (pocl_program_device_state *state)
+{
+  state->status = CL_BUILD_ERROR;
+  state->output_type = CL_PROGRAM_BINARY_TYPE_NONE;
+}
+
+static cl_int
+finalize_build (cl_program program, const build_targets *targets)
+{
+  cl_int metadata_status = CL_SUCCESS;
+  if (!program->kernel_meta && pocl_program_has_executable (program))
+    metadata_status = setup_kernel_metadata (program);
+  cl_int result = metadata_status;
+  for (cl_uint i = 0; i < targets->count; ++i)
+    {
+      cl_uint slot = targets->slots[i];
+      if (!pocl_program_device_executable (program, slot))
+        continue;
+
+      cl_int err = metadata_status;
+      if (err == CL_SUCCESS)
+        err = setup_device_kernel_hashes (program, slot);
+      cl_device_id device = program->devices[slot];
+      if (err == CL_SUCCESS && device->ops->post_build_program)
+        err = device->ops->post_build_program (program, slot);
+      if (err != CL_SUCCESS)
+        {
+          fail_device_build (&program->device_state[slot]);
+          if (result == CL_SUCCESS)
+            result = err;
+        }
+    }
+  if (result != CL_SUCCESS && !pocl_program_has_executable (program))
+    clear_kernel_metadata (program);
+  return result;
+}
+
+static cl_int
+build_selected_devices (cl_program program, const build_targets *targets,
+                        program_build *config, const char *options)
+{
+  if (!config->link && !can_compile_program (program, targets))
+    return CL_INVALID_OPERATION;
+
+  for (cl_uint i = 0; i < targets->count; ++i)
+    reset_device_build (program, targets->slots[i]);
+  if (!pocl_program_has_executable (program))
+    clear_kernel_metadata (program);
+
+  program->main_build_log[0] = 0;
+  program->requires_uniform_work_group_size = CL_FALSE;
+  cl_int err = CL_SUCCESS;
+  for (cl_uint i = 0; options && i < targets->count; ++i)
+    {
+      cl_uint slot = targets->slots[i];
+      program->device_state[slot].options = strdup (options);
+      if (!program->device_state[slot].options)
+        {
+          err = CL_OUT_OF_HOST_MEMORY;
+          break;
+        }
+    }
+  if (err == CL_SUCCESS)
+    err = set_build_options (program, options, config);
+  cl_int result = err;
+  /* Grouped backends can consume the binary payload of every ready slot
+     on their first invocation. */
+  for (cl_uint i = 0; i < targets->count; ++i)
+    {
+      cl_uint slot = targets->slots[i];
+      cl_int slot_status
+          = err == CL_SUCCESS ? prepare_device_build (program, slot, config)
+                              : err;
+      if (slot_status == CL_SUCCESS)
+        slot_status = build_program_device (program, slot, config);
+      if (slot_status != CL_SUCCESS)
+        {
+          fail_device_build (&program->device_state[slot]);
+          if (result == CL_SUCCESS)
+            result = slot_status;
+        }
+    }
+  for (cl_uint i = 0; i < targets->count; ++i)
+    {
+      cl_uint slot = targets->slots[i];
+      pocl_program_device_state *state = &program->device_state[slot];
+      if (state->status == CL_BUILD_IN_PROGRESS)
+        {
+          cl_int slot_status = invoke_device_build (program, slot, config);
+          if (slot_status == CL_SUCCESS)
+            state->status = CL_BUILD_SUCCESS;
+          else
+            {
+              fail_device_build (state);
+              if (result == CL_SUCCESS)
+                result = slot_status;
+            }
+        }
+      if (program->main_build_log[0])
+        append_to_build_log (program, slot, "%s", program->main_build_log);
+    }
+  if (err == CL_SUCCESS)
+    {
+      err = finalize_build (program, targets);
+      if (result == CL_SUCCESS)
+        result = !config->compile && err == CL_BUILD_PROGRAM_FAILURE
+                     ? CL_LINK_PROGRAM_FAILURE : err;
+    }
+  return result;
+}
+
+cl_int
+compile_and_link_program (int compile_program, int link_program,
+                          cl_program program, cl_uint num_devices,
+                          const cl_device_id *device_list, const char *options,
+                          cl_uint num_input_headers,
+                          const cl_program *input_headers,
+                          const char **header_include_names,
+                          cl_uint num_input_programs,
+                          const cl_program *input_programs,
+                          void (CL_CALLBACK *pfn_notify) (cl_program, void *),
+                          void *user_data)
+{
+  int errcode;
+  build_targets targets = { 0 };
+  program_build config = {
+    .compile = compile_program,
+    .link = link_program,
+    .build_error_code = link_program ? CL_BUILD_PROGRAM_FAILURE
+                                     : CL_COMPILE_PROGRAM_FAILURE,
+    .num_headers = num_input_headers,
+    .headers = input_headers,
+    .header_names = header_include_names,
+    .num_programs = num_input_programs,
+    .programs = input_programs,
+  };
+
+  POCL_GOTO_LABEL_COND (NOTIFY, !IS_CL_OBJECT_VALID (program),
+                        CL_INVALID_PROGRAM);
+  POCL_GOTO_LABEL_COND (NOTIFY, (num_devices == 0) != (device_list == NULL),
+                        CL_INVALID_VALUE);
+  POCL_GOTO_LABEL_COND (NOTIFY, !pfn_notify && user_data, CL_INVALID_VALUE);
+
+  POCL_LOCK_OBJ (program);
+  if (program->kernels)
+    errcode = CL_INVALID_OPERATION;
+  else
+    {
+      errcode = select_build_targets (program, num_devices, device_list,
+                                      &targets);
+      if (errcode == CL_SUCCESS)
+        {
+          TP_BUILD_PROGRAM (program->context->id, program->id);
+          errcode = build_selected_devices (program, &targets, &config,
+                                            options);
+          TP_BUILD_PROGRAM (program->context->id, program->id);
+        }
+    }
+  free (targets.slots);
   POCL_UNLOCK_OBJ (program);
 
-PFN_NOTIFY:
+NOTIFY:
   if (pfn_notify)
     pfn_notify (program, user_data);
-
   return errcode;
 }

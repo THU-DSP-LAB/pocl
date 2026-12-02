@@ -124,7 +124,9 @@ public:
     assert(PC.printf_buffer_capacity > 0);
     assert(PC.printf_buffer_position != NULL);
 
-    pocl_cpu_setup_rm_and_ftz(RunCmd->device, K->kernel->program);
+    pocl_cpu_setup_rm_and_ftz(
+        RunCmd->device,
+        K->kernel->program->device_state[RunCmd->program_device_i].flush_denorms);
 
     for (size_t X = r.pages().begin(); X != r.pages().end(); X++) {
       for (size_t Y = r.rows().begin(); Y != r.rows().end(); Y++) {

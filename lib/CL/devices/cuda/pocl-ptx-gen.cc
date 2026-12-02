@@ -152,7 +152,7 @@ int pocl_ptx_gen(const pocl_ptx_gen_options_t *Options) {
   const PtxTransformOptions TransformOptions = {
       Options->libdevice_path,
       pocl_get_bool_option("POCL_LLVM_VERIFY", LLVM_VERIFY_MODULE_DEFAULT) != 0,
-      Program->flush_denorms != 0,
+      Options->flush_denorms != 0,
       Device->device_side_printf ? Device->printf_buffer_size : 0,
   };
   {

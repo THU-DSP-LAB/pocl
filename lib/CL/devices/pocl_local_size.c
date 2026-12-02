@@ -97,7 +97,7 @@ pocl_default_local_size_optimizer (cl_device_id dev,
                                    size_t *local_z)
 {
   if (dev->non_uniform_work_group_support
-      && !kernel->program->requires_uniform_work_group_size)
+      && !kernel->program->device_state[device_i].requires_uniform_work_groups)
     {
       const pocl_non_uniform_size_config_t config
           = { max_group_size,

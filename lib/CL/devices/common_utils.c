@@ -166,7 +166,7 @@ pocl_cpu_restore_rm_and_ftz (unsigned rm, unsigned ftz)
 }
 
 void
-pocl_cpu_setup_rm_and_ftz (cl_device_id dev, cl_program prog)
+pocl_cpu_setup_rm_and_ftz (cl_device_id dev, cl_bool flush_denorms)
 {
   /* Flush to zero is only set once at start of kernel (because FTZ is
    * a compilation option) */
@@ -174,7 +174,7 @@ pocl_cpu_setup_rm_and_ftz (cl_device_id dev, cl_program prog)
     = (dev->half_fp_config | dev->single_fp_config | dev->double_fp_config)
       & CL_FP_DENORM;
   if (supports_any_denorms)
-    pocl_set_ftz (prog->flush_denorms);
+    pocl_set_ftz (flush_denorms);
   else
     pocl_set_ftz (1);
   /* Rounding mode change is deprecated & only supported by OpenCL 1.0 */

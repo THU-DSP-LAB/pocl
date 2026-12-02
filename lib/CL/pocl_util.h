@@ -235,6 +235,19 @@ int pocl_setup_context (cl_context context);
 cl_device_id pocl_real_dev (const cl_device_id);
 
 const cl_device_id *pocl_program_query_devices (cl_program program, cl_uint *count);
+cl_bool pocl_program_has_associated_device (cl_program program, cl_device_id device);
+cl_uint pocl_program_device_index (cl_program program, cl_device_id device);
+cl_bool pocl_program_has_executable (cl_program program);
+static inline cl_bool
+pocl_program_device_executable (cl_program program, cl_uint i)
+{
+  return i < program->num_devices
+         && program->device_state[i].status == CL_BUILD_SUCCESS
+         && (program->device_state[i].output_type
+                 == CL_PROGRAM_BINARY_TYPE_EXECUTABLE
+             || program->builtin_kernel_names);
+}
+void pocl_free_program_device_states (cl_program program);
 
 cl_command_queue pocl_create_migration_queue (
     cl_context context, cl_device_id device,
@@ -355,8 +368,6 @@ int pocl_bitcode_is_spirv_execmodel_kernel (const char *bitcode,
 POCL_EXPORT
 int pocl_bitcode_is_spirv_execmodel_shader (const char *bitcode, size_t size);
 
-int pocl_device_is_associated_with_kernel (cl_device_id device,
-                                           cl_kernel kernel);
 POCL_EXPORT
 int pocl_escape_quoted_whitespace (char *temp_options, char *replace_me);
 
@@ -416,7 +427,7 @@ const char *pocl_str_append (const char **dst, const char *src);
           POCL_RETURN_ERROR_ON (                                              \
               (param_value_size < __SIZE__), CL_INVALID_VALUE,                \
               "param_value_size (%zu) smaller than actual size (%zu)\n",      \
-              param_value_size, __SIZE__);                                    \
+              param_value_size, (size_t)(__SIZE__));                          \
           MEMASSIGN;                                                          \
         }                                                                     \
       if (param_value_size_ret)                                               \

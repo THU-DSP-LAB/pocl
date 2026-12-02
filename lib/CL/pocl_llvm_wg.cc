@@ -832,7 +832,7 @@ static int
 pocl_llvm_run_pocl_passes(llvm::Module *Bitcode,
                           _cl_command_run *RunCommand, // optional
                           [[maybe_unused]] llvm::LLVMContext *LLVMContext,
-                          PoclLLVMContextData *PoclCtx, cl_program Program,
+                          PoclLLVMContextData *PoclCtx, const char *Options,
                           cl_kernel Kernel, // optional
                           cl_device_id Device, int Specialize) {
   // Set to true to generate a global offset 0 specialized WG function.
@@ -932,10 +932,7 @@ pocl_llvm_run_pocl_passes(llvm::Module *Bitcode,
   setModuleIntMetadata(Bitcode, "device_max_wg_size",
                        Device->max_work_group_size);
 
-  std::string Opts;
-  if (Program->compiler_options)
-    Opts.assign(Program->compiler_options);
-  bool Optimize = (Opts.find("-cl-opt-disable") == std::string::npos);
+  bool Optimize = !Options || !llvm::StringRef(Options).contains("-cl-opt-disable");
 #ifdef DUMP_LLVM_PASS_TIMINGS
   llvm::TimePassesIsEnabled = true;
 #endif
@@ -986,7 +983,9 @@ int pocl_llvm_generate_workgroup_function_nowrite(
                         Device->device_aux_functions);
 
   int res = pocl_llvm_run_pocl_passes(ParallelBC, RunCommand, LLVMContext,
-                                      PoCLLLVMContext, Program, Kernel, Device,
+                                      PoCLLLVMContext,
+                                      Program->device_state[DeviceI].effective_options,
+                                      Kernel, Device,
                                       Specialize);
 
   std::string FinalizerCommand =
@@ -1060,7 +1059,7 @@ int pocl_llvm_run_passes_on_program(cl_program Program, unsigned DeviceI) {
   return pocl_llvm_run_pocl_passes(ProgramBC,
                                    nullptr, // RunCommand,
                                    LLVMContext, PoCLLLVMContext,
-                                   Program,
+                                   Program->device_state[DeviceI].effective_options,
                                    nullptr, // Kernel,
                                    Device,
                                    0); // Specialize

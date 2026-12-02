@@ -1989,13 +1989,27 @@ typedef struct pocl_kernel_metadata_s
 
 #define MAIN_PROGRAM_LOG_SIZE 6400
 
+typedef struct
+{
+  cl_build_status status;
+  cl_program_binary_type input_type;
+  cl_program_binary_type output_type;
+  unsigned char *input_binary;
+  size_t input_size;
+  char *options;
+  char *effective_options;
+  cl_bool input_is_pocl;
+  cl_bool input_flush_denorms;
+  cl_bool flush_denorms;
+  cl_bool requires_uniform_work_groups;
+} pocl_program_device_state;
+
 struct _cl_program {
   POCL_ICD_OBJECT
   POCL_OBJECT;
   /* queries */
   cl_context context;
   /* -cl-denorms-are-zero build option */
-  unsigned flush_denorms;
   /* Enqueue must reject any non-uniform NDRange for this program. */
   cl_bool requires_uniform_work_group_size;
 
@@ -2004,11 +2018,12 @@ struct _cl_program {
    * this is setup once, at clCreateProgramWith{Source,Binaries,...} time */
   cl_device_id *associated_devices;
   cl_uint associated_num_devices;
-  /* list of devices for which we actually did build the program.
-   * this changes on every rebuild to device arguments given to clBuildProgram
-   */
+  /* Stable driver slots alias the associated-device list. All per-device
+   * program and kernel arrays use this index, including after subset builds. */
   cl_uint num_devices;
   cl_device_id *devices;
+
+  cl_bool has_binary_inputs;
 
   /* all the program sources appended together, terminated with a zero */
   char *source;
@@ -2017,7 +2032,7 @@ struct _cl_program {
 
   /* per-device binaries, in device-specific format */
   size_t *binary_sizes;
-  cl_bool *legacy_spir_inputs; // Indexed by associated_devices, immutable after creation.
+  pocl_program_device_state *device_state;
   unsigned char **binaries;
 
   /* If this is a program with built-in kernels, this is the list of kernel
@@ -2050,10 +2065,8 @@ struct _cl_program {
   char** build_log;
   /* Per-program build log, for the case when we aren't yet building for devices */
   char main_build_log[MAIN_PROGRAM_LOG_SIZE];
-  /* Use to store build status */
-  cl_build_status build_status;
-  /* Use to store binary type */
-  cl_program_binary_type binary_type;
+  /* Argument visibility from the build supplying shared kernel metadata. */
+  cl_bool metadata_arg_info_visible;
   /* total size of program-scope variables. This depends on alignments
    * & type sizes, hence it is device-dependent */
   size_t *global_var_total_size;

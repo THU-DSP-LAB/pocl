@@ -46,6 +46,7 @@ typedef struct {
   void *llvm_module;
   const char *ptx_filename;
   unsigned ptx_version;
+  int flush_denorms;
   const char *libdevice_path;
   void **alignment_map;
 } pocl_ptx_gen_options_t;

@@ -622,7 +622,7 @@ pocl_llvm_convert_and_link_ir (cl_program program, cl_uint device_i,
         }
       else
         {
-          POCL_RETURN_ERROR_ON (errcode, CL_LINK_PROGRAM_FAILURE,
+          POCL_RETURN_ERROR_ON (1, CL_LINK_PROGRAM_FAILURE,
                                 "The binary was not recognized\n");
         }
     }
@@ -818,17 +818,18 @@ pocl_driver_link_program (cl_program program, cl_uint device_i,
   cl_uint i;
   for (i = 0; i < num_input_programs; i++)
     {
-      assert (device == input_programs[i]->devices[device_i]);
+      cl_uint slot = pocl_program_device_index (input_programs[i], device);
+      assert (slot != CL_UINT_MAX);
       POCL_LOCK_OBJ (input_programs[i]);
 
-      cur_device_binaries[i] = input_programs[i]->binaries[device_i];
+      cur_device_binaries[i] = input_programs[i]->binaries[slot];
       assert (cur_device_binaries[i]);
-      cur_device_binary_sizes[i] = input_programs[i]->binary_sizes[device_i];
+      cur_device_binary_sizes[i] = input_programs[i]->binary_sizes[slot];
       assert (cur_device_binary_sizes[i] > 0);
 
-      pocl_llvm_read_program_llvm_irs (input_programs[i], device_i, NULL);
+      pocl_llvm_read_program_llvm_irs (input_programs[i], slot, NULL);
 
-      cur_device_llvm_irs[i] = input_programs[i]->llvm_irs[device_i];
+      cur_device_llvm_irs[i] = input_programs[i]->llvm_irs[slot];
       assert (cur_device_llvm_irs[i]);
       POCL_UNLOCK_OBJ (input_programs[i]);
     }
@@ -935,13 +936,13 @@ pocl_driver_build_poclbinary (cl_program program, cl_uint device_i)
   _cl_command_node cmd;
   cl_device_id device = program->devices[device_i];
 
-  assert (program->build_status == CL_BUILD_SUCCESS);
+  assert (program->device_state[device_i].status == CL_BUILD_SUCCESS);
   if (program->num_kernels == 0)
     return CL_SUCCESS;
 
   /* For binaries of other than Executable type (libraries, compiled but
    * not linked programs, etc), do not attempt to compile the kernels. */
-  if (program->binary_type != CL_PROGRAM_BINARY_TYPE_EXECUTABLE)
+  if (program->device_state[device_i].output_type != CL_PROGRAM_BINARY_TYPE_EXECUTABLE)
     return CL_SUCCESS;
 
   memset (&cmd, 0, sizeof (_cl_command_node));
@@ -1082,7 +1083,7 @@ pocl_driver_build_opencl_builtins (cl_program program, cl_uint device_i)
 #ifdef ENABLE_LLVM
   POCL_MSG_PRINT_LLVM ("building builtin kernels for %s\n", dev->short_name);
 
-  assert (program->build_status == CL_BUILD_NONE);
+  assert (program->device_state[device_i].status == CL_BUILD_IN_PROGRESS);
 
   uint64_t builtins_file_len = 0;
   char builtin_path[POCL_MAX_PATHNAME_LENGTH];

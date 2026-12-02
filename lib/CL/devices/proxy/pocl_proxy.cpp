@@ -1442,8 +1442,8 @@ pocl_proxy_link_program (cl_program program, cl_uint device_i,
                          cl_uint num_input_programs,
                          const cl_program *input_programs, int create_library)
 {
-  proxy_device_data_t *d
-      = (proxy_device_data_t *)program->devices[device_i]->data;
+  cl_device_id pocl_device = program->devices[device_i];
+  auto *d = (proxy_device_data_t *)pocl_device->data;
   cl_context context = program->context->proxied_context;
 
   POCL_RETURN_ERROR_ON ((!d->backend->supports_binaries),
@@ -1458,7 +1458,11 @@ pocl_proxy_link_program (cl_program program, cl_uint device_i,
   cl_program *proxy_input_programs
       = (cl_program *)alloca (num_input_programs * sizeof (cl_program));
   for (i = 0; i < num_input_programs; ++i)
-    proxy_input_programs[i] = (cl_program)input_programs[i]->data[device_i];
+    {
+      cl_uint slot = pocl_program_device_index (input_programs[i], pocl_device);
+      assert (slot != CL_UINT_MAX);
+      proxy_input_programs[i] = (cl_program)input_programs[i]->data[slot];
+    }
 
   cl_program prog = NULL;
   size_t options_len = strlen (program->compiler_options);

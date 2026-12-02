@@ -142,13 +142,13 @@ llvm::Module *parseModuleIRMem(const char *input_stream, size_t size,
 
 static int getModuleTriple(const char *input_stream, size_t size,
                            std::string &triple) {
-  StringRef input_stream_ref(input_stream, size);
-  std::unique_ptr<MemoryBuffer> buffer =
-      MemoryBuffer::getMemBufferCopy(input_stream_ref);
+  if (size < 4)
+    return -1;
   if (!isBitcode((const unsigned char*)input_stream,
                  (const unsigned char*)input_stream+size))
     return -1;
 
+  auto buffer = MemoryBuffer::getMemBufferCopy(StringRef(input_stream, size));
   auto triple_e = getBitcodeTargetTriple(buffer->getMemBufferRef());
   if (!triple_e) {
     consumeError(triple_e.takeError());

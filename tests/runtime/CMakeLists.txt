@@ -617,3 +617,34 @@ set_property(TEST
 
 add_test(NAME "runtime/test_subbuffer_ranges" COMMAND test_subbuffer_ranges)
 set_tests_properties("runtime/test_subbuffer_ranges" PROPERTIES TIMEOUT 60 LABELS "cuda")
+
+add_executable(test_short_program_binaries test_short_program_binaries.c)
+target_link_libraries(test_short_program_binaries PRIVATE ${POCLU_LINK_OPTIONS})
+add_symlink_to_built_opencl_dynlib(test_short_program_binaries)
+add_test(NAME "runtime/test_short_program_binaries" COMMAND test_short_program_binaries)
+set_tests_properties("runtime/test_short_program_binaries" PROPERTIES
+  ENVIRONMENT "POCL_BUILDING=1" TIMEOUT 60)
+
+if(ENABLE_LLVM AND ENABLE_CUDA AND GPIDL_CUDA_FUNCTIONAL_MODEL)
+  set(spir_device_slots_bitcode)
+  foreach(value 11 29)
+    set(source "${CMAKE_CURRENT_SOURCE_DIR}/spir_device_slots.cl")
+    set(binary "${CMAKE_CURRENT_BINARY_DIR}/spir_device_slots_${value}.bc")
+    add_custom_command(OUTPUT "${binary}"
+      COMMAND "${HOST_CLANG}" -x cl -target spir64-unknown-unknown -cl-std=CL1.2
+        -DSLOT_VALUE=${value} -emit-llvm -c "${source}" -o "${binary}"
+      DEPENDS "${source}" VERBATIM)
+    list(APPEND spir_device_slots_bitcode "${binary}")
+  endforeach()
+  add_custom_target(spir_device_slots_bitcode DEPENDS ${spir_device_slots_bitcode})
+  add_executable(test_spir_device_slots test_spir_device_slots.c)
+  add_dependencies(test_spir_device_slots spir_device_slots_bitcode
+    test_legacy_spir_abi_bitcode)
+  target_link_libraries(test_spir_device_slots PRIVATE ${POCLU_LINK_OPTIONS})
+  add_symlink_to_built_opencl_dynlib(test_spir_device_slots)
+  add_test(NAME "runtime/test_spir_device_slots"
+    COMMAND test_spir_device_slots ${spir_device_slots_bitcode}
+      "${CMAKE_CURRENT_BINARY_DIR}/../compiler_unit/legacy_spir_abi_conflict.bc")
+  set_tests_properties("runtime/test_spir_device_slots" PROPERTIES
+    ENVIRONMENT "POCL_DEVICES=cuda;POCL_BUILDING=1" TIMEOUT 180)
+endif()

@@ -1323,6 +1323,48 @@ pocl_real_dev (const cl_device_id dev)
   return ret;
 }
 
+cl_uint
+pocl_program_device_index (cl_program program, cl_device_id device)
+{
+  for (cl_uint i = 0; i < program->num_devices; ++i)
+    if (program->devices[i] == device)
+      return i;
+
+  /* Source programs use the same compiled slot for subdevices of one root.
+   * Binary programs keep the exact public device identities. */
+  if (!program->has_binary_inputs)
+    {
+      cl_device_id root = pocl_real_dev (device);
+      for (cl_uint i = 0; i < program->num_devices; ++i)
+        if (program->devices[i] == root)
+          return i;
+    }
+  return CL_UINT_MAX;
+}
+
+cl_bool
+pocl_program_has_executable (cl_program program)
+{
+  for (cl_uint i = 0; i < program->num_devices; ++i)
+    if (pocl_program_device_executable (program, i))
+      return CL_TRUE;
+  return CL_FALSE;
+}
+
+void
+pocl_free_program_device_states (cl_program program)
+{
+  if (!program->device_state)
+    return;
+  for (cl_uint i = 0; i < program->num_devices; ++i)
+    {
+      free (program->device_state[i].input_binary);
+      free (program->device_state[i].options);
+      free (program->device_state[i].effective_options);
+    }
+  POCL_MEM_FREE (program->device_state);
+}
+
 /* Make a list of unique devices. If any device is a subdevice,
  * replace with parent, then remove duplicate parents. */
 cl_device_id * pocl_unique_device_list(const cl_device_id * in, cl_uint num, cl_uint *real)
@@ -2135,19 +2177,15 @@ pocl_bitcode_is_spirv_execmodel_shader (const char *bitcode, size_t size)
       bitcode, size, (struct spirv_requirements){ ShaderExecModel, 0 });
 }
 
-int
-pocl_device_is_associated_with_kernel (cl_device_id device, cl_kernel kernel)
+cl_bool
+pocl_program_has_associated_device (cl_program program, cl_device_id device)
 {
-  unsigned i;
-  int found_it = 0;
-  for (i = 0; i < kernel->context->num_devices; i++)
-    if (pocl_real_dev (device) == kernel->context->devices[i])
-      {
-        found_it = 1;
-        break;
-      }
-
-  return found_it;
+  cl_uint count;
+  const cl_device_id *devices = pocl_program_query_devices (program, &count);
+  for (cl_uint i = 0; i < count; ++i)
+    if (devices[i] == device)
+      return CL_TRUE;
+  return CL_FALSE;
 }
 
 /*
@@ -2431,7 +2469,7 @@ pocl_free_kernel_metadata (cl_program program, unsigned kernel_i)
   unsigned j;
   POCL_MEM_FREE (meta->attributes);
   POCL_MEM_FREE (meta->name);
-  for (j = 0; j < meta->num_args; ++j)
+  for (j = 0; meta->arg_info && j < meta->num_args; ++j)
     {
       POCL_MEM_FREE (meta->arg_info[j].name);
       POCL_MEM_FREE (meta->arg_info[j].type_name);

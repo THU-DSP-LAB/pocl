@@ -62,16 +62,10 @@ POname(clSetKernelExecInfo)(cl_kernel kernel,
                               "no devices in the context associated with"
                               " kernel support SVM\n");
         cl_device_id realdev = pocl_real_dev (dev);
-        cl_uint program_device_i = CL_UINT_MAX;
-        for (unsigned i = 0; i < kernel->program->num_devices; ++i)
-          {
-            if (kernel->program->devices[i] == realdev)
-              {
-                program_device_i = i;
-                break;
-              }
-          }
-        POCL_RETURN_ERROR_ON ((program_device_i == CL_UINT_MAX),
+        cl_uint program_device_i
+            = pocl_program_device_index (kernel->program, dev);
+        POCL_RETURN_ERROR_ON (
+            !pocl_program_device_executable (kernel->program, program_device_i),
                               CL_INVALID_KERNEL,
                               "Can't find the kernel for this device\n");
         POCL_RETURN_ERROR_ON (
@@ -97,15 +91,16 @@ POname(clSetKernelExecInfo)(cl_kernel kernel,
         POCL_RETURN_ERROR_ON ((dev == NULL), CL_INVALID_OPERATION,
                               "no devices in the context associated with"
                               " kernel support USM\n");
-        /* Inform the device responsible for USM allocations. Note:
-           the device might not have the kernel built, thus it might
-           not be found in the kernel's program's devices since it's
-           possible to build only for selected devices in the context. */
+        cl_uint slot = pocl_program_device_index (kernel->program, dev);
+        POCL_RETURN_ERROR_ON (
+            !pocl_program_device_executable (kernel->program, slot),
+            CL_INVALID_OPERATION,
+            "The USM allocator has no executable for this kernel\n");
         POCL_RETURN_ERROR_ON (
             (dev->ops->set_kernel_exec_info_ext == NULL), CL_INVALID_OPERATION,
             "This USM allocator device doesn't support clSetKernelExecInfo\n");
         cl_int ret_val = dev->ops->set_kernel_exec_info_ext (
-          dev, 0, kernel, param_name, param_value_size, param_value);
+          dev, slot, kernel, param_name, param_value_size, param_value);
 
         if (param_name == CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL
             && ret_val == CL_SUCCESS)
@@ -144,16 +139,9 @@ POname(clSetKernelExecInfo)(cl_kernel kernel,
         if (usm_dev != NULL)
           {
             cl_device_id realdev = pocl_real_dev (usm_dev);
-            cl_uint program_device_i = CL_UINT_MAX;
-            for (unsigned i = 0; i < kernel->program->num_devices; ++i)
-              {
-                if (kernel->program->devices[i] == realdev)
-                  {
-                    program_device_i = i;
-                    break;
-                  }
-              }
-            if (program_device_i != CL_UINT_MAX)
+            cl_uint program_device_i
+                = pocl_program_device_index (kernel->program, usm_dev);
+            if (pocl_program_device_executable (kernel->program, program_device_i))
               {
                 POCL_RETURN_ERROR_COND (realdev->ops->set_kernel_exec_info_ext == NULL,
                                         CL_INVALID_OPERATION);

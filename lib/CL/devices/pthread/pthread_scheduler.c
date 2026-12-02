@@ -298,7 +298,8 @@ work_group_scheduler (kernel_run_command *k,
   assert (pc.printf_buffer_capacity > 0);
   assert (pc.printf_buffer_position != NULL);
 
-  pocl_cpu_setup_rm_and_ftz (k->device, k->kernel->program);
+  pocl_cpu_setup_rm_and_ftz (
+      k->device, k->kernel->program->device_state[k->cmd->program_device_i].flush_denorms);
 
   unsigned slice_size = k->pc.num_groups[0] * k->pc.num_groups[1];
   unsigned row_size = k->pc.num_groups[0];
@@ -371,7 +372,8 @@ work_group_scheduler (kernel_run_command *k,
     uint32_t position = 0;
     pc.printf_buffer_position = &position;
 
-    pocl_cpu_setup_rm_and_ftz (k->device, k->kernel->program);
+    pocl_cpu_setup_rm_and_ftz (
+        k->device, k->kernel->program->device_state[k->cmd->program_device_i].flush_denorms);
 
     size_t x, y, z;
     unsigned execution_failed = 0;

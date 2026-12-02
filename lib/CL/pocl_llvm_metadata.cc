@@ -442,11 +442,8 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
     return CL_INVALID_PROGRAM_EXECUTABLE;
   }
 
-  DataLayout *TD = nullptr;
-  const std::string &ModuleDataLayout =
-      input->getDataLayout().getStringRepresentation();
-  assert(!ModuleDataLayout.empty());
-  TD = new DataLayout(ModuleDataLayout);
+  const DataLayout &TD = input->getDataLayout();
+  assert(!TD.getStringRepresentation().empty());
 
   std::vector<llvm::Function *> kernels;
 
@@ -528,7 +525,7 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
     /* Fill up automatic local arguments. */
     for (unsigned i = 0; i < meta->num_locals; ++i) {
       unsigned auto_local_size =
-          TD->getTypeAllocSize(locals[i]->getInitializer()->getType());
+          TD.getTypeAllocSize(locals[i]->getInitializer()->getType());
       meta->local_sizes[i] = auto_local_size;
       total_local_size += auto_local_size;
 #ifdef DEBUG_POCL_LLVM_API
@@ -768,8 +765,10 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
         size_t WorkItemsStackLimit =
             Device->work_group_stack_size / EstStackSize;
         if (meta->max_workgroup_size == nullptr)
-          meta->max_workgroup_size = (size_t *)malloc(
-              sizeof(size_t) * program->associated_num_devices);
+          meta->max_workgroup_size =
+              (size_t *)calloc(program->num_devices, sizeof(size_t));
+        if (meta->max_workgroup_size == nullptr)
+          return CL_OUT_OF_HOST_MEMORY;
         // The estimate is the worst-case only; keep the minimum of 1 work item
         meta->max_workgroup_size[device_i] =
             std::max((size_t)1, std::min((size_t)Device->max_work_group_size,
@@ -779,8 +778,6 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
       }
     }
   } // for each kernel
-
-  delete TD;
 
   return CL_SUCCESS;
 }

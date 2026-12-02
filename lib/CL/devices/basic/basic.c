@@ -388,7 +388,8 @@ pocl_basic_run (void *data, _cl_command_node *cmd)
    * to avoid influencing the environment on return */
   unsigned rm, ftz;
   pocl_cpu_save_rm_and_ftz (&rm, &ftz);
-  pocl_cpu_setup_rm_and_ftz (cmd->device, program);
+  pocl_cpu_setup_rm_and_ftz (cmd->device,
+                            program->device_state[dev_i].flush_denorms);
 
   for (z = 0; z < pc->num_groups[2]; ++z)
     for (y = 0; y < pc->num_groups[1]; ++y)

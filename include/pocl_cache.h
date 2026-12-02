@@ -61,6 +61,7 @@ pocl_cache_create_program_cachedir(cl_program program, unsigned device_i,
                                    const char* preprocessed_source, size_t source_len,
                                    char *program_bc_path);
 
+void pocl_cache_cleanup_program_device (cl_program program, cl_uint slot);
 void pocl_cache_cleanup_cachedir(cl_program program);
 
 POCL_EXPORT
