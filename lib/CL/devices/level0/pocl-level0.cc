@@ -1088,9 +1088,9 @@ static int pocl_level0_setup_spirv_metadata(cl_device_id Device,
       LEVEL0_CHECK_RET(0, zeKernelGetProperties(HKernel, &KernelProps));
 
       assert(Meta->num_args == KernelProps.numKernelArgs);
-      Meta->reqd_wg_size[0] = KernelProps.requiredGroupSizeX;
-      Meta->reqd_wg_size[1] = KernelProps.requiredGroupSizeY;
-      Meta->reqd_wg_size[2] = KernelProps.requiredGroupSizeZ;
+      Meta->layout.reqd_wg_size[0] = KernelProps.requiredGroupSizeX;
+      Meta->layout.reqd_wg_size[1] = KernelProps.requiredGroupSizeY;
+      Meta->layout.reqd_wg_size[2] = KernelProps.requiredGroupSizeZ;
       // TODO: setup of these attributes is missing
       // meta->vec_type_hint
       // meta->wg_size_hint

@@ -102,8 +102,8 @@
 /* initializers for builtin kernel */
 #define BIKD_FULL(ID, NAME, NARGS, IS_DBK, LOCAL_SIZE, ...)                   \
   {                                                                           \
-    .num_args = NARGS, .num_locals = ((LOCAL_SIZE > 0) ? 1 : 0),              \
-    .local_sizes = (LOCAL_SIZE > 0) ? (size_t[]){ LOCAL_SIZE } : NULL,        \
+    .num_args = NARGS, .layout = { .num_locals = ((LOCAL_SIZE > 0) ? 1 : 0),              \
+    .local_sizes = (LOCAL_SIZE > 0) ? (size_t[]){ LOCAL_SIZE } : NULL },        \
     .name = NAME, .attributes = NULL,                                         \
     .arg_info = (pocl_argument_info[NARGS]){ __VA_ARGS__ },                   \
     .has_arg_metadata                                                         \
@@ -111,7 +111,7 @@
          | POCL_HAS_KERNEL_ARG_ACCESS_QUALIFIER                               \
          | POCL_HAS_KERNEL_ARG_TYPE_NAME | POCL_HAS_KERNEL_ARG_TYPE_QUALIFIER \
          | POCL_HAS_KERNEL_ARG_NAME),                                         \
-    .reqd_wg_size = { 0, 0, 0 }, .wg_size_hint = { 0, 0, 0 },                 \
+    .wg_size_hint = { 0, 0, 0 },                 \
     .vectypehint = { 0 }, .total_argument_storage_size = 0,                   \
     .max_subgroups = NULL, .compile_subgroups = NULL,                         \
     .max_workgroup_size = NULL,                                               \

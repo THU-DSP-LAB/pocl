@@ -2462,18 +2462,41 @@ pocl_fill_aligned_buf_with_pattern (void *__restrict__ ptr, size_t offset,
   return 0;
 }
 
-void
-pocl_free_kernel_metadata (cl_program program, unsigned kernel_i)
+static void
+free_kernel_arg_info (pocl_argument_info *args, unsigned count)
 {
-  pocl_kernel_metadata_t *meta = &program->kernel_meta[kernel_i];
+  if (!args)
+    return;
+  for (unsigned i = 0; i < count; ++i)
+    {
+      free (args[i].name);
+      free (args[i].type_name);
+    }
+  free (args);
+}
+
+void
+pocl_clear_kernel_device_signature (pocl_kernel_metadata_t *meta,
+                                    unsigned slot)
+{
+  if (!meta->device_layouts)
+    return;
+  pocl_kernel_device_layout *layout = &meta->device_layouts[slot];
+  if (layout->arg_info != meta->arg_info)
+    free_kernel_arg_info (layout->arg_info, meta->num_args);
+  layout->arg_info = NULL;
+  layout->has_arg_metadata = 0;
+}
+
+void
+pocl_free_kernel_metadata (cl_program program, pocl_kernel_metadata_t *meta)
+{
   unsigned j;
   POCL_MEM_FREE (meta->attributes);
   POCL_MEM_FREE (meta->name);
-  for (j = 0; meta->arg_info && j < meta->num_args; ++j)
-    {
-      POCL_MEM_FREE (meta->arg_info[j].name);
-      POCL_MEM_FREE (meta->arg_info[j].type_name);
-    }
+  for (j = 0; meta->device_layouts && j < program->num_devices; ++j)
+    pocl_clear_kernel_device_signature (meta, j);
+  free_kernel_arg_info (meta->arg_info, meta->num_args);
   POCL_MEM_FREE (meta->max_subgroups);
   POCL_MEM_FREE (meta->compile_subgroups);
   POCL_MEM_FREE (meta->max_workgroup_size);
@@ -2481,7 +2504,6 @@ pocl_free_kernel_metadata (cl_program program, unsigned kernel_i)
   POCL_MEM_FREE (meta->local_mem_size);
   POCL_MEM_FREE (meta->private_mem_size);
   POCL_MEM_FREE (meta->spill_mem_size);
-  POCL_MEM_FREE (meta->arg_info);
   if (meta->data != NULL)
     for (j = 0; j < program->num_devices; ++j)
       if (meta->data[j] != NULL)
@@ -2491,7 +2513,13 @@ pocl_free_kernel_metadata (cl_program program, unsigned kernel_i)
         }
   POCL_MEM_FREE (meta->data);
   if (program->builtin_kernel_names == NULL)
-    POCL_MEM_FREE (meta->local_sizes);
+    {
+      POCL_MEM_FREE (meta->layout.local_sizes);
+      if (meta->device_layouts)
+        for (j = 0; j < program->num_devices; ++j)
+          POCL_MEM_FREE (meta->device_layouts[j].local_sizes);
+    }
+  POCL_MEM_FREE (meta->device_layouts);
   POCL_MEM_FREE (meta->build_hash);
 }
 

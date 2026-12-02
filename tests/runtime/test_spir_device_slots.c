@@ -47,31 +47,45 @@ static const char *const spir_options = "-x spir -spir-std=1.2";
   while (0)
 
 static fixture
-new_fixture (void)
+new_fixture (cl_bool partition)
 {
   fixture result;
   cl_platform_id platform;
-  cl_device_id parent, partitions[2];
   cl_int err;
   CHECK (clGetPlatformIDs (1, &platform, NULL));
-  CHECK (clGetDeviceIDs (platform, CL_DEVICE_TYPE_GPU, 1, &parent, NULL));
-  const cl_device_partition_property properties[] = {
-    CL_DEVICE_PARTITION_BY_COUNTS, 1, 1, CL_DEVICE_PARTITION_BY_COUNTS_LIST_END, 0
-  };
   cl_uint count = 0;
-  CHECK (clCreateSubDevices (parent, properties, 2, partitions, &count));
-  REQUIRE (count == 2 && partitions[0] != partitions[1]);
-  result.devices[0] = partitions[0];
-  result.devices[1] = partitions[1];
-  result.context = clCreateContext (NULL, 2, partitions, NULL, NULL, &err);
+  if (partition)
+    {
+      cl_device_id parent;
+      CHECK (clGetDeviceIDs (platform, CL_DEVICE_TYPE_GPU, 1, &parent, NULL));
+      const cl_device_partition_property properties[] = {
+        CL_DEVICE_PARTITION_BY_COUNTS, 1, 1,
+        CL_DEVICE_PARTITION_BY_COUNTS_LIST_END, 0
+      };
+      CHECK (clCreateSubDevices (parent, properties, 2, result.devices, &count));
+    }
+  else
+    CHECK (clGetDeviceIDs (platform, CL_DEVICE_TYPE_GPU, 2, result.devices, &count));
+  REQUIRE (count == 2 && result.devices[0] != result.devices[1]);
+  result.context = clCreateContext (NULL, 2, result.devices, NULL, NULL, &err);
   CHECK (err);
   for (unsigned i = 0; i < 2; ++i)
     {
       result.queues[i]
-          = clCreateCommandQueue (result.context, partitions[i], 0, &err);
+          = clCreateCommandQueue (result.context, result.devices[i], 0, &err);
       CHECK (err);
     }
   return result;
+}
+
+static void
+release_fixture (const fixture *test)
+{
+  for (unsigned i = 0; i < 2; ++i)
+    CHECK (clReleaseCommandQueue (test->queues[i]));
+  CHECK (clReleaseContext (test->context));
+  for (unsigned i = 0; i < 2; ++i)
+    CHECK (clReleaseDevice (test->devices[i]));
 }
 
 static binary
@@ -143,9 +157,15 @@ read_value (const fixture *test, cl_program program, unsigned slot,
   cl_kernel kernel = clCreateKernel (program, "write_value", &err);
   CHECK (err);
   CHECK (clSetKernelArg (kernel, 0, sizeof (output), &output));
-  const size_t one = 1;
+  size_t required[3] = { 0 };
+  if (enqueue_status == CL_SUCCESS)
+    CHECK (clGetKernelWorkGroupInfo (
+        kernel, test->devices[slot], CL_KERNEL_COMPILE_WORK_GROUP_SIZE,
+        sizeof (required), required, NULL));
+  size_t group = required[0] ? required[0] : 1;
   cl_command_queue queue = test->queues[slot];
-  err = clEnqueueNDRangeKernel (queue, kernel, 1, NULL, &one, &one, 0, NULL, NULL);
+  err = clEnqueueNDRangeKernel (queue, kernel, 1, NULL, &group, &group, 0,
+                                NULL, NULL);
   if (err != enqueue_status)
     {
       fprintf (stderr, "slot %u enqueue returned %d, expected %d\n",
@@ -159,6 +179,47 @@ read_value (const fixture *test, cl_program program, unsigned slot,
   CHECK (clReleaseMemObject (output));
   printf ("slot %u readback %d (enqueue %d)\n", slot, value, err);
   return value;
+}
+
+static void
+expect_work_group (cl_program program, cl_device_id device, unsigned slot)
+{
+  cl_int err;
+  cl_kernel kernel = clCreateKernel (program, "write_value", &err);
+  CHECK (err);
+  cl_ulong local_bytes = 0;
+  size_t required[3] = { 0 };
+  size_t limit = 0, multiple = 0;
+  CHECK (clGetKernelWorkGroupInfo (kernel, device, CL_KERNEL_LOCAL_MEM_SIZE,
+                                   sizeof (local_bytes), &local_bytes, NULL));
+  CHECK (clGetKernelWorkGroupInfo (kernel, device,
+                                   CL_KERNEL_COMPILE_WORK_GROUP_SIZE,
+                                   sizeof (required), required, NULL));
+  CHECK (clGetKernelWorkGroupInfo (kernel, device, CL_KERNEL_WORK_GROUP_SIZE,
+                                   sizeof (limit), &limit, NULL));
+  CHECK (clGetKernelWorkGroupInfo (
+      kernel, device, CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE,
+      sizeof (multiple), &multiple, NULL));
+  cl_ulong expected = (slot ? VALUE_B : VALUE_A) * sizeof (cl_int);
+  printf ("slot %u local bytes %llu (expected %llu), group %zu/%zu/%zu, "
+          "limit %zu, multiple %zu\n",
+          slot, (unsigned long long)local_bytes, (unsigned long long)expected,
+          required[0], required[1], required[2], limit, multiple);
+  REQUIRE (local_bytes == expected);
+  REQUIRE (required[0] == slot + 1 && required[1] == 1 && required[2] == 1);
+  REQUIRE (limit >= required[0] && multiple > 0);
+  CHECK (clReleaseKernel (kernel));
+}
+
+static void
+expect_both_slots (const fixture *test, cl_program program)
+{
+  for (unsigned i = 0; i < 2; ++i)
+    {
+      expect_work_group (program, test->devices[i], i);
+      REQUIRE (read_value (test, program, i, CL_SUCCESS)
+               == (i ? VALUE_B : VALUE_A));
+    }
 }
 
 static void
@@ -186,6 +247,7 @@ test_subset_build (const fixture *test, binary a, binary b)
   expect_state (program, devices[1], executable);
   expect_build_options (program, devices[0], 0);
   expect_build_options (program, devices[1], 1);
+  expect_work_group (program, devices[1], 1);
   REQUIRE (read_value (test, program, 1, CL_SUCCESS) == VALUE_B);
   REQUIRE (read_value (test, program, 0, CL_INVALID_PROGRAM_EXECUTABLE) == SENTINEL);
   REQUIRE (clBuildProgram (program, 1, devices, "-invalid-build-option",
@@ -200,19 +262,77 @@ test_subset_build (const fixture *test, binary a, binary b)
   CHECK (clBuildProgram (program, 1, devices, spir_options, NULL, NULL));
   expect_state (program, devices[0], executable);
   expect_state (program, devices[1], executable);
-  REQUIRE (read_value (test, program, 0, CL_SUCCESS) == VALUE_A);
-  REQUIRE (read_value (test, program, 1, CL_SUCCESS) == VALUE_B);
+  expect_both_slots (test, program);
   CHECK (clReleaseProgram (program));
 }
 
 static void
-test_reordered_build (const fixture *test, binary a, binary b)
+test_joint_builds (const fixture *test, binary a, binary b)
 {
-  puts ("reordered executable");
-  const cl_device_id reverse[] = { test->devices[1], test->devices[0] };
-  cl_program program = binary_program (test, a, b);
-  CHECK (clBuildProgram (program, 2, reverse, spir_options, NULL, NULL));
-  REQUIRE (read_value (test, program, 0, CL_SUCCESS) == VALUE_A);
+  for (unsigned first = 0; first < 2; ++first)
+    {
+      const cl_device_id order[] = { test->devices[first],
+                                     test->devices[1 - first] };
+      printf ("joint executable in order %u, %u\n", first, 1 - first);
+      cl_program program = binary_program (test, a, b);
+      CHECK (clBuildProgram (program, 2, order, spir_options, NULL, NULL));
+      expect_both_slots (test, program);
+      CHECK (clReleaseProgram (program));
+    }
+}
+
+static void
+test_executable_rebuild (void)
+{
+  /* Source programs share a compiled slot among subdevices of one root. */
+  fixture test = new_fixture (CL_FALSE);
+  const char *source =
+      "__attribute__((reqd_work_group_size(GROUP_SIZE, 1, 1))) "
+      "kernel void write_value(global int *out) { "
+      "volatile local int scratch[LOCAL_SIZE]; "
+      "if (get_local_id(0) == 0) { "
+      "uint index = (uint)out[0] % LOCAL_SIZE; "
+      "scratch[index] = LOCAL_SIZE; out[0] = scratch[index]; } }";
+  cl_int err;
+  cl_program program
+      = clCreateProgramWithSource (test.context, 1, &source, NULL, &err);
+  CHECK (err);
+  CHECK (clBuildProgram (program, 2, test.devices,
+                         "-DLOCAL_SIZE=11 -DGROUP_SIZE=1", NULL, NULL));
+  expect_work_group (program, test.devices[0], 0);
+  expect_work_group (program, test.devices[1], 0);
+  CHECK (clBuildProgram (program, 1, test.devices + 1,
+                         "-DLOCAL_SIZE=29 -DGROUP_SIZE=2", NULL, NULL));
+  puts ("replaced metadata of one existing executable and retained the other");
+  expect_both_slots (&test, program);
+  CHECK (clReleaseProgram (program));
+  release_fixture (&test);
+}
+
+static void
+test_signature_mismatch (const fixture *test, binary mismatch, binary b)
+{
+  const build_state failed = { CL_BUILD_ERROR, CL_PROGRAM_BINARY_TYPE_INTERMEDIATE };
+  cl_program program = binary_program (test, mismatch, b);
+  REQUIRE (clBuildProgram (program, 2, test->devices, spir_options, NULL, NULL)
+           == CL_BUILD_PROGRAM_FAILURE);
+  expect_state (program, test->devices[0], failed);
+  expect_state (program, test->devices[1], failed);
+  cl_int err;
+  REQUIRE (!clCreateKernel (program, "write_value", &err));
+  REQUIRE (err == CL_INVALID_PROGRAM_EXECUTABLE);
+  CHECK (clReleaseProgram (program));
+
+  program = binary_program (test, mismatch, b);
+  CHECK (clBuildProgram (program, 1, test->devices + 1, spir_options, NULL, NULL));
+  REQUIRE (clBuildProgram (program, 1, test->devices, spir_options, NULL, NULL)
+           == CL_BUILD_PROGRAM_FAILURE);
+  expect_state (program, test->devices[0], failed);
+  char log[256];
+  CHECK (clGetProgramBuildInfo (program, test->devices[0], CL_PROGRAM_BUILD_LOG,
+                                sizeof (log), log, NULL));
+  REQUIRE (strstr (log, "Kernel signature mismatch"));
+  expect_work_group (program, test->devices[1], 1);
   REQUIRE (read_value (test, program, 1, CL_SUCCESS) == VALUE_B);
   CHECK (clReleaseProgram (program));
 }
@@ -370,13 +490,16 @@ reject_binary (const fixture *test, const unsigned char *input, size_t size)
 int
 main (int argc, char **argv)
 {
-  REQUIRE (argc == 4);
-  fixture test = new_fixture ();
+  REQUIRE (argc == 5);
+  fixture test = new_fixture (CL_TRUE);
   binary a = read_bitcode (argv[1]);
   binary b = read_bitcode (argv[2]);
-  binary bad = read_bitcode (argv[3]);
+  binary mismatch = read_bitcode (argv[3]);
+  binary bad = read_bitcode (argv[4]);
   test_subset_build (&test, a, b);
-  test_reordered_build (&test, a, b);
+  test_joint_builds (&test, a, b);
+  test_executable_rebuild ();
+  test_signature_mismatch (&test, mismatch, b);
   test_partial_build_failure (&test, bad, b);
   test_subset_compile (&test, a, b);
   binary native = make_native (&test);
@@ -387,11 +510,8 @@ main (int argc, char **argv)
   free (a.bytes);
   free (b.bytes);
   free (bad.bytes);
-  for (unsigned i = 0; i < 2; ++i)
-    CHECK (clReleaseCommandQueue (test.queues[i]));
-  CHECK (clReleaseContext (test.context));
-  for (unsigned i = 0; i < 2; ++i)
-    CHECK (clReleaseDevice (test.devices[i]));
+  free (mismatch.bytes);
+  release_fixture (&test);
   puts ("PASS stable CL program device slots and build state");
   return EXIT_SUCCESS;
 }

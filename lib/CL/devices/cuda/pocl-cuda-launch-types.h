@@ -44,6 +44,7 @@ typedef struct
   pocl_cuda_launch_target target;
   void (*copy_constant) (const pocl_cuda_constant_copy *);
   int supplied_table;
+  unsigned device_i;
 } pocl_cuda_argument_context;
 
 typedef struct

@@ -412,6 +412,11 @@ pocl_binary_serialize_kernel_to_buffer(cl_program program,
 {
   unsigned char *buffer = buf;
   unsigned i;
+  const pocl_kernel_device_layout *layout = pocl_kernel_layout (meta, device_i);
+  const pocl_argument_info *arguments
+      = meta->device_layouts ? layout->arg_info : meta->arg_info;
+  const uint32_t has_meta
+      = meta->device_layouts ? layout->has_arg_metadata : meta->has_arg_metadata;
 
   BUFFER_STORE(0, uint64_t); // struct_size
   BUFFER_STORE(0, uint64_t); // binaries_size
@@ -419,22 +424,21 @@ pocl_binary_serialize_kernel_to_buffer(cl_program program,
   uint32_t namelen = strlen (meta->name);
   BUFFER_STORE_STR2 (meta->name, namelen);
   BUFFER_STORE (meta->num_args, uint32_t);
-  BUFFER_STORE (meta->num_locals, uint32_t);
+  BUFFER_STORE (layout->num_locals, uint32_t);
 
   for (i = 0; i < OPENCL_MAX_DIMENSION; i++)
     {
-      BUFFER_STORE (meta->reqd_wg_size[i], uint64_t);
+      BUFFER_STORE (layout->reqd_wg_size[i], uint64_t);
     }
 
-  for (i = 0; i < meta->num_locals; i++)
+  for (i = 0; i < layout->num_locals; i++)
     {
-      uint64_t temp = meta->local_sizes[i];
+      uint64_t temp = layout->local_sizes[i];
       BUFFER_STORE (temp, uint64_t);
     }
 
   uint32_t attrlen = meta->attributes ? strlen (meta->attributes) : 0;
   BUFFER_STORE_STR2(meta->attributes, attrlen);
-  uint32_t has_meta = meta->has_arg_metadata;
   BUFFER_STORE (has_meta, uint32_t);
   uint32_t flags = 0;
   if ((meta->max_subgroups && meta->max_subgroups[device_i])
@@ -447,7 +451,7 @@ pocl_binary_serialize_kernel_to_buffer(cl_program program,
       || (meta->preferred_wg_multiple
           && meta->preferred_wg_multiple[device_i]))
     flags |= POCL_KERNEL_HAS_WORKG_META;
-  if (meta->reqd_sub_group_size)
+  if (layout->reqd_sub_group_size)
     flags |= POCL_KERNEL_HAS_REQD_SUBG_SIZE;
   BUFFER_STORE (flags, uint32_t);
 
@@ -490,7 +494,7 @@ pocl_binary_serialize_kernel_to_buffer(cl_program program,
 
   if (flags & POCL_KERNEL_HAS_REQD_SUBG_SIZE)
     {
-      uint32_t tmp = meta->reqd_sub_group_size;
+      uint32_t tmp = layout->reqd_sub_group_size;
       BUFFER_STORE (tmp, uint32_t);
     }
 
@@ -498,13 +502,13 @@ pocl_binary_serialize_kernel_to_buffer(cl_program program,
   unsigned char *start = buffer;
   for (i = 0; i < meta->num_args; i++)
     {
-      pocl_argument_info *ai = &meta->arg_info[i];
+      const pocl_argument_info *ai = &arguments[i];
       BUFFER_STORE(ai->access_qualifier, cl_kernel_arg_access_qualifier);
       BUFFER_STORE(ai->address_qualifier, cl_kernel_arg_address_qualifier);
       BUFFER_STORE(ai->type_qualifier, cl_kernel_arg_type_qualifier);
       BUFFER_STORE(ai->type, uint32_t);
       BUFFER_STORE (ai->type_size, uint32_t);
-      if (meta->has_arg_metadata & POCL_HAS_KERNEL_ARG_NAME)
+      if (has_meta & POCL_HAS_KERNEL_ARG_NAME)
         BUFFER_STORE_STR(ai->name);
       else
       {
@@ -567,13 +571,28 @@ valid_binary_type (cl_program_binary_type type)
          || type == CL_PROGRAM_BINARY_TYPE_EXECUTABLE;
 }
 
+typedef struct
+{
+  const unsigned char *next;
+  size_t remaining;
+} binary_cursor;
+
+typedef struct
+{
+  char *basedir;
+  binary_cursor *program_bc;
+} binary_file_access;
+
+static const char program_bc_entry[] = "/program.bc";
+
 /* The same file walker validates the complete payload before any cache
  * writes, then extracts the validated records when a base path is supplied. */
 static cl_int
-deserialize_files (char *basedir, const unsigned char *buffer, size_t bytes,
-                   size_t offset)
+deserialize_files (binary_cursor files, size_t offset, binary_file_access io)
 {
-  const unsigned char *end = buffer + bytes;
+  const unsigned char *buffer = files.next;
+  const unsigned char *end = buffer + files.remaining;
+  char *basedir = io.basedir;
   while (buffer < end)
     {
       if ((size_t)(end - buffer) < sizeof (uint32_t))
@@ -588,6 +607,7 @@ deserialize_files (char *basedir, const unsigned char *buffer, size_t bytes,
           memcpy (basedir + offset, buffer, path_len);
           basedir[offset + path_len] = '\0';
         }
+      const unsigned char *path_bytes = buffer;
       buffer += path_len;
       if ((size_t)(end - buffer) < sizeof (uint32_t))
         return CL_INVALID_BINARY;
@@ -595,6 +615,13 @@ deserialize_files (char *basedir, const unsigned char *buffer, size_t bytes,
       BUFFER_READ (content_len, uint32_t);
       if (content_len > (size_t)(end - buffer))
         return CL_INVALID_BINARY;
+      if (io.program_bc && path_len == sizeof (program_bc_entry) - 1
+          && memcmp (path_bytes, program_bc_entry, path_len) == 0)
+        {
+          if (io.program_bc->next || content_len == 0)
+            return CL_INVALID_BINARY;
+          *io.program_bc = (binary_cursor){ buffer, content_len };
+        }
       if (basedir && !pocl_exists (basedir))
         {
           char *path = strdup (basedir);
@@ -613,12 +640,6 @@ deserialize_files (char *basedir, const unsigned char *buffer, size_t bytes,
     }
   return CL_SUCCESS;
 }
-
-typedef struct
-{
-  const unsigned char *next;
-  size_t remaining;
-} binary_cursor;
 
 static const unsigned char *
 consume_bytes (binary_cursor *cursor, size_t count)
@@ -691,11 +712,10 @@ validate_kernel_record (binary_cursor metadata, uint32_t arginfo_size)
 }
 
 static int
-validate_binary_records (const pocl_binary *header,
-                         const unsigned char *start,
-                         const unsigned char *end, size_t basedir_len)
+validate_binary_records (const pocl_binary *header, binary_cursor payload,
+                         size_t basedir_len, binary_cursor *program_bc)
 {
-  binary_cursor payload = { start, end - start };
+  binary_file_access root_io = { .program_bc = program_bc };
   for (unsigned i = 0; i < header->root_entries; ++i)
     {
       const unsigned char *buffer = consume_bytes (&payload, sizeof (uint64_t));
@@ -703,10 +723,10 @@ validate_binary_records (const pocl_binary *header,
         return 0;
       uint64_t bytes;
       BUFFER_READ (bytes, uint64_t);
-      if (!bytes || bytes > payload.remaining
-          || deserialize_files (NULL, consume_bytes (&payload, bytes), bytes,
-                                basedir_len)
-                 != CL_SUCCESS)
+      if (!bytes || bytes > payload.remaining)
+        return 0;
+      binary_cursor files = { consume_bytes (&payload, bytes), bytes };
+      if (deserialize_files (files, basedir_len, root_io) != CL_SUCCESS)
         return 0;
     }
   const size_t prefix_size = 2 * sizeof (uint64_t) + sizeof (uint32_t);
@@ -727,9 +747,11 @@ validate_binary_records (const pocl_binary *header,
       size_t metadata_size = record_size - prefix_size - files_size;
       binary_cursor metadata
           = { consume_bytes (&payload, metadata_size), metadata_size };
+      binary_cursor files
+          = { consume_bytes (&payload, files_size), files_size };
       if (!validate_kernel_record (metadata, args_size)
-          || deserialize_files (NULL, consume_bytes (&payload, files_size),
-                                files_size, basedir_len) != CL_SUCCESS)
+          || deserialize_files (files, basedir_len, (binary_file_access){ 0 })
+                 != CL_SUCCESS)
         return 0;
     }
   return payload.remaining == 0;
@@ -843,13 +865,16 @@ pocl_binary_deserialize_kernel_from_buffer (unsigned char **cursor,
   *cursor += kernel->struct_size;
   if (meta)
     return decode_kernel_metadata (buffer, kernel, meta);
-  return deserialize_files (basedir, *cursor - kernel->binaries_size,
-                            kernel->binaries_size, strlen (basedir));
+  binary_cursor files
+      = { *cursor - kernel->binaries_size, kernel->binaries_size };
+  return deserialize_files (files, strlen (basedir),
+                            (binary_file_access){ .basedir = basedir });
 }
 
 /***********************************************************/
 
-static const char* DEFAULT_ENTRIES[] = { "/program.bc", "/" POCL_GVAR_INIT_KERNEL_NAME };
+static const char *DEFAULT_ENTRIES[]
+    = { program_bc_entry, "/" POCL_GVAR_INIT_KERNEL_NAME };
 static const unsigned NUM_DEFAULT_ENTRIES = 2;
 
 cl_int
@@ -969,14 +994,22 @@ pocl_binary_deserialize(cl_program program, unsigned device_i)
   pocl_cache_program_path (basedir, program, device_i);
   size_t basedir_len = strlen (basedir);
 
-  if (!validate_binary_records (&b, buffer, binary + sizeof_buffer, basedir_len))
+  binary_cursor payload = { buffer, binary + sizeof_buffer - buffer };
+  binary_cursor program_bc = { 0 };
+  cl_bool linkable = state->input_type == CL_PROGRAM_BINARY_TYPE_COMPILED_OBJECT
+                     || state->input_type == CL_PROGRAM_BINARY_TYPE_LIBRARY;
+  if (!validate_binary_records (&b, payload, basedir_len,
+                                linkable ? &program_bc : NULL)
+      || (linkable && !program_bc.next))
     return CL_INVALID_BINARY;
 
   for (i = 0; i < b.root_entries; ++i)
     {
       uint64_t bytes;
       BUFFER_READ (bytes, uint64_t);
-      cl_int err = deserialize_files (basedir, buffer, bytes, basedir_len);
+      cl_int err = deserialize_files ((binary_cursor){ buffer, bytes },
+                                      basedir_len,
+                                      (binary_file_access){ .basedir = basedir });
       if (err != CL_SUCCESS)
         return err;
       buffer += bytes;
@@ -989,6 +1022,16 @@ pocl_binary_deserialize(cl_program program, unsigned device_i)
           &buffer, &k, NULL, basedir);
       if (err != CL_SUCCESS)
         return err;
+    }
+  if (linkable)
+    {
+      /* Link from the supplied bytes even when the cache already has a file
+         for this container's build hash. */
+      program->binaries[device_i] = malloc (program_bc.remaining);
+      if (!program->binaries[device_i])
+        return CL_OUT_OF_HOST_MEMORY;
+      memcpy (program->binaries[device_i], program_bc.next, program_bc.remaining);
+      program->binary_sizes[device_i] = program_bc.remaining;
     }
   return CL_SUCCESS;
 
@@ -1079,8 +1122,8 @@ pocl_binary_get_kernels_metadata (cl_program program, unsigned device_i)
           return errcode;
         }
 
-      km->num_locals = k.num_locals;
-      km->local_sizes = k.local_sizes;
+      km->layout.num_locals = k.num_locals;
+      km->layout.local_sizes = k.local_sizes;
       km->attributes = k.attributes;
       km->has_arg_metadata = k.has_arg_metadata;
       km->name = k.kernel_name;
@@ -1133,12 +1176,12 @@ pocl_binary_get_kernels_metadata (cl_program program, unsigned device_i)
         }
 
       if (k.flags & POCL_KERNEL_HAS_REQD_SUBG_SIZE)
-        km->reqd_sub_group_size = k.reqd_sub_group_size;
+        km->layout.reqd_sub_group_size = k.reqd_sub_group_size;
 
       unsigned l;
       for (l = 0; l < OPENCL_MAX_DIMENSION; l++)
         {
-          km->reqd_wg_size[l] = k.reqd_wg_size[l];
+          km->layout.reqd_wg_size[l] = k.reqd_wg_size[l];
         }
     }
 

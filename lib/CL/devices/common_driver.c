@@ -36,6 +36,7 @@
 #include "pocl_cache.h"
 #include "pocl_file_util.h"
 #include "pocl_util.h"
+#include "pocl_shared.h"
 
 #include "pocl_workgroup_func.h"
 
@@ -53,18 +54,7 @@
 #define APPEND_TO_BUILD_LOG_RET(err, ...)                                     \
   do                                                                          \
     {                                                                         \
-      char temp[1024];                                                        \
-      int written = snprintf (temp, 1024, __VA_ARGS__);                       \
-      if (written > 0)                                                        \
-        {                                                                     \
-          size_t l = strlen (program->build_log[device_i]);                   \
-          size_t newl = l + (size_t)written;                                  \
-          char *newp = realloc (program->build_log[device_i], newl + 1);      \
-          assert (newp);                                                      \
-          memcpy (newp + l, temp, (size_t)written);                           \
-          newp[newl] = 0;                                                     \
-          program->build_log[device_i] = newp;                                \
-        }                                                                     \
+      pocl_append_to_build_log (program, device_i, __VA_ARGS__);               \
       POCL_RETURN_ERROR (err, __VA_ARGS__);                                   \
     }                                                                         \
   while (0)
@@ -777,7 +767,7 @@ pocl_driver_build_binary (cl_program program, cl_uint device_i,
         POCL_MSG_WARN ("pocl-binary for this device doesn't contain "
                        "program.bc - you won't be able to rebuild it\n");
       else
-        pocl_llvm_read_program_llvm_irs (program, device_i, NULL);
+        return pocl_llvm_read_program_llvm_irs (program, device_i, NULL);
     }
   else /* has program->binaries or SPIR-V, but not poclbinary */
     {
@@ -786,7 +776,7 @@ pocl_driver_build_binary (cl_program program, cl_uint device_i,
                                                link_builtin_lib, spir_build);
       if (err != CL_SUCCESS)
         return err;
-      pocl_llvm_read_program_llvm_irs (program, device_i, NULL);
+      return pocl_llvm_read_program_llvm_irs (program, device_i, NULL);
     }
   return CL_SUCCESS;
 #else
@@ -798,53 +788,78 @@ pocl_driver_build_binary (cl_program program, cl_uint device_i,
 #endif
 }
 
+#ifdef ENABLE_LLVM
+typedef struct
+{
+  unsigned char *binary;
+  size_t size;
+  void *ir;
+} linkable_program;
+
+static cl_int
+load_linkable_program (cl_program input, cl_device_id device,
+                       linkable_program *output)
+{
+  cl_uint slot = pocl_program_device_index (input, device);
+  if (slot == CL_UINT_MAX)
+    return CL_INVALID_DEVICE;
+
+  cl_int status = CL_INVALID_BINARY;
+  POCL_LOCK_OBJ (input);
+  if (input->binaries[slot] && input->binary_sizes[slot])
+    {
+      status = pocl_llvm_read_program_llvm_irs (input, slot, NULL);
+      if (status == CL_SUCCESS && input->llvm_irs[slot])
+        *output = (linkable_program){ input->binaries[slot],
+                                      input->binary_sizes[slot],
+                                      input->llvm_irs[slot] };
+      else
+        status = CL_BUILD_PROGRAM_FAILURE;
+    }
+  POCL_UNLOCK_OBJ (input);
+  return status;
+}
+#endif
+
 int
 pocl_driver_link_program (cl_program program, cl_uint device_i,
                           cl_uint num_input_programs,
                           const cl_program *input_programs, int create_library)
 {
-  assert (program->devices[device_i]->linker_available == CL_TRUE);
+  cl_device_id device = program->devices[device_i];
+  if (!device->linker_available)
+    APPEND_TO_BUILD_LOG_RET (CL_LINKER_NOT_AVAILABLE,
+                             "Linker is unavailable for this device\n");
 
 #ifdef ENABLE_LLVM
-  cl_device_id device = program->devices[device_i];
-  /* just link binaries. */
-  unsigned char **cur_device_binaries = (unsigned char **)alloca (
-      num_input_programs * sizeof (unsigned char *));
-  size_t *cur_device_binary_sizes
-      = (size_t *)alloca (num_input_programs * sizeof (size_t));
-  void **cur_device_llvm_irs
-      = (void **)alloca (num_input_programs * sizeof (void *));
+  unsigned char **binaries = alloca (num_input_programs * sizeof (*binaries));
+  size_t *sizes = alloca (num_input_programs * sizeof (*sizes));
+  void **irs = alloca (num_input_programs * sizeof (*irs));
 
-  cl_uint i;
-  for (i = 0; i < num_input_programs; i++)
+  for (cl_uint i = 0; i < num_input_programs; ++i)
     {
-      cl_uint slot = pocl_program_device_index (input_programs[i], device);
-      assert (slot != CL_UINT_MAX);
-      POCL_LOCK_OBJ (input_programs[i]);
-
-      cur_device_binaries[i] = input_programs[i]->binaries[slot];
-      assert (cur_device_binaries[i]);
-      cur_device_binary_sizes[i] = input_programs[i]->binary_sizes[slot];
-      assert (cur_device_binary_sizes[i] > 0);
-
-      pocl_llvm_read_program_llvm_irs (input_programs[i], slot, NULL);
-
-      cur_device_llvm_irs[i] = input_programs[i]->llvm_irs[slot];
-      assert (cur_device_llvm_irs[i]);
-      POCL_UNLOCK_OBJ (input_programs[i]);
+      linkable_program input;
+      cl_int status = load_linkable_program (input_programs[i], device, &input);
+      if (status != CL_SUCCESS)
+        APPEND_TO_BUILD_LOG_RET (
+            CL_LINK_PROGRAM_FAILURE, "Link input %u: %s\n", i,
+            status == CL_BUILD_PROGRAM_FAILURE
+                ? "could not load LLVM IR from program.bc"
+                : "no linkable program.bc for this device");
+      binaries[i] = input.binary;
+      sizes[i] = input.size;
+      irs[i] = input.ir;
     }
 
-  int err = pocl_llvm_link_program (
-      program, device_i, num_input_programs, cur_device_binaries,
-      cur_device_binary_sizes, cur_device_llvm_irs, !create_library, CL_TRUE);
-
-  POCL_RETURN_ERROR_ON ((err != CL_SUCCESS), CL_LINK_PROGRAM_FAILURE,
-                        "Linking of program failed\n");
+  int err = pocl_llvm_link_program (program, device_i, num_input_programs,
+                                    binaries, sizes, irs, !create_library,
+                                    CL_TRUE);
+  if (err != CL_SUCCESS)
+    APPEND_TO_BUILD_LOG_RET (CL_LINK_PROGRAM_FAILURE, "Linking of program failed\n");
   return CL_SUCCESS;
 #else
-  POCL_RETURN_ERROR (CL_BUILD_PROGRAM_FAILURE,
-                     "This device requires LLVM to link binaries\n");
-
+  APPEND_TO_BUILD_LOG_RET (CL_LINK_PROGRAM_FAILURE,
+                           "This device requires LLVM to link binaries\n");
 #endif
 }
 
@@ -868,28 +883,27 @@ pocl_driver_setup_metadata (cl_device_id device, cl_program program,
 #ifdef ENABLE_LLVM
 #ifdef ENABLE_MLIR
   unsigned num_kernels = poclMlirGetKernelCount (program, program_device_i);
-  if (num_kernels)
-    {
-      program->num_kernels = num_kernels;
-      program->kernel_meta = (pocl_kernel_metadata_t *)calloc (
-        program->num_kernels, sizeof (pocl_kernel_metadata_t));
-      poclMlirGetKernelsMetadata (program, program_device_i);
-    }
-  return 1;
 #else
+  if (!program->llvm_irs[program_device_i])
+    return CL_INVALID_PROGRAM_EXECUTABLE;
   unsigned num_kernels
       = pocl_llvm_get_kernel_count (program, program_device_i);
-
-  /* TODO zero kernels in program case */
-  if (num_kernels)
-    {
-      program->num_kernels = num_kernels;
-      program->kernel_meta
-          = calloc (program->num_kernels, sizeof (pocl_kernel_metadata_t));
-      pocl_llvm_get_kernels_metadata (program, program_device_i);
-    }
-  return 1;
 #endif
+  if (!num_kernels)
+    return 1;
+
+  program->kernel_meta = calloc (num_kernels, sizeof (pocl_kernel_metadata_t));
+  if (!program->kernel_meta)
+    return CL_OUT_OF_HOST_MEMORY;
+  program->num_kernels = num_kernels;
+#ifdef ENABLE_MLIR
+  poclMlirGetKernelsMetadata (program, program_device_i);
+#else
+  int err = pocl_llvm_get_kernels_metadata (program, program_device_i);
+  if (err != CL_SUCCESS)
+    return err;
+#endif
+  return 1;
 #else
   return 0;
 #endif
@@ -968,15 +982,17 @@ pocl_driver_build_poclbinary (cl_program program, cl_uint device_i)
       fake_k.name = fake_k.meta->name;
       cmd.command.run.hash = fake_k.meta->build_hash[device_i];
 
+      const size_t *required
+          = pocl_kernel_layout (kernel->meta, device_i)->reqd_wg_size;
       size_t local_x = 0, local_y = 0, local_z = 0;
 
-      if (kernel->meta->reqd_wg_size[0] > 0
-          && kernel->meta->reqd_wg_size[1] > 0
-          && kernel->meta->reqd_wg_size[2] > 0)
+      if (required[0] > 0
+          && required[1] > 0
+          && required[2] > 0)
         {
-          local_x = kernel->meta->reqd_wg_size[0];
-          local_y = kernel->meta->reqd_wg_size[1];
-          local_z = kernel->meta->reqd_wg_size[2];
+          local_x = required[0];
+          local_y = required[1];
+          local_z = required[2];
         }
 
       cmd.command.run.pc.local_size[0] = local_x;

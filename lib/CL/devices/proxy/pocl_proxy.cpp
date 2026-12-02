@@ -818,9 +818,9 @@ static int get_kernel_info(pocl_kernel_metadata_t *meta, cl_device_id device,
                                   sizeof (cl_ulong), &local_mem_size, NULL);
   assert (err == CL_SUCCESS);
 
-  meta->num_locals = 1;
-  meta->local_sizes = (size_t *)calloc (1, sizeof (size_t));
-  meta->local_sizes[0] = local_mem_size;
+  meta->layout.num_locals = 1;
+  meta->layout.local_sizes = (size_t *)calloc (1, sizeof (size_t));
+  meta->layout.local_sizes[0] = local_mem_size;
 
   size_t reqd_wg_size[3];
   err = clGetKernelWorkGroupInfo (kernel, device,
@@ -828,9 +828,9 @@ static int get_kernel_info(pocl_kernel_metadata_t *meta, cl_device_id device,
                                   sizeof (reqd_wg_size), &reqd_wg_size, NULL);
   assert (err == CL_SUCCESS);
 
-  meta->reqd_wg_size[0] = reqd_wg_size[0];
-  meta->reqd_wg_size[1] = reqd_wg_size[1];
-  meta->reqd_wg_size[2] = reqd_wg_size[2];
+  meta->layout.reqd_wg_size[0] = reqd_wg_size[0];
+  meta->layout.reqd_wg_size[1] = reqd_wg_size[1];
+  meta->layout.reqd_wg_size[2] = reqd_wg_size[2];
   return CL_SUCCESS;
 }
 

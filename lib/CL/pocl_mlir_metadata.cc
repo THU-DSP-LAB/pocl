@@ -75,7 +75,7 @@ int poclMlirGetKernelsMetadata(cl_program Program, unsigned DeviceI) {
       Meta->data = (void **)calloc(Program->num_devices, sizeof(void *));
       Meta->num_args = FuncOp.getFunctionBody().getNumArguments();
       Meta->name = strdup(FuncOp.getName().str().c_str());
-      Meta->num_locals = 0;
+      Meta->layout.num_locals = 0;
       Meta->has_arg_metadata = 0;
       Meta->arg_info = (struct pocl_argument_info *)calloc(
           Meta->num_args, sizeof(struct pocl_argument_info));

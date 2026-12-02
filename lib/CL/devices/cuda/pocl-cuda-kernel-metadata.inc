@@ -9,16 +9,16 @@ pocl_cuda_compile_kernel (_cl_command_node *cmd,
 }
 
 static cl_int
-pocl_cuda_load_kernel_alignments (const pocl_kernel_metadata_t *meta,
+pocl_cuda_load_kernel_alignments (const pocl_cuda_local_layout_input *input,
                                   const pocl_cuda_program_data_t *pdata,
                                   pocl_cuda_kernel_data_t *kdata)
 {
-  size_t count = pocl_cuda_local_abi_count (meta);
+  size_t count = pocl_cuda_local_abi_count (input->meta, input->device_i);
   kdata->alignments = calloc (count ? count : 1, sizeof (size_t));
   if (!kdata->alignments)
     return CL_OUT_OF_HOST_MEMORY;
   const pocl_cuda_alignment_query_t query = {
-    .kernel_name = meta->name, .alignments = kdata->alignments,
+    .kernel_name = input->meta->name, .alignments = kdata->alignments,
     .alignment_map = pdata->align_map_offsets, .num_alignments = count
   };
   if (pocl_cuda_get_ptr_arg_alignment (&query))
@@ -71,7 +71,7 @@ pocl_cuda_create_kernel_data (cl_program program, cl_kernel kernel,
 {
   pocl_kernel_metadata_t *meta = kernel->meta;
   const pocl_cuda_local_layout_input metadata_input = {
-    meta, kernel->dyn_arguments, NULL, 0
+    meta, kernel->dyn_arguments, NULL, 0, device_i
   };
   if (pocl_cuda_validate_local_layout (&metadata_input) != CL_SUCCESS)
     return CL_INVALID_KERNEL;
@@ -101,7 +101,7 @@ pocl_cuda_create_kernel_data (cl_program program, cl_kernel kernel,
       free (kdata);
       return CL_OUT_OF_HOST_MEMORY;
     }
-  result = pocl_cuda_load_kernel_alignments (meta, pdata, kdata);
+  result = pocl_cuda_load_kernel_alignments (&metadata_input, pdata, kdata);
   if (result != CL_SUCCESS)
     {
       free (kdata);

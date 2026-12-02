@@ -111,7 +111,8 @@ pocl_cuda_launch (const pocl_cuda_launch_inputs *input)
     return CL_SUCCESS;
   const pocl_cuda_argument_context context = {
     run, input->device, input->stream, target, pocl_cuda_copy_constant_normal,
-    run->kernel->program->num_builtin_kernels > 0
+    run->kernel->program->num_builtin_kernels > 0,
+    input->command->program_device_i
   };
   const pocl_cuda_local_layout_input layout = pocl_cuda_require_launch_layout (&context);
   const size_t count = layout.alignment_count;

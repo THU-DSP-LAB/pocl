@@ -189,8 +189,8 @@ static void test_array_properties (void)
   size_t_3 value = { { 0, 0, 0 } };
   size_t bytes = 0;
   const pocl_kernel_wg_output output = { sizeof (value), &value, &bytes };
-  f.meta.reqd_wg_size[0] = 4; f.meta.reqd_wg_size[1] = 8;
-  f.meta.reqd_wg_size[2] = 2;
+  f.meta.layout.reqd_wg_size[0] = 4; f.meta.layout.reqd_wg_size[1] = 8;
+  f.meta.layout.reqd_wg_size[2] = 2;
   require (query (&f, CL_KERNEL_COMPILE_WORK_GROUP_SIZE, &output) == CL_SUCCESS,
            "compile group query");
   require (value.size[0] == 4, "compile x");

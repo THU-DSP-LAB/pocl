@@ -25,8 +25,8 @@ static void test_padding_and_automatic (void)
   size_t alignments[] = { 4, 4, 1, 8, 4 };
   size_t automatic = 28;
   pocl_kernel_metadata_t meta = { .num_args = 4, .arg_info = info,
-    .num_locals = 1, .local_sizes = &automatic };
-  pocl_cuda_local_layout_input input = { &meta, args, alignments, 5 };
+    .layout = { .num_locals = 1, .local_sizes = &automatic } };
+  pocl_cuda_local_layout_input input = { &meta, args, alignments, 5, 0 };
   unsigned bytes = 777, offsets[5] = { 99, 99, 99, 99, 99 };
   require (pocl_cuda_plan_local_layout (&input, offsets, &bytes) == CL_SUCCESS,
            "valid mixed local layout rejected");
@@ -34,7 +34,7 @@ static void test_padding_and_automatic (void)
            "explicit or automatic padding/offset wrong");
   require (offsets[0] == 99 && offsets[1] == 99 && meta.num_args == 4,
            "layout touched global args or user arg count");
-  meta.num_locals = 0; input.alignment_count = 4;
+  meta.layout.num_locals = 0; input.alignment_count = 4;
   require (pocl_cuda_plan_local_layout (&input, offsets, &bytes) == CL_SUCCESS,
            "explicit-only layout rejected");
   require (bytes == 528, "13+512 must include three alignment bytes");
@@ -76,7 +76,7 @@ static void test_zero_and_static_automatic (void)
   void *data[] = { &kdata };
   cl_ulong base = 0, value = 777;
   pocl_kernel_metadata_t meta = { .data = data, .local_mem_size = &base,
-    .num_locals = 1, .local_sizes = &automatic };
+    .layout = { .num_locals = 1, .local_sizes = &automatic } };
   struct _cl_kernel kernel = { .meta = &meta };
   require (pocl_cuda_get_kernel_local_mem_size (&kernel, 0, &value) == CL_SUCCESS
            && value == 0, "legal zero resource rejected");
@@ -92,7 +92,7 @@ static void test_invalid_layout (void)
   pocl_argument args = { .size = 13 };
   size_t alignment = 8;
   pocl_kernel_metadata_t meta = { .num_args = 1, .arg_info = &info };
-  pocl_cuda_local_layout_input input = { &meta, &args, &alignment, 1 };
+  pocl_cuda_local_layout_input input = { &meta, &args, &alignment, 1, 0 };
   unsigned value = 777;
   input.alignment_count = 2;
   require (pocl_cuda_plan_local_layout (&input, NULL, &value) == CL_INVALID_KERNEL
@@ -103,10 +103,10 @@ static void test_invalid_layout (void)
   alignment = 3;
   require (pocl_cuda_plan_local_layout (&input, NULL, &value) == CL_INVALID_KERNEL,
            "non-power-of-two alignment accepted");
-  alignment = 8; meta.num_locals = 1; input.alignment_count = 2;
+  alignment = 8; meta.layout.num_locals = 1; input.alignment_count = 2;
   require (pocl_cuda_plan_local_layout (&input, NULL, &value) == CL_INVALID_KERNEL,
            "missing automatic sizes accepted");
-  meta.num_locals = 0; input.alignment_count = 1; meta.arg_info = NULL;
+  meta.layout.num_locals = 0; input.alignment_count = 1; meta.arg_info = NULL;
   require (pocl_cuda_plan_local_layout (&input, NULL, &value) == CL_INVALID_KERNEL,
            "missing argument metadata accepted");
   require (value == 777, "failed layout changed byte count");
@@ -119,7 +119,7 @@ static void test_overflow (void)
   pocl_argument args = { .size = SIZE_MAX };
   size_t alignment = 8;
   pocl_kernel_metadata_t meta = { .num_args = 1, .arg_info = &info };
-  pocl_cuda_local_layout_input input = { &meta, &args, &alignment, 1 };
+  pocl_cuda_local_layout_input input = { &meta, &args, &alignment, 1, 0 };
   unsigned value = 777;
   require (pocl_cuda_plan_local_layout (&input, NULL, &value) == CL_OUT_OF_RESOURCES
            && value == 777, "dynamic size overflow wrapped or published");

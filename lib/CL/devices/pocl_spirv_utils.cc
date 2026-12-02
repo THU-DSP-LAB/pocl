@@ -36,8 +36,8 @@ void mapToPoCLMetadata(OCLFuncInfo *funcInfo, const std::string& kernelName,
   kernelMetadata->num_args = funcInfo->ArgTypeInfo.size();
   kernelMetadata->name = strdup(kernelName.c_str());
 
-  kernelMetadata->num_locals = 0;
-  kernelMetadata->local_sizes = nullptr;
+  kernelMetadata->layout.num_locals = 0;
+  kernelMetadata->layout.local_sizes = nullptr;
 
   kernelMetadata->max_subgroups = (size_t *)calloc(numDevices, sizeof(size_t));
   kernelMetadata->compile_subgroups =

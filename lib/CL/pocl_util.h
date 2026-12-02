@@ -346,7 +346,9 @@ POCL_EXPORT
 const char *
 pocl_command_to_str (cl_command_type cmd);
 
-void pocl_free_kernel_metadata (cl_program program, unsigned kernel_i);
+void pocl_clear_kernel_device_signature (pocl_kernel_metadata_t *meta,
+                                         unsigned slot);
+void pocl_free_kernel_metadata (cl_program program, pocl_kernel_metadata_t *meta);
 
 POCL_EXPORT
 int pocl_svm_check_pointer (cl_context context, const void *svm_ptr,

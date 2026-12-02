@@ -2314,10 +2314,10 @@ parse_new_kernel (pocl_kernel_metadata_t *p, char *line)
 
   p->name = strdup (token);
   p->num_args = 0;
-  p->num_locals = 0;
-  p->local_sizes = NULL;
+  p->layout.num_locals = 0;
+  p->layout.local_sizes = NULL;
   p->attributes = NULL;
-  p->reqd_wg_size[0] = p->reqd_wg_size[1] = p->reqd_wg_size[2] = 0;
+  p->layout.reqd_wg_size[0] = p->layout.reqd_wg_size[1] = p->layout.reqd_wg_size[2] = 0;
   p->has_arg_metadata
       = POCL_HAS_KERNEL_ARG_ADDRESS_QUALIFIER | POCL_HAS_KERNEL_ARG_NAME;
   p->arg_info = calloc (MAX_ARGS, sizeof (pocl_argument_info));
@@ -3961,7 +3961,8 @@ pocl_vulkan_setup_kernel_arguments (
     }
 
   /* static locals are taken care of in clspv. */
-  assert (kernel->meta->num_locals == 0);
+  assert (pocl_kernel_layout (kernel->meta, dev_i)->num_locals
+          == 0);
 
   spec_info->mapEntryCount = spec_entries;
   spec_info->pMapEntries = (spec_entries > 0) ? entries : NULL;

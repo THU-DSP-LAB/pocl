@@ -270,7 +270,8 @@ work_group_scheduler (kernel_run_command *k,
 {
   pocl_kernel_metadata_t *meta = k->kernel->meta;
 
-  const size_t num_args = meta->num_args + meta->num_locals + 1;
+  const size_t num_args = meta->num_args
+      + pocl_kernel_layout (meta, k->cmd->program_device_i)->num_locals + 1;
   void *arguments = alloca (sizeof (void *) * num_args);
   void *arguments2 = alloca (sizeof (void *) * num_args);
   struct pocl_context pc;
@@ -355,7 +356,8 @@ work_group_scheduler (kernel_run_command *k,
   omp_set_num_threads(k->device->max_compute_units);
 #pragma omp parallel
   {
-    const size_t num_args = meta->num_args + meta->num_locals + 1;
+    const size_t num_args = meta->num_args
+      + pocl_kernel_layout (meta, k->cmd->program_device_i)->num_locals + 1;
     void *arguments = alloca (sizeof (void *) * num_args);
     void *arguments2 = alloca (sizeof (void *) * num_args);
     struct pocl_context pc;

@@ -88,7 +88,7 @@ CL_API_ENTRY cl_int CL_API_ENTRY POname (clGetKernelSubGroupInfo) (
     {
     /************ these are NOT dependent on NDRANGE ***********************/
     case CL_KERNEL_MAX_NUM_SUB_GROUPS:
-      if (kernel->meta->max_subgroups)
+      if (kernel->meta->max_subgroups && kernel->meta->max_subgroups[dev_i])
         POCL_RETURN_GETINFO (size_t, kernel->meta->max_subgroups[dev_i]);
       else
         POCL_RETURN_GETINFO (size_t, realdev->max_num_sub_groups);
@@ -101,7 +101,8 @@ CL_API_ENTRY cl_int CL_API_ENTRY POname (clGetKernelSubGroupInfo) (
 
     case CL_KERNEL_COMPILE_SUB_GROUP_SIZE_INTEL:
       /* Returns 0 if the intel_reqd_sub_group_size attribute is not set. */
-      POCL_RETURN_GETINFO (size_t, kernel->meta->reqd_sub_group_size);
+      POCL_RETURN_GETINFO (
+          size_t, pocl_kernel_layout (kernel->meta, dev_i)->reqd_sub_group_size);
 
     default:
       POCL_RETURN_ERROR_ON ((realdev->ops->get_subgroup_info_ext == NULL),

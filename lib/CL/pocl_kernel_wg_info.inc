@@ -109,20 +109,13 @@ pocl_kernel_wg_maximum (const pocl_kernel_wg_context *context)
   return context->request->device_maximum (context->device, context->request->output);
 }
 
-static void
-pocl_kernel_wg_log_compiled (const pocl_kernel_metadata_t *meta)
-{
-  POCL_MSG_PRINT_GENERAL ("### reqd wg sizes %zu %zu %zu\n",
-                          meta->reqd_wg_size[0], meta->reqd_wg_size[1],
-                          meta->reqd_wg_size[2]);
-}
-
 static cl_int
 pocl_kernel_wg_compiled (const pocl_kernel_wg_context *context)
 {
   const pocl_kernel_metadata_t *meta = context->request->kernel->meta;
-  pocl_kernel_wg_log_compiled (meta);
-  return pocl_kernel_wg_write (context->request->output, meta->reqd_wg_size,
+  const size_t *required
+      = pocl_kernel_layout (meta, context->device_i)->reqd_wg_size;
+  return pocl_kernel_wg_write (context->request->output, required,
                                sizeof (size_t_3));
 }
 
@@ -143,6 +136,13 @@ pocl_kernel_wg_generic_local (cl_kernel kernel, unsigned device_i)
   cl_ulong total = 0;
   if (kernel->meta->local_mem_size)
     total = kernel->meta->local_mem_size[device_i];
+  else
+    {
+      const pocl_kernel_device_layout *layout
+          = pocl_kernel_layout (kernel->meta, device_i);
+      for (cl_uint i = 0; i < layout->num_locals; ++i)
+        total += layout->local_sizes[i];
+    }
   for (unsigned i = 0; i < kernel->meta->num_args; ++i)
     {
       const struct pocl_argument_info *info = &kernel->meta->arg_info[i];

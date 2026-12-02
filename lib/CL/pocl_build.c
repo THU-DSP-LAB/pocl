@@ -128,8 +128,8 @@ static const char cl_parameters_not_yet_supported_by_clang[]
     }                                                                         \
   while (0)
 
-static void
-append_to_build_log (cl_program program, unsigned device_i, const char *format,
+void
+pocl_append_to_build_log (cl_program program, unsigned device_i, const char *format,
                      ...)
 {
   char temp[4096];
@@ -157,7 +157,7 @@ append_to_build_log (cl_program program, unsigned device_i, const char *format,
 #define APPEND_TO_BUILD_LOG_GOTO(err, ...)                                    \
   do                                                                          \
     {                                                                         \
-      append_to_build_log (program, device_i, __VA_ARGS__);                   \
+      pocl_append_to_build_log (program, device_i, __VA_ARGS__);              \
       if (err == CL_COMPILE_PROGRAM_FAILURE)                                  \
         POCL_MSG_ERR2 ("CL_COMPILE_PROGRAM_FAILURE", __VA_ARGS__);            \
       if (err == CL_BUILD_PROGRAM_FAILURE)                                    \
@@ -435,27 +435,12 @@ pocl_calculate_kernel_hash (cl_program program, unsigned kernel_i,
 }
 
 static void
-free_meta (cl_program program)
-{
-  size_t i;
-
-  if (program->kernel_meta)
-    {
-      for (i = 0; i < program->num_kernels; i++)
-        {
-          pocl_kernel_metadata_t *meta = &program->kernel_meta[i];
-          if (meta->builtin_kernel_id)
-            continue;
-          pocl_free_kernel_metadata (program, i);
-        }
-      POCL_MEM_FREE (program->kernel_meta);
-    }
-}
-
-static void
 clear_kernel_metadata (cl_program program)
 {
-  free_meta (program);
+  if (program->kernel_meta)
+    for (size_t i = 0; i < program->num_kernels; ++i)
+      pocl_free_kernel_metadata (program, &program->kernel_meta[i]);
+  POCL_MEM_FREE (program->kernel_meta);
   program->num_kernels = 0;
 }
 
@@ -468,6 +453,8 @@ reset_device_build (cl_program program, cl_uint i)
       && (state->status != CL_BUILD_NONE || program->data[i]
           || program->llvm_irs[i]))
     device->ops->free_program (device, program, i);
+  for (size_t k = 0; k < program->num_kernels; ++k)
+    pocl_clear_kernel_device_signature (&program->kernel_meta[k], i);
   POCL_MEM_FREE (program->build_log[i]);
   POCL_MEM_FREE (state->options);
   POCL_MEM_FREE (state->effective_options);
@@ -486,99 +473,7 @@ reset_device_build (cl_program program, cl_uint i)
     }
 }
 
-static int
-setup_kernel_metadata (cl_program program)
-{
-  size_t i, j;
-  cl_uint device_i;
-  assert (program->kernel_meta == NULL);
-  assert (program->num_kernels == 0);
-  int setup_successful = 0;
-
-  /* Get the kernel metadata, either from pocl binaries or device drivers */
-  for (device_i = 0; device_i < program->num_devices; device_i++)
-    {
-      if (!pocl_program_device_executable (program, device_i))
-        continue;
-      cl_device_id device = program->devices[device_i];
-      if (program->pocl_binaries[device_i])
-        {
-          program->num_kernels
-              = pocl_binary_get_kernel_count (program, device_i);
-          if (program->num_kernels)
-            {
-              program->kernel_meta = (pocl_kernel_metadata_t *)calloc (
-                  program->num_kernels, sizeof (pocl_kernel_metadata_t));
-              if (!program->kernel_meta)
-                return CL_OUT_OF_HOST_MEMORY;
-              cl_int err = pocl_binary_get_kernels_metadata (program, device_i);
-              if (err != CL_SUCCESS)
-                return err;
-            }
-          setup_successful = 1;
-          break;
-        }
-      else
-        {
-          if (device->ops->setup_metadata
-              && device->ops->setup_metadata (device, program, device_i))
-            {
-              setup_successful = 1;
-              break;
-            }
-        }
-    }
-
-  POCL_RETURN_ERROR_ON (
-      (setup_successful == 0), CL_INVALID_BINARY,
-      "Could not find kernel metadata in the built program\n");
-
-  const char *options = program->device_state[device_i].effective_options;
-  program->metadata_arg_info_visible
-      = !options || strstr (options, "-cl-kernel-arg-info") != NULL;
-
-  /* DBKs are named by the application. Overwrite the kernel names
-     initialized by the metadata setup code with the requested ones.  */
-  if (program->builtin_kernel_attributes)
-    {
-      for (size_t i = 0; i < program->num_kernels; ++i)
-        {
-          if (program->kernel_meta[i].name)
-            free (program->kernel_meta[i].name);
-          program->kernel_meta[i].name
-              = strdup (program->builtin_kernel_names[i]);
-        }
-    }
-
-  /* calculate argument storage size */
-  for (i = 0; i < program->num_kernels; ++i)
-    {
-      pocl_kernel_metadata_t *kmeta = &program->kernel_meta[i];
-      kmeta->total_argument_storage_size = 0;
-      if (kmeta->num_args > 0)
-        {
-          size_t total = 0;
-          for (j = 0; j < kmeta->num_args; ++j)
-            {
-              /* if one of the arguments have size 0,
-                 the driver couldn't figure it out. In that case,
-                 leave total_argument_storage_size == zero, and use
-                 the old way of setting arguments. */
-              if (kmeta->arg_info[j].type_size == 0)
-                break;
-              unsigned type_size = kmeta->arg_info[j].type_size;
-              size_t alignment = pocl_size_ceil2 (type_size);
-              if (total & (alignment - 1))
-                total = (total | (alignment - 1)) + 1;
-              total += kmeta->arg_info[j].type_size;
-            }
-          if (j >= kmeta->num_args)
-            kmeta->total_argument_storage_size = total;
-        }
-    }
-
-  return CL_SUCCESS;
-}
+#include "pocl_build_kernel_metadata.inc"
 
 static cl_int
 setup_device_kernel_hashes (cl_program program, cl_uint slot)
@@ -950,11 +845,24 @@ fail_device_build (pocl_program_device_state *state)
 }
 
 static cl_int
-finalize_build (cl_program program, const build_targets *targets)
+finalize_build (cl_program program, const build_targets *targets,
+                cl_bool retained_executable)
 {
   cl_int metadata_status = CL_SUCCESS;
-  if (!program->kernel_meta && pocl_program_has_executable (program))
-    metadata_status = setup_kernel_metadata (program);
+  cl_bool have_signature = retained_executable;
+  for (cl_uint i = 0; i < targets->count; ++i)
+    {
+      cl_uint slot = targets->slots[i];
+      if (!pocl_program_device_executable (program, slot))
+        continue;
+      metadata_status = setup_device_kernel_metadata (program, slot,
+                                                      have_signature);
+      if (metadata_status != CL_SUCCESS)
+        break;
+      have_signature = CL_TRUE;
+    }
+  /* No newly built slot can publish an executable with a different kernel
+     interface. A subset build leaves the other executable slots usable. */
   cl_int result = metadata_status;
   for (cl_uint i = 0; i < targets->count; ++i)
     {
@@ -989,7 +897,8 @@ build_selected_devices (cl_program program, const build_targets *targets,
 
   for (cl_uint i = 0; i < targets->count; ++i)
     reset_device_build (program, targets->slots[i]);
-  if (!pocl_program_has_executable (program))
+  cl_bool retained_executable = pocl_program_has_executable (program);
+  if (!retained_executable)
     clear_kernel_metadata (program);
 
   program->main_build_log[0] = 0;
@@ -1042,11 +951,11 @@ build_selected_devices (cl_program program, const build_targets *targets,
             }
         }
       if (program->main_build_log[0])
-        append_to_build_log (program, slot, "%s", program->main_build_log);
+        pocl_append_to_build_log (program, slot, "%s", program->main_build_log);
     }
   if (err == CL_SUCCESS)
     {
-      err = finalize_build (program, targets);
+      err = finalize_build (program, targets, retained_executable);
       if (result == CL_SUCCESS)
         result = !config->compile && err == CL_BUILD_PROGRAM_FAILURE
                      ? CL_LINK_PROGRAM_FAILURE : err;

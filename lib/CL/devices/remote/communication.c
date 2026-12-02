@@ -2813,14 +2813,14 @@ pocl_network_setup_metadata (char *buffer, size_t total_size,
         p[i].num_args = temp_kernel.num_args;
 
         /* because have to return total local size */
-        p[i].num_locals = 1;
-        p[i].local_sizes = calloc (1, sizeof (size_t));
-        p[i].local_sizes[0] = temp_kernel.total_local_size;
+        p[i].layout.num_locals = 1;
+        p[i].layout.local_sizes = calloc (1, sizeof (size_t));
+        p[i].layout.local_sizes[0] = temp_kernel.total_local_size;
         p[i].data = calloc (program->num_devices, sizeof (void *));
         p[i].has_arg_metadata = (-1);
-        p[i].reqd_wg_size[0] = temp_kernel.reqd_wg_size.x;
-        p[i].reqd_wg_size[1] = temp_kernel.reqd_wg_size.y;
-        p[i].reqd_wg_size[2] = temp_kernel.reqd_wg_size.z;
+        p[i].layout.reqd_wg_size[0] = temp_kernel.reqd_wg_size.x;
+        p[i].layout.reqd_wg_size[1] = temp_kernel.reqd_wg_size.y;
+        p[i].layout.reqd_wg_size[2] = temp_kernel.reqd_wg_size.z;
 
         p[i].arg_info = calloc (p[i].num_args, sizeof (pocl_argument_info));
       }

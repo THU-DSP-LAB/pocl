@@ -107,7 +107,7 @@ POname(clReleaseProgram)(cl_program program) CL_API_SUFFIX__VERSION_1_0
       POCL_MEM_FREE(program->build_log);
 
       for (i = 0; i < program->num_kernels; i++)
-        pocl_free_kernel_metadata (program, i);
+        pocl_free_kernel_metadata (program, &program->kernel_meta[i]);
       POCL_MEM_FREE (program->kernel_meta);
 
       POCL_MEM_FREE (program->build_hash);

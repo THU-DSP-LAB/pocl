@@ -456,7 +456,7 @@ static void pocl_tce_write_kernel_descriptor(_cl_command_node *Command,
   content << "__kernel_metadata _" << meta->name << "_md = {" << std::endl
           << "     \"" << meta->name << "\"," << std::endl
           << "     " << meta->num_args << "," << std::endl
-          << "     " << meta->num_locals << "," << std::endl
+          << "     " << pocl_kernel_layout (meta, Command->program_device_i)->num_locals << "," << std::endl
           << "     " << meta->name << "_workgroup_argbuffer" << std::endl
           << " };" << std::endl;
 
@@ -698,9 +698,11 @@ pocl_tce_run(void *data, _cl_command_node* cmd)
     }
 
   /* Allocate the automatic local buffers. */
-  for (i = 0; i < meta->num_locals; ++i)
+  const pocl_kernel_device_layout *layout
+      = pocl_kernel_layout (meta, cmd->program_device_i);
+  for (i = 0; i < layout->num_locals; ++i)
     {
-      size_t s = meta->local_sizes[i];
+      size_t s = layout->local_sizes[i];
       chunk_info_t* local_chunk = pocl_tce_malloc_local (d, s);
       if (local_chunk == NULL)
         POCL_ABORT ("Could not allocate memory for an automatic local argument. Out of local mem?\n");

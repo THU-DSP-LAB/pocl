@@ -127,7 +127,8 @@ pocl_kernel_calc_wg_size (cl_device_id dev, cl_kernel kernel,
       limits.item[i] = dev->max_work_item_sizes[i];
     }
 
-  const size_t *required = kernel->meta->reqd_wg_size;
+  const size_t *required
+      = pocl_kernel_layout (kernel->meta, device_i)->reqd_wg_size;
   cl_bool has_required = required[0] && required[1] && required[2];
   if (local_work_size != NULL)
     memcpy (local, local_work_size, work_dim * sizeof (local[0]));

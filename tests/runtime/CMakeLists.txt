@@ -625,14 +625,30 @@ add_test(NAME "runtime/test_short_program_binaries" COMMAND test_short_program_b
 set_tests_properties("runtime/test_short_program_binaries" PROPERTIES
   ENVIRONMENT "POCL_BUILDING=1" TIMEOUT 60)
 
+if(ENABLE_LLVM)
+  target_compile_definitions(test_short_program_binaries PRIVATE TEST_POCL_CONTAINER)
+  add_executable(test_linkable_program_binaries test_linkable_program_binaries.c)
+  target_link_libraries(test_linkable_program_binaries PRIVATE ${POCLU_LINK_OPTIONS})
+  add_symlink_to_built_opencl_dynlib(test_linkable_program_binaries)
+  add_test(NAME "runtime/test_linkable_program_binaries" COMMAND test_linkable_program_binaries)
+  set_tests_properties("runtime/test_linkable_program_binaries" PROPERTIES
+    ENVIRONMENT "POCL_BUILDING=1" TIMEOUT 60)
+endif()
+
 if(ENABLE_LLVM AND ENABLE_CUDA AND GPIDL_CUDA_FUNCTIONAL_MODEL)
   set(spir_device_slots_bitcode)
-  foreach(value 11 29)
-    set(source "${CMAKE_CURRENT_SOURCE_DIR}/spir_device_slots.cl")
-    set(binary "${CMAKE_CURRENT_BINARY_DIR}/spir_device_slots_${value}.bc")
+  set(source "${CMAKE_CURRENT_SOURCE_DIR}/spir_device_slots.cl")
+  foreach(variant a b mismatch)
+    set(flags -DSLOT_VALUE=11 -DSLOT_WORK_GROUP_SIZE=1)
+    if(variant STREQUAL "b")
+      set(flags -DSLOT_VALUE=29 -DSLOT_WORK_GROUP_SIZE=2)
+    elseif(variant STREQUAL "mismatch")
+      list(APPEND flags -DSLOT_SIGNATURE_MISMATCH)
+    endif()
+    set(binary "${CMAKE_CURRENT_BINARY_DIR}/spir_device_slots_${variant}.bc")
     add_custom_command(OUTPUT "${binary}"
       COMMAND "${HOST_CLANG}" -x cl -target spir64-unknown-unknown -cl-std=CL1.2
-        -DSLOT_VALUE=${value} -emit-llvm -c "${source}" -o "${binary}"
+        ${flags} -emit-llvm -c "${source}" -o "${binary}"
       DEPENDS "${source}" VERBATIM)
     list(APPEND spir_device_slots_bitcode "${binary}")
   endforeach()
@@ -646,5 +662,6 @@ if(ENABLE_LLVM AND ENABLE_CUDA AND GPIDL_CUDA_FUNCTIONAL_MODEL)
     COMMAND test_spir_device_slots ${spir_device_slots_bitcode}
       "${CMAKE_CURRENT_BINARY_DIR}/../compiler_unit/legacy_spir_abi_conflict.bc")
   set_tests_properties("runtime/test_spir_device_slots" PROPERTIES
-    ENVIRONMENT "POCL_DEVICES=cuda;POCL_BUILDING=1" TIMEOUT 180)
+    ENVIRONMENT "POCL_DEVICES=cuda cuda;YANG_GPIDL_DEVICE_COUNT=2;POCL_BUILDING=1"
+    TIMEOUT 180)
 endif()

@@ -1934,21 +1934,29 @@ struct _cl_mem_list_item_t
 
 typedef uint8_t SHA1_digest_t[SHA1_DIGEST_SIZE * 2 + 1];
 
+typedef struct
+{
+  cl_uint num_locals;
+  size_t *local_sizes;
+  size_t reqd_wg_size[OPENCL_MAX_DIMENSION];
+  size_t reqd_sub_group_size;
+  struct pocl_argument_info *arg_info;
+  cl_bitfield has_arg_metadata;
+} pocl_kernel_device_layout;
+
 typedef struct pocl_kernel_metadata_s
 {
   cl_uint num_args;
-  cl_uint num_locals;
-  size_t *local_sizes;
+  /* Extractors fill layout for one device. Multi-device programs move it
+     into device_layouts at that device's associated-program index. */
+  pocl_kernel_device_layout layout;
+  pocl_kernel_device_layout *device_layouts;
   char *name;
   char *attributes;
   struct pocl_argument_info *arg_info;
   cl_bitfield has_arg_metadata;
-  size_t reqd_wg_size[OPENCL_MAX_DIMENSION];
   size_t wg_size_hint[OPENCL_MAX_DIMENSION];
   char vectypehint[16];
-  /* required sub-group size set with the intel_reqd_sub_group_size kernel
-     attribute; 0 if not set */
-  size_t reqd_sub_group_size;
 
   /* if we know the size of _every_ kernel argument, we store
    * the total size here. see struct _cl_kernel on why */
@@ -1986,6 +1994,12 @@ typedef struct pocl_kernel_metadata_s
   /* device-specific METAdata, void* array[program->num_devices] */
   void **data;
 } pocl_kernel_metadata_t;
+
+static inline const pocl_kernel_device_layout *
+pocl_kernel_layout (const pocl_kernel_metadata_t *meta, unsigned device_i)
+{
+  return meta->device_layouts ? &meta->device_layouts[device_i] : &meta->layout;
+}
 
 #define MAIN_PROGRAM_LOG_SIZE 6400
 

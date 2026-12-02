@@ -89,7 +89,7 @@ set_binary_input (cl_program program, cl_uint i, binary_input input)
       err = pocl_binary_deserialize (program, i);
       if (err != CL_SUCCESS)
         return err;
-      if (pocl_exists (path))
+      if (!program->binaries[i] && pocl_exists (path))
         {
           uint64_t size = 0;
           if (pocl_read_file (path, (char **)&program->binaries[i], &size))

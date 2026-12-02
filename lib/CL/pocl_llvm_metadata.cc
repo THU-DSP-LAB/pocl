@@ -518,15 +518,15 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
       }
     }
 
-    meta->num_locals = locals.size();
-    meta->local_sizes = (size_t*)calloc(locals.size(), sizeof(size_t));
+    meta->layout.num_locals = locals.size();
+    meta->layout.local_sizes = (size_t*)calloc(locals.size(), sizeof(size_t));
     size_t total_local_size = 0;
 
     /* Fill up automatic local arguments. */
-    for (unsigned i = 0; i < meta->num_locals; ++i) {
+    for (unsigned i = 0; i < meta->layout.num_locals; ++i) {
       unsigned auto_local_size =
           TD.getTypeAllocSize(locals[i]->getInitializer()->getType());
-      meta->local_sizes[i] = auto_local_size;
+      meta->layout.local_sizes[i] = auto_local_size;
       total_local_size += auto_local_size;
 #ifdef DEBUG_POCL_LLVM_API
       printf("### automatic local %d size %u\n", i, auto_local_size);
@@ -605,7 +605,7 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
     llvm::MDNode *ReqdSGSize =
         KernelFunction->getMetadata("intel_reqd_sub_group_size");
     if (ReqdSGSize != nullptr) {
-      meta->reqd_sub_group_size =
+      meta->layout.reqd_sub_group_size =
           (llvm::cast<ConstantInt>(
                llvm::dyn_cast<ConstantAsMetadata>(ReqdSGSize->getOperand(0))
                    ->getValue()))
@@ -708,19 +708,19 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
     }
 
     if (reqdx || reqdy || reqdz) {
-      meta->reqd_wg_size[0] = reqdx;
-      meta->reqd_wg_size[1] = reqdy;
-      meta->reqd_wg_size[2] = reqdz;
+      meta->layout.reqd_wg_size[0] = reqdx;
+      meta->layout.reqd_wg_size[1] = reqdy;
+      meta->layout.reqd_wg_size[2] = reqdz;
       attrstr << "__attribute__((reqd_work_group_size("
               << reqdx << ", " << reqdy
               << ", " << reqdz << " )))";
     }
 
-    if (meta->reqd_sub_group_size) {
+    if (meta->layout.reqd_sub_group_size) {
       if (attrstr.tellp() > 0)
         attrstr << " ";
       attrstr << "__attribute__((intel_reqd_sub_group_size("
-              << meta->reqd_sub_group_size << ")))";
+              << meta->layout.reqd_sub_group_size << ")))";
     }
 
     if (wghintx || wghinty || wghintz) {
