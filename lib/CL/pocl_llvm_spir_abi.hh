@@ -10,7 +10,6 @@
 
 #include <deque>
 #include <map>
-#include <optional>
 
 namespace pocl::spir_abi {
 
@@ -286,9 +285,38 @@ private:
   std::map<std::string, unsigned> Substitutions;
 };
 
+inline bool sameType(const llvm::Function &A, const llvm::Function &B) {
+  return A.getFunctionType() == B.getFunctionType() && A.getType() == B.getType();
+}
+
 inline bool sameABI(const llvm::Function &A, const llvm::Function &B) {
-  return A.getFunctionType() == B.getFunctionType() &&
-         A.getType() == B.getType() && A.getCallingConv() == B.getCallingConv();
+  return sameType(A, B) && A.getCallingConv() == B.getCallingConv();
+}
+
+inline bool retargetsSpirCallingConvention(const llvm::Function &Source,
+                                           const llvm::Function &Target) {
+  return Source.getCallingConv() == llvm::CallingConv::SPIR_FUNC &&
+         Target.getCallingConv() == llvm::CallingConv::C;
+}
+
+inline void retargetDirectCalls(llvm::Function &Source,
+                                const llvm::Function &Target) {
+  if (!Source.isDeclaration() || !sameType(Source, Target) ||
+      !retargetsSpirCallingConvention(Source, Target))
+    return;
+  // Keep the canonical builtin name for downstream work-item lowering. An
+  // address-taken declaration needs a wrapper to retain its original ABI.
+  if (!llvm::all_of(Source.uses(), [&Source](const llvm::Use &Use) {
+        auto *Call = llvm::dyn_cast<llvm::CallBase>(Use.getUser());
+        return Call && &Call->getCalledOperandUse() == &Use &&
+               !Call->isMustTailCall() &&
+               Call->getFunctionType() == Source.getFunctionType() &&
+               Call->getCallingConv() == llvm::CallingConv::SPIR_FUNC;
+      }))
+    return;
+  for (auto &Use : Source.uses())
+    llvm::cast<llvm::CallBase>(Use.getUser())->setCallingConv(llvm::CallingConv::C);
+  Source.setCallingConv(llvm::CallingConv::C);
 }
 
 inline bool samplerConversion(const Type &Argument, const llvm::Type &Source,
@@ -297,7 +325,7 @@ inline bool samplerConversion(const Type &Argument, const llvm::Type &Source,
          Target.isPointerTy();
 }
 
-inline bool canBridgeSampler(const llvm::Function &Legacy,
+inline bool canBridgeBuiltin(const llvm::Function &Legacy,
                              const llvm::Function &Target,
                              const Parser &Signature) {
   auto *SourceType = Legacy.getFunctionType();
@@ -305,11 +333,14 @@ inline bool canBridgeSampler(const llvm::Function &Legacy,
   if (SourceType->isVarArg() || TargetType->isVarArg() ||
       SourceType->getReturnType() != TargetType->getReturnType() ||
       SourceType->getNumParams() != TargetType->getNumParams() ||
-      SourceType->getNumParams() != Signature.arguments().size() ||
-      Legacy.getCallingConv() != Target.getCallingConv())
+      (SourceType != TargetType &&
+       SourceType->getNumParams() != Signature.arguments().size()) ||
+      Legacy.getAddressSpace() != Target.getAddressSpace())
     return false;
 
-  bool NeedsBridge = false;
+  bool NeedsBridge = retargetsSpirCallingConvention(Legacy, Target);
+  if (Legacy.getCallingConv() != Target.getCallingConv() && !NeedsBridge)
+    return false;
   for (unsigned I = 0; I < SourceType->getNumParams(); ++I) {
     auto *Source = SourceType->getParamType(I);
     auto *Destination = TargetType->getParamType(I);
@@ -322,7 +353,7 @@ inline bool canBridgeSampler(const llvm::Function &Legacy,
   return NeedsBridge;
 }
 
-inline void bridgeSampler(llvm::Function &Legacy, llvm::Function &Target) {
+inline void bridgeBuiltin(llvm::Function &Legacy, llvm::Function &Target) {
   auto &Context = Legacy.getContext();
   llvm::IRBuilder<> Builder(
       llvm::BasicBlock::Create(Context, "entry", &Legacy));
@@ -353,21 +384,12 @@ inline llvm::Function *declareTarget(llvm::Function &Legacy,
                                      const llvm::Function &Builtin) {
   const auto Name = Builtin.getName();
   if (Legacy.getName() == Name)
-    Legacy.setName((Name + ".legacy_sampler").str());
+    Legacy.setName((Name + ".legacy_abi").str());
   auto *Target = llvm::Function::Create(
       Builtin.getFunctionType(), llvm::GlobalValue::ExternalLinkage,
       Builtin.getAddressSpace(), Name, Legacy.getParent());
   Target->setCallingConv(Builtin.getCallingConv());
   return Target;
-}
-
-inline bool validTarget(const llvm::GlobalValue *Existing,
-                        const llvm::Function &Legacy,
-                        const llvm::Function &Builtin) {
-  if (!Existing || Existing == &Legacy)
-    return true;
-  const auto *Target = llvm::dyn_cast<llvm::Function>(Existing);
-  return Target && sameABI(*Target, Builtin);
 }
 
 inline std::string bindDeclaration(llvm::Function &Legacy,
@@ -376,15 +398,29 @@ inline std::string bindDeclaration(llvm::Function &Legacy,
   auto &Module = *Legacy.getParent();
   const auto Name = Builtin.getName();
   auto *Existing = Module.getNamedValue(Name);
+  if (Existing && Existing != &Legacy) {
+    auto *Target = llvm::dyn_cast<llvm::Function>(Existing);
+    if (!Target)
+      return mismatch(Legacy, Name);
+    retargetDirectCalls(*Target, Builtin);
+    if (!sameABI(*Target, Builtin)) {
+      if (!Target->isDeclaration() || !sameType(*Target, Builtin) ||
+          !canBridgeBuiltin(*Target, Builtin, Signature))
+        return mismatch(Legacy, Name);
+      auto *Native = declareTarget(*Target, Builtin);
+      bridgeBuiltin(*Target, *Native);
+      Existing = Native;
+    }
+  }
+  retargetDirectCalls(Legacy, Builtin);
   const bool Compatible = sameABI(Legacy, Builtin);
-  if (!validTarget(Existing, Legacy, Builtin) ||
-      (!Compatible && !canBridgeSampler(Legacy, Builtin, Signature)))
+  if (!Compatible && !canBridgeBuiltin(Legacy, Builtin, Signature))
     return mismatch(Legacy, Name);
   if (!Compatible) {
     auto *Target = Existing && Existing != &Legacy
                        ? llvm::cast<llvm::Function>(Existing)
                        : declareTarget(Legacy, Builtin);
-    bridgeSampler(Legacy, *Target);
+    bridgeBuiltin(Legacy, *Target);
   } else if (!Existing) {
     Legacy.setName(Name);
   } else if (Existing != &Legacy) {

@@ -117,9 +117,68 @@ declare spir_func i64 @_Z10atomic_addPU3AS1Vii(ptr addrspace(1), i32)
   llvm::outs() << "PASS incompatible exact target rejection\n";
 }
 
+static void testWorkItemCallingConventions() {
+  llvm::LLVMContext Context;
+  auto Library = parseModule(Context, R"(
+define i64 @_Z13get_global_idj(i32 %dim) { ret i64 0 }
+define i64 @_Z12get_local_idj(i32 %dim) { ret i64 0 }
+define i64 @_Z12get_group_idj(i32 %dim) { ret i64 0 }
+define i32 @_Z12get_work_dimv() { ret i32 1 }
+define i32 @_Z15get_image_width14ocl_image2d_ro(ptr addrspace(1) %img) { ret i32 1 }
+)");
+  auto Source = parseModule(Context, R"(
+declare spir_func i64 @_Z13get_global_idj(i32)
+declare spir_func i64 @_Z12get_local_idj(i32)
+declare spir_func i64 @_Z12get_group_idj(i32)
+declare spir_func i32 @_Z12get_work_dimv()
+declare spir_func i32 @_Z15get_image_width16opencl.image2d_t(ptr addrspace(1))
+declare spir_func i32 @_Z15get_image_width14ocl_image2d_ro(ptr addrspace(1))
+@entry = global ptr @_Z12get_local_idj
+@work_dim = global ptr @_Z12get_work_dimv
+@image_width = global ptr @_Z15get_image_width14ocl_image2d_ro
+define spir_func i64 @tail_query(i32 %dim) {
+  %id = musttail call spir_func i64 @_Z12get_group_idj(i32 %dim)
+  ret i64 %id
+}
+define spir_kernel void @kernel(ptr addrspace(1) %out) {
+  %id = call spir_func i64 @_Z13get_global_idj(i32 0)
+  store i64 %id, ptr addrspace(1) %out
+  ret void
+}
+)");
+  auto Error = pocl::spir_abi::normalizeBuiltins(*Source, *Library);
+  require(Error.empty(), Error);
+  auto *Global = Source->getFunction("_Z13get_global_idj");
+  auto *Call = llvm::dyn_cast<llvm::CallBase>(&Source->getFunction("kernel")->front().front());
+  require(Call && Call->getCalledFunction() == Global &&
+              Global->getCallingConv() == llvm::CallingConv::C &&
+              Call->getCallingConv() == llvm::CallingConv::C,
+          "Direct work-item query did not retain the canonical name and ABI");
+  auto *Local = Source->getFunction("_Z12get_local_idj");
+  auto *Bridge = Source->getFunction("_Z12get_local_idj.legacy_abi");
+  require(Local && Bridge && Local->getCallingConv() == llvm::CallingConv::C &&
+              Bridge->getCallingConv() == llvm::CallingConv::SPIR_FUNC &&
+              Source->getGlobalVariable("entry")->getInitializer() == Bridge,
+          "Address-taken work-item query did not retain its SPIR ABI");
+  require(Source->getGlobalVariable("work_dim")->getInitializer()->getName() ==
+              "_Z12get_work_dimv.legacy_abi",
+          "Nullary work-item query did not retain its SPIR ABI");
+  require(!Source->getFunction("_Z15get_image_width16opencl.image2d_t") &&
+              Source->getGlobalVariable("image_width")->getInitializer()->getName() ==
+                  "_Z15get_image_width14ocl_image2d_ro.legacy_abi",
+          "Alias-before-target ordering did not preserve both ABIs");
+  auto &Tail = llvm::cast<llvm::CallInst>(Source->getFunction("tail_query")->front().front());
+  require(Tail.isMustTailCall() &&
+              Tail.getCalledFunction()->getName() == "_Z12get_group_idj.legacy_abi",
+          "Musttail work-item query lost the caller's convention");
+  require(!llvm::verifyModule(*Source, &llvm::errs()), "Invalid retargeted IR");
+  llvm::outs() << "PASS work-item builtin calling conventions\n";
+}
+
 int main() {
   testSubstitutions();
   testTargetAlias();
   testIncompatibleSamplerTarget();
   testIncompatibleExactTarget();
+  testWorkItemCallingConventions();
 }

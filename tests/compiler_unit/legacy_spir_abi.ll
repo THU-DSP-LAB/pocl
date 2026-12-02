@@ -2,6 +2,7 @@ target triple = "spir64-unknown-unknown"
 
 declare spir_func i32 @_Z10atomic_addPVU3AS1ii(ptr addrspace(1), i32)
 declare spir_func i32 @_Z10atomic_addPU3AS1Vii(ptr addrspace(1), i32)
+declare spir_func i64 @_Z13get_global_idj(i32)
 declare spir_func <4 x i32> @_Z11read_imagei11ocl_image2d11ocl_samplerDv2_i(
     ptr addrspace(1), i32, <2 x i32>)
 declare spir_func <4 x i32> @_Z11read_imagei14ocl_image2d_ro11ocl_samplerDv2_i(
@@ -14,7 +15,9 @@ define spir_kernel void @atomics(ptr addrspace(1) %dest, ptr addrspace(1) %out) 
   %old = call spir_func i32 @_Z10atomic_addPVU3AS1ii(ptr addrspace(1) %dest, i32 7)
   %new = call spir_func i32 @_Z10atomic_addPU3AS1Vii(ptr addrspace(1) %dest, i32 11)
   %last = load i32, ptr addrspace(1) %dest, align 4
-  store i32 %old, ptr addrspace(1) %out, align 4
+  %global_id = call spir_func i64 @_Z13get_global_idj(i32 0)
+  %out0 = getelementptr i32, ptr addrspace(1) %out, i64 %global_id
+  store i32 %old, ptr addrspace(1) %out0, align 4
   %out1 = getelementptr i32, ptr addrspace(1) %out, i64 1
   store i32 %new, ptr addrspace(1) %out1, align 4
   %out2 = getelementptr i32, ptr addrspace(1) %out, i64 2
