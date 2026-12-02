@@ -465,9 +465,14 @@ int pocl_llvm_build_program(cl_program program,
   ss << "-D__OPENCL_VERSION__=" << device->version_as_int << " ";
 
   int UserClStd = 0;
-  size_t ClStdPos = user_options.find("-cl-std=CL");
+  size_t ClStdPos = (" " + user_options).rfind(" -cl-std=CL");
 
-  if (ClStdPos == std::string::npos) {
+  const bool CxxForOpenCL =
+      ClStdPos != std::string::npos &&
+      user_options.compare(ClStdPos, strlen("-cl-std=CLC++"), "-cl-std=CLC++") == 0;
+  if (CxxForOpenCL) {
+    UserClStd = 200; // C++ for OpenCL 1.0 uses the OpenCL C 2.0 builtins.
+  } else if (ClStdPos == std::string::npos) {
     constexpr unsigned LatestOpenCLC1 = 120;
     UserClStd = std::min(device->version_as_int, LatestOpenCLC1);
     ss << "-cl-std=CL1." << (UserClStd - 100) / 10 << " ";
@@ -516,6 +521,8 @@ int pocl_llvm_build_program(cl_program program,
         e_end = extensions.size();
       llvm::StringRef tok = extensions.slice(e_start, e_end);
       e_start = e_end + 1;
+      if (tok == "cl_ext_cxx_for_opencl")
+        continue;
       ss << "-D" << tok.str() << "=1 ";
       cl_ext += "+";
       cl_ext += tok.str();
@@ -638,15 +645,17 @@ int pocl_llvm_build_program(cl_program program,
   PreprocessorOptions &po = pocl_build.getPreprocessorOpts();
   llvm::Triple triple (device->llvm_target_triplet);
 
-  LangOptions::setLangDefaults(*la, clang::Language::OpenCL, triple,
-                               po.Includes, clang::LangStandard::lang_opencl12);
+  if (!CxxForOpenCL)
+    LangOptions::setLangDefaults(*la, clang::Language::OpenCL, triple,
+                                 po.Includes, clang::LangStandard::lang_opencl12);
 
   // LLVM 3.3 and older do not set that char is signed which is
   // defined by the OpenCL C specs (but not by C specs).
   la->CharIsSigned = true;
 
   // the per-file types don't seem to override this
-  la->OpenCLVersion = UserClStd;
+  if (!CxxForOpenCL)
+    la->OpenCLVersion = UserClStd;
   la->FakeAddressSpaceMap = false;
   la->Blocks = true; //-fblocks
   la->MathErrno = false; // -fno-math-errno

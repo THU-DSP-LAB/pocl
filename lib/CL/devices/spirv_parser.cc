@@ -1016,17 +1016,12 @@ private:
         assert(MemModelPtrSize_ > 0);
       }
 
-      if (Inst.isType()) {
-        if (Inst.isFunctionType())
-          FunctionTypeMap_.emplace(std::make_pair(
-              Inst.getTypeID(),
-              Inst.decodeFunctionType(TypeMap_, ReqLocalMap_, LocalHintMap_,
-                                      VecTypeHintMap_, MemModelPtrSize_)));
-        else
-          TypeMap_.emplace(std::make_pair(
-              Inst.getTypeID(),
-              Inst.decodeType(TypeMap_, ConstMap_, MemModelPtrSize_)));
-      }
+      // This pass only needs a type map for data operands. Function
+      // signatures are decoded separately when extracting kernel metadata.
+      if (Inst.isType() && !Inst.isFunctionType())
+        TypeMap_.emplace(std::make_pair(
+            Inst.getTypeID(),
+            Inst.decodeType(TypeMap_, ConstMap_, MemModelPtrSize_)));
 
       if (Inst.isConstant()) {
         auto *Const = Inst.decodeConstant(TypeMap_);

@@ -105,6 +105,17 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
                            : GPIDL_OPTIONAL_C_FEATURES;
       if (sizeof (void *) == 8)
         {
+#if LLVM_MAJOR == 18
+          dev->extensions = fp16
+              ? GPIDL_OPTIONAL_EXTENSIONS " cl_khr_fp16 cl_ext_cxx_for_opencl"
+              : GPIDL_OPTIONAL_EXTENSIONS " cl_ext_cxx_for_opencl";
+#if defined(ENABLE_SPIRV) && defined(HAVE_LLVM_SPIRV) \
+    && !defined(HAVE_LLVM_SPIRV_LIB)
+          if (fp16 && dev->spirv_optnone_supported && data->warp_size == 32)
+            dev->extensions = GPIDL_OPTIONAL_EXTENSIONS
+                " cl_khr_fp16 cl_ext_cxx_for_opencl cl_khr_cooperative_matrix";
+#endif
+#endif
           dev->features = fp16 ? GPIDL_GENERIC_C_FEATURES " __opencl_c_fp16"
                                : GPIDL_GENERIC_C_FEATURES;
           dev->generic_as_support = CL_TRUE;

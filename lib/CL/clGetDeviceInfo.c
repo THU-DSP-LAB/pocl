@@ -24,6 +24,7 @@
 
 #include "pocl_util.h"
 #include "pocl_image_layout.h"
+#include "pocl_cooperative_matrix.h"
 
 #ifdef DEVELOPER_MODE
 /* A version for querying the info and in case the device returns
@@ -408,6 +409,17 @@ POname(clGetDeviceInfo)(cl_device_id   device,
   case CL_DEVICE_BUILT_IN_KERNELS_WITH_VERSION:
     POCL_RETURN_GETINFO_ARRAY (cl_name_version, device->num_builtin_kernels,
                                device->builtin_kernels_with_version);
+
+  case POCL_COOPMAT_POINTER_ALIGNMENT:
+  case POCL_COOPMAT_STRIDE_MULTIPLE:
+    if (!strstr (device->extensions, POCL_COOPMAT_EXTENSION))
+      return CL_INVALID_VALUE;
+    POCL_RETURN_GETINFO (cl_uint, POCL_COOPMAT_MIN_ALIGNMENT);
+
+  case CL_DEVICE_CXX_FOR_OPENCL_NUMERIC_VERSION_EXT:
+    if (!strstr (device->extensions, "cl_ext_cxx_for_opencl"))
+      return CL_INVALID_VALUE;
+    POCL_RETURN_GETINFO (cl_version, CL_MAKE_VERSION (1, 0, 0));
 
   case CL_DEVICE_OPENCL_C_ALL_VERSIONS:
     POCL_RETURN_GETINFO_ARRAY (cl_name_version,

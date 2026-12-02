@@ -1931,6 +1931,8 @@ static const cl_name_version OPENCL_EXTENSIONS[]
       { CL_MAKE_VERSION (1, 0, 0), "cl_khr_global_int32_extended_atomics" },
       { CL_MAKE_VERSION (1, 0, 0), "cl_khr_local_int32_base_atomics" },
       { CL_MAKE_VERSION (1, 0, 0), "cl_khr_extended_bit_ops" },
+      { CL_MAKE_VERSION (1, 0, 0), "cl_ext_cxx_for_opencl" },
+      { CL_MAKE_VERSION (1, 0, 0), "cl_khr_cooperative_matrix" },
       { CL_MAKE_VERSION (1, 0, 0), "cl_khr_extended_async_copies" },
       { CL_MAKE_VERSION (1, 0, 0), "cl_khr_async_work_group_copy_fence" },
       { CL_MAKE_VERSION (1, 0, 0), "cl_khr_local_int32_extended_atomics" },

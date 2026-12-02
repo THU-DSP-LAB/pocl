@@ -52,6 +52,9 @@ POP_COMPILER_DIAGS
 #include "pocl_llvm_api.h"
 #include "pocl_run_command.h"
 #include "pocl_spir.h"
+#include "pocl_cooperative_matrix.h"
+#include "pocl_spirv_cooperative_casts.hh"
+#include "pocl_llvm_cooperative_matrix.hh"
 #include "pocl_spirv_ptr_bitcast.hh"
 #include "pocl_spirv_optnone.hh"
 #include "pocl_util.h"
@@ -451,6 +454,7 @@ static bool applyOptNone(llvm::Module &Module,
 
 struct SpirvBitcodeAdaptation {
   bool CudaImages;
+  bool CudaSoftwareMatrix;
   unsigned PhysicalPointerWidth;
   const std::set<unsigned> &RewrittenAddressSpaces;
 };
@@ -461,6 +465,28 @@ static bool validateSpirvPointerLayout(const llvm::Module &Module,
   for (unsigned Space : Options.RewrittenAddressSpaces)
     if (Layout.getPointerSizeInBits(Space) != Options.PhysicalPointerWidth)
       return false;
+  return true;
+}
+
+// Inline private matrix-returning helpers before replacing the opaque
+// register values. Public linkage and the SPIR-V function ABI stay intact.
+static bool inlineMatrixHelpers(llvm::Module &Module) {
+  llvm::SmallVector<llvm::Function *, 8> Helpers;
+  for (llvm::Function &Fn : Module)
+    if (Fn.hasLocalLinkage() && !Fn.isDeclaration() &&
+        pocl::coopmat::isMatrix(Fn.getReturnType()))
+      Helpers.push_back(&Fn);
+  for (llvm::Function *Fn : Helpers) {
+    while (!Fn->use_empty()) {
+      auto *Call = llvm::dyn_cast<llvm::CallBase>(*Fn->user_begin());
+      if (!Call || Call->getCalledFunction() != Fn || Call->getFunction() == Fn)
+        return false;
+      llvm::InlineFunctionInfo Info;
+      if (!llvm::InlineFunction(*Call, Info).isSuccess())
+        return false;
+    }
+    Fn->eraseFromParent();
+  }
   return true;
 }
 
@@ -478,7 +504,14 @@ static int adaptSpirvBitcode(const char *Path, SpirvBitcodeAdaptation Options,
   if (!applyOptNone(*Module, Functions))
     return -1;
   const bool ChangedImage = Options.CudaImages && lowerCudaBaseLevelReads(*Module);
-  if (!ChangedImage && Functions.empty())
+  bool ChangedMatrix = false;
+  if (Options.CudaSoftwareMatrix &&
+      (!inlineMatrixHelpers(*Module) ||
+       !pocl::coopmat::lowerCore(*Module, ChangedMatrix))) {
+    POCL_MSG_ERR("Unsupported software cooperative matrix operation\n");
+    return -1;
+  }
+  if (!ChangedImage && !ChangedMatrix && Functions.empty())
     return 0;
   if (llvm::verifyModule(*Module, &llvm::errs()))
     return -1;
@@ -503,12 +536,18 @@ int pocl_regen_spirv_binary(cl_program Program, cl_uint DeviceI) {
   const bool CudaImages = Device->llvm_target_triplet &&
       llvm::StringRef(Device->llvm_target_triplet).starts_with("nvptx") &&
       Device->image_support;
+  const bool CudaSoftwareMatrix =
+      strstr(Device->extensions, POCL_COOPMAT_EXTENSION) != nullptr;
+  if (CudaSoftwareMatrix && !pocl::spirv::prepareMatrixCasts(Input))
+    return CL_INVALID_BINARY;
   const char *Target = Device->generic_as_support
                            ? "--spirv-target-env=CL2.0"
                            : "--spirv-target-env=CL1.2";
   const char *Extensions = Device->supported_spirv_extensions;
   std::string ExtOption = std::string("--spirv-ext=") +
                           ((Extensions && Extensions[0]) ? Extensions : "-all");
+  if (CudaSoftwareMatrix)
+    ExtOption += ",+SPV_KHR_cooperative_matrix";
   std::string SpecOption = specConstantOptions(Program);
   char SpirvPath[POCL_MAX_PATHNAME_LENGTH] = {};
   char BitcodePath[POCL_MAX_PATHNAME_LENGTH] = {};
@@ -528,9 +567,11 @@ int pocl_regen_spirv_binary(cl_program Program, cl_uint DeviceI) {
   errcode = pocl_run_command(Args.data());
   POCL_GOTO_ERROR_ON(errcode, CL_INVALID_BINARY,
                      "External command (llvm-spirv translator) failed!\n");
-  if (CudaImages || !RewrittenAddressSpaces.empty() || !OptNone.empty()) {
+  if (CudaImages || CudaSoftwareMatrix || !RewrittenAddressSpaces.empty() ||
+      !OptNone.empty()) {
     const SpirvBitcodeAdaptation Adaptation{
-        CudaImages, Device->address_bits, RewrittenAddressSpaces};
+        CudaImages, CudaSoftwareMatrix, Device->address_bits,
+        RewrittenAddressSpaces};
     errcode = adaptSpirvBitcode(BitcodePath, Adaptation, OptNone);
     POCL_GOTO_ERROR_ON(errcode, CL_INVALID_BINARY,
                        "SPIR-V bitcode adaptation failed\n");

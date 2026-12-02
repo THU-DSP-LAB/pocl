@@ -121,6 +121,12 @@ void pocl_setup_spirv_queries(cl_device_id dev) {
         static_cast<cl_uint>(spv::Capability::BitInstructions));
   }
 
+  if (strstr(dev->extensions, "cl_khr_cooperative_matrix")) {
+    SpirvExtensions.push_back("SPV_KHR_cooperative_matrix");
+    SpirvCapabilities.push_back(
+        static_cast<cl_uint>(spv::Capability::CooperativeMatrixKHR));
+  }
+
   if (strstr(dev->extensions, "cl_khr_fp16")) {
     SpirvCapabilities.push_back(static_cast<cl_uint>(spv::Capability::Float16));
   }

@@ -72,6 +72,7 @@ static const char cl_parameters[] =
   "-cl-std=CL2.2 "
   "-cl-std=CL3.0 "
   "-cl-std=CL3.1 "
+  "-cl-std=CLC++ "
   "-cl-kernel-arg-info "
   "-cl-strict-aliasing "
   "-cl-denorms-are-zero "
@@ -175,7 +176,7 @@ process_options (const char *options, char *modded_options, char *link_options,
                  cl_program program, int compiling, int linking,
                  int *create_library, unsigned *flush_denorms,
                  int *requires_correctly_rounded_sqrt_div, int *spir_build,
-                 cl_version *cl_c_version, size_t size)
+                 cl_version *cl_c_version, int *cxx_for_opencl, size_t size)
 {
   cl_int error;
   char *token = NULL;
@@ -184,6 +185,7 @@ process_options (const char *options, char *modded_options, char *link_options,
   *create_library = 0;
   *flush_denorms = 0;
   *cl_c_version = 0;
+  *cxx_for_opencl = 0;
   *requires_correctly_rounded_sqrt_div = 0;
   *spir_build = 0;
   int enable_link_options = 0;
@@ -257,11 +259,17 @@ process_options (const char *options, char *modded_options, char *link_options,
                 token = "-fdenormal-fp-math=positive-zero";
             }
 
-            if (strncmp (token, "-cl-std=CL", 10) == 0)
+            if (strcmp (token, "-cl-std=CLC++") == 0)
+              {
+                *cxx_for_opencl = 1;
+                *cl_c_version = 0;
+              }
+            else if (strncmp (token, "-cl-std=CL", 10) == 0)
             {
                 unsigned major = token[10] - '0';
                 unsigned minor = token[12] - '0';
                 *cl_c_version = CL_MAKE_VERSION (major, minor, 0);
+                *cxx_for_opencl = 0;
             }
             }
           else if (strstr (cl_parameters_not_yet_supported_by_clang, token))
@@ -645,6 +653,7 @@ compile_and_link_program(int compile_program,
   int requires_cr_sqrt_div = 0;
   int spir_build = 0;
   cl_version cl_c_version = 0;
+  int cxx_for_opencl = 0;
   unsigned flush_denorms = 0;
   cl_device_id *unique_devlist = NULL;
   unsigned device_i = 0, actually_built = 0;
@@ -725,7 +734,7 @@ compile_and_link_program(int compile_program,
       errcode = process_options (
           temp_options, program->compiler_options, link_options, program,
           compile_program, link_program, &create_library, &flush_denorms,
-          &requires_cr_sqrt_div, &spir_build, &cl_c_version, size);
+          &requires_cr_sqrt_div, &spir_build, &cl_c_version, &cxx_for_opencl, size);
       if (errcode != CL_SUCCESS)
         {
           goto ERROR;
@@ -733,7 +742,7 @@ compile_and_link_program(int compile_program,
     }
 
   /* Source defaults to an OpenCL C 1.x standard without -cl-std. */
-  if (program->source && cl_c_version < CL_MAKE_VERSION (2, 0, 0))
+  if (program->source && !cxx_for_opencl && cl_c_version < CL_MAKE_VERSION (2, 0, 0))
     program->requires_uniform_work_group_size = CL_TRUE;
 
   /* The build option -x spir is only needed for the old SPIR format.
@@ -807,6 +816,11 @@ compile_and_link_program(int compile_program,
   for (device_i = 0; device_i < program->num_devices; ++device_i)
     {
       cl_device_id device = program->devices[device_i];
+
+      if (cxx_for_opencl
+          && !strstr (device->extensions, "cl_ext_cxx_for_opencl"))
+        APPEND_TO_BUILD_LOG_GOTO (build_error_code,
+                                  "Device does not support C++ for OpenCL.\n");
 
       if (!pocl_get_bool_option ("POCL_IGNORE_CL_STD", 0) && cl_c_version
           && check_device_supports (device, cl_c_version))

@@ -37,7 +37,8 @@
 #ifdef __OPENCL_VERSION__
 
 /* Clang supplies the opaque reservation type when compiling with pipes. */
-#if !defined(__opencl_c_pipes) && __OPENCL_C_VERSION__ != 200
+#if !defined(__opencl_c_pipes) && !defined(__OPENCL_CPP_VERSION__) \
+    && __OPENCL_C_VERSION__ != 200
 typedef unsigned reserve_id_t;
 #endif
 

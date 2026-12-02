@@ -25,8 +25,69 @@
 #include "pocl_cl.h"
 #include "devices/devices.h"
 #include "pocl_semaphore.h"
+#include "pocl_util.h"
 
 #include <string.h>
+#include "pocl_cooperative_matrix.h"
+
+enum matrix_component
+{
+  MATRIX_FP16 = 0, MATRIX_FP32 = 1, MATRIX_SINT8 = 3, MATRIX_SINT32 = 5,
+  MATRIX_UINT8 = 7, MATRIX_UINT32 = 9
+};
+
+struct matrix_variant
+{
+  cl_uint m, n, k, a, b, c, result;
+  cl_bool saturating;
+};
+
+#define MATRIX_VARIANT(A, C, SAT)                                               \
+  { POCL_COOPMAT_SIDE, POCL_COOPMAT_SIDE, POCL_COOPMAT_SIDE, A, A, C, C, SAT }
+static const struct matrix_variant matrix_variants[] = {
+  MATRIX_VARIANT (MATRIX_FP32, MATRIX_FP32, CL_FALSE),
+  MATRIX_VARIANT (MATRIX_FP16, MATRIX_FP32, CL_FALSE),
+  MATRIX_VARIANT (MATRIX_SINT8, MATRIX_SINT32, CL_FALSE),
+  MATRIX_VARIANT (MATRIX_SINT8, MATRIX_SINT32, CL_TRUE),
+  MATRIX_VARIANT (MATRIX_UINT8, MATRIX_UINT32, CL_FALSE),
+  MATRIX_VARIANT (MATRIX_UINT8, MATRIX_UINT32, CL_TRUE)
+};
+#undef MATRIX_VARIANT
+
+static cl_int CL_API_CALL
+get_cooperative_matrix_info (cl_device_id device, cl_uint param_name,
+                             size_t input_value_size, const void *input_value,
+                             size_t param_value_size, void *param_value,
+                             size_t *param_value_size_ret)
+{
+  if (!IS_CL_OBJECT_VALID (device))
+    return CL_INVALID_DEVICE;
+  if (!strstr (device->extensions, POCL_COOPMAT_EXTENSION))
+    return CL_INVALID_OPERATION;
+  switch (param_name)
+    {
+    case POCL_COOPMAT_DEFAULT_VARIANTS:
+      if (input_value_size != 0 || input_value)
+        return CL_INVALID_VALUE;
+      break;
+    case POCL_COOPMAT_SUBGROUP_VARIANTS:
+      {
+        cl_uint subgroup_size;
+        if (input_value_size != sizeof (subgroup_size) || !input_value)
+          return CL_INVALID_VALUE;
+        memcpy (&subgroup_size, input_value, sizeof (subgroup_size));
+        if (subgroup_size != POCL_COOPMAT_SUBGROUP)
+          return CL_INVALID_VALUE;
+        break;
+      }
+    default:
+      return CL_INVALID_VALUE;
+    }
+  POCL_RETURN_GETINFO_ARRAY (struct matrix_variant,
+                            sizeof (matrix_variants) / sizeof (matrix_variants[0]),
+                            matrix_variants);
+}
+
 
 CL_API_ENTRY void * CL_API_CALL
 POname (clGetExtensionFunctionAddressForPlatform) (cl_platform_id  platform,
@@ -49,6 +110,10 @@ CL_API_SUFFIX__VERSION_1_2
                      "for PoCL platform, ignoring\n");
       return NULL;
     }
+
+  if (strcmp (func_name, "clGetDeviceCooperativeMatrixInfoKHR") == 0)
+    return pocl_platform_has_device_extension (platform, POCL_COOPMAT_EXTENSION)
+               ? (void *)&get_cooperative_matrix_info : NULL;
 
   if (strcmp (func_name, "clGetImageRequirementsInfoEXT") == 0)
     return (void *)&POname (clGetImageRequirementsInfoEXT);
