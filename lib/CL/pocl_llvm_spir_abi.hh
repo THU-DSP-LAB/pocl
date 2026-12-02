@@ -434,7 +434,6 @@ struct TargetMatch {
   const llvm::Function *Function;
   std::string Error;
 };
-
 inline TargetMatch findTarget(const llvm::Module &Library,
                               const Parser &Signature,
                               llvm::StringRef Canonical) {
@@ -465,8 +464,11 @@ inline TargetMatch findTarget(const llvm::Module &Library,
 inline std::string normalizeDeclaration(llvm::Function &Declaration,
                                         const llvm::Module &Library) {
   const auto *Original = Library.getFunction(Declaration.getName());
-  if (Original && !Original->isDeclaration() && sameABI(Declaration, *Original))
-    return {};
+  if (Original && !Original->isDeclaration()) {
+    retargetDirectCalls(Declaration, *Original);
+    if (sameABI(Declaration, *Original))
+      return {};
+  }
   Parser Signature(Declaration.getName());
   if (!Signature.parse())
     return Original && !Original->isDeclaration()

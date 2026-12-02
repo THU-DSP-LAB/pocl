@@ -175,10 +175,36 @@ define spir_kernel void @kernel(ptr addrspace(1) %out) {
   llvm::outs() << "PASS work-item builtin calling conventions\n";
 }
 
+static void testVariadicBuiltinCallingConvention() {
+  llvm::LLVMContext Context;
+  auto Library = parseModule(Context, R"(
+define i32 @printf(ptr addrspace(4) %format, ...) { ret i32 0 }
+)");
+  auto Source = parseModule(Context, R"(
+declare spir_func i32 @printf(ptr addrspace(4), ...)
+define spir_kernel void @kernel(ptr addrspace(4) %format) {
+  %written = call spir_func i32 (ptr addrspace(4), ...)
+      @printf(ptr addrspace(4) %format, i32 10)
+  ret void
+}
+)");
+  auto Error = pocl::spir_abi::normalizeBuiltins(*Source, *Library);
+  require(Error.empty(), Error);
+  auto *Printf = Source->getFunction("printf");
+  auto &Call = llvm::cast<llvm::CallInst>(Source->getFunction("kernel")->front().front());
+  require(Printf && Printf->getCallingConv() == llvm::CallingConv::C &&
+              Call.getCallingConv() == llvm::CallingConv::C &&
+              Call.getCalledFunction() == Printf && Call.arg_size() == 2,
+          "Exact variadic builtin lost its call arguments or ABI");
+  require(!llvm::verifyModule(*Source, &llvm::errs()), "Invalid variadic builtin IR");
+  llvm::outs() << "PASS unmangled variadic builtin calling convention\n";
+}
+
 int main() {
   testSubstitutions();
   testTargetAlias();
   testIncompatibleSamplerTarget();
   testIncompatibleExactTarget();
   testWorkItemCallingConventions();
+  testVariadicBuiltinCallingConvention();
 }
