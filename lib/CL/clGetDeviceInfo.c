@@ -356,7 +356,8 @@ POname(clGetDeviceInfo)(cl_device_id   device,
   case CL_DEVICE_MAX_GLOBAL_VARIABLE_SIZE:
     POCL_RETURN_GETINFO(size_t, device->global_var_max_size);
   case CL_DEVICE_SPIR_VERSIONS:
-    POCL_RETURN_GETINFO_STR ("");
+    POCL_RETURN_GETINFO_STR (device->supported_spir_versions
+                                 ? device->supported_spir_versions : "");
   case CL_DEVICE_IL_VERSION:
     if (device->supported_spir_v_versions)
       POCL_RETURN_GETINFO_STR (device->supported_spir_v_versions);

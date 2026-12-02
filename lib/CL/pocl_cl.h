@@ -372,6 +372,7 @@ clIcdSetPlatformDispatchDataKHR (cl_platform_id platform, void *dispatch_data);
 #define POCL_HAS_KERNEL_ARG_TYPE_NAME          4
 #define POCL_HAS_KERNEL_ARG_TYPE_QUALIFIER     8
 #define POCL_HAS_KERNEL_ARG_NAME               16
+#define POCL_HAS_LEGACY_SPIR_ARG_INFO          32
 
 /* pocl specific flag, for "hidden" default queues allocated in each context */
 #define CL_QUEUE_HIDDEN (1 << 10)
@@ -1389,6 +1390,7 @@ struct _cl_device_id {
 
   /* cl_khr_il_program / CL_DEVICE_IL_VERSION, this only includes SPIR-V
    * NOTE: this must be kept ordered from highest to lowest version */
+  const char *supported_spir_versions;
   const char *supported_spir_v_versions;
   cl_bool spirv_optnone_supported;
   /* list of supported SPIRV extensions in the form:
@@ -2015,6 +2017,7 @@ struct _cl_program {
 
   /* per-device binaries, in device-specific format */
   size_t *binary_sizes;
+  cl_bool *legacy_spir_inputs; // Indexed by associated_devices, immutable after creation.
   unsigned char **binaries;
 
   /* If this is a program with built-in kernels, this is the list of kernel

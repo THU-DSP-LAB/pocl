@@ -54,6 +54,8 @@ static inline bool is_image_type(llvm::Type *ArgType,
   if (ArgType->isPointerTy() || ArgType->isTargetExtTy()) {
     assert(has_arg_meta & POCL_HAS_KERNEL_ARG_TYPE_NAME);
     llvm::StringRef name(ArgInfo.type_name);
+    if (!name.consume_front("read_only_"))
+      name.consume_front("write_only_");
     if ((has_arg_meta & POCL_HAS_KERNEL_ARG_ACCESS_QUALIFIER) &&
         (ArgInfo.access_qualifier != CL_KERNEL_ARG_ACCESS_NONE)) {
       if (name.starts_with("image2d_") || name.starts_with("image3d_") ||
@@ -503,6 +505,9 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
            "input llvm::Module %p\n",
            kernel_name, program, input);
 #endif
+
+    if (KernelFunction->getMetadata("pocl.legacy_spir"))
+      meta->has_arg_metadata |= POCL_HAS_LEGACY_SPIR_ARG_INFO;
 
     locals.clear();
 

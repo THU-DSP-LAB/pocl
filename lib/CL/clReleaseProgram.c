@@ -88,6 +88,7 @@ POname(clReleaseProgram)(cl_program program) CL_API_SUFFIX__VERSION_1_0
       POCL_MEM_FREE (program->spec_const_values);
 
       POCL_MEM_FREE(program->binary_sizes);
+      POCL_MEM_FREE(program->legacy_spir_inputs);
       if (program->binaries)
         for (i = 0; i < program->associated_num_devices; ++i)
           POCL_MEM_FREE(program->binaries[i]);

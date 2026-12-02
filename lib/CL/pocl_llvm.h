@@ -54,6 +54,7 @@ extern "C" {
   int cpu_has_fma ();
 
   POCL_EXPORT
+  int pocl_bitcode_is_legacy_spir64 (const char *bitcode, size_t size);
   int pocl_bitcode_is_triple (const char *bitcode, size_t size, const char *triple);
 
   /* Sets up the native/preferred vector widths at runtime (using LLVM). */

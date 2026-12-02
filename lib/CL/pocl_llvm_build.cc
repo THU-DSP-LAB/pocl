@@ -48,6 +48,7 @@ IGNORE_COMPILER_WARNING("-Wstrict-aliasing")
 
 IGNORE_COMPILER_WARNING("-Wcomment")
 #include <llvm/IR/Function.h>
+#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/LinkAllPasses.h>
@@ -898,6 +899,183 @@ int pocl_llvm_build_program(cl_program program,
   return CL_SUCCESS;
 }
 
+static bool validLegacyKernelField(llvm::StringRef name,
+                                   const llvm::MDNode &entry, unsigned args) {
+  if (name == "vec_type_hint")
+    return entry.getNumOperands() == 3 &&
+           llvm::isa_and_nonnull<llvm::ValueAsMetadata>(entry.getOperand(1)) &&
+           llvm::mdconst::dyn_extract<llvm::ConstantInt>(entry.getOperand(2));
+
+  const bool workgroup =
+      name == "reqd_work_group_size" || name == "work_group_size_hint";
+  const bool address = name == "kernel_arg_addr_space";
+  const bool string = name == "kernel_arg_access_qual" ||
+                      name == "kernel_arg_type" ||
+                      name == "kernel_arg_type_qual" ||
+                      name == "kernel_arg_base_type" ||
+                      name == "kernel_arg_name";
+  if (!(workgroup || address || string) ||
+      entry.getNumOperands() != 1 + (workgroup ? 3 : args))
+    return false;
+  for (unsigned i = 1; i < entry.getNumOperands(); ++i) {
+    if (string) {
+      if (!llvm::isa_and_nonnull<llvm::MDString>(entry.getOperand(i)))
+        return false;
+    } else {
+      const auto *value =
+          llvm::mdconst::dyn_extract<llvm::ConstantInt>(entry.getOperand(i));
+      if (!value || value->getBitWidth() != 32 ||
+          (address && value->getZExtValue() > 3))
+        return false;
+    }
+  }
+  return true;
+}
+
+// CUDA clones kernel functions to extend their launch argument list.
+// Function metadata follows those clones, unlike the legacy kernel table.
+static bool normalizeLegacySpirKernelMetadata(llvm::Module &module,
+                                              bool exposeArgInfo) {
+  auto *kernels = module.getNamedMetadata("opencl.kernels");
+  if (!kernels)
+    return true;
+
+  for (const llvm::MDNode *kernel : kernels->operands()) {
+    if (kernel->getNumOperands() == 0)
+      return false;
+    auto *value = llvm::dyn_cast_or_null<llvm::ValueAsMetadata>(
+        kernel->getOperand(0));
+    auto *function = value ? llvm::dyn_cast<llvm::Function>(value->getValue())
+                           : nullptr;
+    if (!function || function->isDeclaration() ||
+        function->getCallingConv() != llvm::CallingConv::SPIR_KERNEL)
+      return false;
+
+    if (exposeArgInfo)
+      function->setMetadata("pocl.legacy_spir",
+                            llvm::MDNode::get(module.getContext(), {}));
+    for (unsigned i = 1; i < kernel->getNumOperands(); ++i) {
+      auto *entry = llvm::dyn_cast_or_null<llvm::MDNode>(kernel->getOperand(i));
+      if (!entry || entry->getNumOperands() == 0)
+        return false;
+      auto *key = llvm::dyn_cast_or_null<llvm::MDString>(entry->getOperand(0));
+      if (!key || function->getMetadata(key->getString()) ||
+          !validLegacyKernelField(key->getString(), *entry, function->arg_size()))
+        return false;
+      llvm::SmallVector<llvm::Metadata *, 8> operands;
+      for (unsigned j = 1; j < entry->getNumOperands(); ++j)
+        operands.push_back(entry->getOperand(j).get());
+      function->setMetadata(key->getString(),
+                            llvm::MDNode::get(module.getContext(), operands));
+    }
+    if (!function->getMetadata("kernel_arg_addr_space") ||
+        !function->getMetadata("kernel_arg_access_qual") ||
+        !function->getMetadata("kernel_arg_type") ||
+        !function->getMetadata("kernel_arg_type_qual"))
+      return false;
+  }
+
+  kernels->eraseFromParent();
+  return true;
+}
+
+static std::string legacyImageArgumentName(llvm::StringRef arguments,
+                                           llvm::StringRef operation) {
+  static constexpr llvm::StringLiteral types[] = {
+      "ocl_image1d", "ocl_image2d", "ocl_image3d", "ocl_image1darray",
+      "ocl_image2darray", "ocl_image1dbuffer",
+  };
+  auto image = arguments;
+  unsigned length = 0;
+  if (image.consumeInteger(10, length) || length > image.size())
+    return arguments.str();
+  const auto type = image.take_front(length);
+  if (!llvm::is_contained(types, type))
+    return arguments.str();
+
+  std::string spelling = type.str();
+  const auto suffix = llvm::StringRef(spelling).drop_front(11);
+  if (!suffix.empty())
+    spelling.insert(11, "_");
+  const bool write = operation.starts_with("write_image");
+  spelling += write ? "_wo" : "_ro";
+  std::string signature = image.drop_front(length).str();
+  // The modern qualified image type adds a substitution before the vector.
+  if (write && llvm::StringRef(signature).ends_with("S_"))
+    signature.insert(signature.size() - 1, "0");
+  return std::to_string(spelling.size()) + spelling + signature;
+}
+
+static void bridgeLegacyImageSampler(llvm::Function &declaration,
+                                     const llvm::Function &builtin) {
+  const auto *source = declaration.getFunctionType();
+  auto *target = builtin.getFunctionType();
+  constexpr unsigned samplerIndex = 1;
+  if (source->isVarArg() || target->isVarArg() ||
+      source->getNumParams() != 3 || target->getNumParams() != 3 ||
+      source->getReturnType() != target->getReturnType() ||
+      source->getParamType(0) != target->getParamType(0) ||
+      source->getParamType(2) != target->getParamType(2) ||
+      !source->getParamType(samplerIndex)->isIntegerTy(32) ||
+      !target->getParamType(samplerIndex)->isPointerTy())
+    return;
+
+  auto &module = *declaration.getParent();
+  auto callee = module.getOrInsertFunction(builtin.getName(), target);
+  auto *calleeFunction = llvm::dyn_cast<llvm::Function>(callee.getCallee());
+  if (!calleeFunction || calleeFunction->getFunctionType() != target)
+    return;
+  calleeFunction->setCallingConv(builtin.getCallingConv());
+  llvm::IRBuilder<> builder(
+      llvm::BasicBlock::Create(module.getContext(), "entry", &declaration));
+  auto *sampler = builder.CreateIntToPtr(declaration.getArg(samplerIndex),
+                                         target->getParamType(samplerIndex));
+  auto *call = builder.CreateCall(
+      callee, {declaration.getArg(0), sampler, declaration.getArg(2)});
+  call->setCallingConv(builtin.getCallingConv());
+  declaration.setLinkage(llvm::GlobalValue::InternalLinkage);
+  declaration.addFnAttr(llvm::Attribute::AlwaysInline);
+  builder.CreateRet(call);
+}
+
+// Old SPIR producers encoded pointer qualifiers before the vendor address
+// space qualifier. Match the rewritten declaration against the device ABI.
+static void resolveLegacySpirBuiltins(llvm::Module &module,
+                                              const llvm::Module &library) {
+  static const std::regex qualifiers("P([KVr]+)U3AS([123])");
+  for (llvm::Function &declaration : module) {
+    if (!declaration.isDeclaration())
+      continue;
+
+    auto name = declaration.getName();
+    if (!name.consume_front("_Z"))
+      continue;
+    unsigned length = 0;
+    if (name.consumeInteger(10, length) || length > name.size())
+      continue;
+
+    const auto arguments = name.drop_front(length);
+    const auto imageArguments =
+        legacyImageArgumentName(arguments, name.take_front(length));
+    const auto rewritten = std::regex_replace(imageArguments, qualifiers,
+                                               "PU3AS$2$1");
+    if (arguments == rewritten)
+      continue;
+    const std::string symbol =
+        (declaration.getName().drop_back(arguments.size()) + rewritten).str();
+    const auto *builtin = library.getFunction(symbol);
+    if (!builtin || builtin->isDeclaration())
+      continue;
+    if (builtin->getFunctionType() == declaration.getFunctionType()) {
+      if (!module.getNamedValue(symbol))
+        declaration.setName(symbol);
+    } else if (name.take_front(length).starts_with("read_image") &&
+               llvm::StringRef(rewritten).contains("11ocl_sampler")) {
+      bridgeLegacyImageSampler(declaration, *builtin);
+    }
+  }
+}
+
 /* converts a "spir-unknown-unknown" module triple to target (CPU/CUDA etc)
  * triple, resets the datalayout to the target datalayout */
 static int pocl_convert_spir_bitcode_to_target(llvm::Module *p,
@@ -1031,10 +1209,26 @@ int pocl_llvm_link_program(cl_program program, unsigned device_i,
     }
 #endif
 
+    const bool legacySpir = !program->program_il &&
+                            device->supported_spir_versions &&
+                            pocl_is_legacy_spir12(*TempModule);
+    if (legacySpir) {
+      llvm::StringRef options(program->compiler_options
+                                  ? program->compiler_options : "");
+      llvm::SmallVector<llvm::StringRef, 8> tokens;
+      options.split(tokens, ' ', -1, false);
+      const bool exposeArgInfo = llvm::is_contained(tokens, "-cl-kernel-arg-info");
+      POCL_RETURN_ERROR_ON(
+          !normalizeLegacySpirKernelMetadata(*TempModule, exposeArgInfo),
+          CL_LINK_PROGRAM_FAILURE, "Invalid legacy SPIR kernel metadata\n");
+    }
+
     error = pocl_convert_spir_bitcode_to_target(TempModule.get(), LibraryModule,
                                                 device);
     POCL_RETURN_ERROR_ON((error != CL_SUCCESS), CL_LINK_PROGRAM_FAILURE,
                          "could not convert SPIR to Target\n");
+    if (legacySpir)
+      resolveLegacySpirBuiltins(*TempModule, *LibraryModule);
 
     if (Linker::linkModules(*mod, std::move(TempModule))) {
       std::string msg = getDiagString(ctx);

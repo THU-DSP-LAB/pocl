@@ -113,6 +113,8 @@ create_program_skeleton (cl_context context, cl_uint num_devices,
       || (program->binaries
           = (unsigned char **)calloc (num_devices, sizeof (unsigned char *)))
              == NULL
+      || (program->legacy_spir_inputs
+          = (cl_bool *)calloc (num_devices, sizeof (cl_bool))) == NULL
       || (program->pocl_binaries
           = (unsigned char **)calloc (num_devices, sizeof (unsigned char *)))
              == NULL
@@ -193,6 +195,12 @@ create_program_skeleton (cl_context context, cl_uint num_devices,
               && device->ops->supports_binary (device, lengths[i],
                                                (const char *)binaries[i]))
             {
+#ifdef ENABLE_LLVM
+              program->legacy_spir_inputs[i]
+                  = device->supported_spir_versions
+                    && pocl_bitcode_is_legacy_spir64 ((const char *)binaries[i],
+                                                     lengths[i]);
+#endif
               program->binary_sizes[i] = lengths[i];
               program->binaries[i] = (unsigned char *)malloc (lengths[i]);
               memcpy (program->binaries[i], binaries[i], lengths[i]);
@@ -227,6 +235,7 @@ ERROR:
           POCL_MEM_FREE (program->binaries[i]);
       POCL_MEM_FREE (program->binaries);
       POCL_MEM_FREE (program->binary_sizes);
+      POCL_MEM_FREE (program->legacy_spir_inputs);
       if (program->pocl_binaries)
         for (i = 0; i < num_devices; ++i)
           POCL_MEM_FREE (program->pocl_binaries[i]);

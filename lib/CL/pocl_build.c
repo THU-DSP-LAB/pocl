@@ -310,7 +310,7 @@ process_options (const char *options, char *modded_options, char *link_options,
         {
           /* only "-x spir" is valid for the "-x" option */
           token = strtok_r (NULL, " ", &saveptr);
-          if (!token || strncmp (token, "spir", 4) != 0)
+          if (!token || strcmp (token, "spir") != 0)
             {
               APPEND_TO_OPTION_BUILD_LOG (
                   "Invalid parameter to -x build option\n");
@@ -330,7 +330,7 @@ process_options (const char *options, char *modded_options, char *link_options,
           token = strtok_r (NULL, " ", &saveptr);
           continue;
         }
-      else if (strncmp (token, "-spir-std=1.2", 13) == 0)
+      else if (strcmp (token, "-spir-std=1.2") == 0)
         {
           /* "-spir-std=" flags are not valid when building from source */
           if (program->source)
@@ -631,6 +631,25 @@ check_device_supports (cl_device_id device, cl_version cl_c_version)
     }
 }
 
+static cl_bool
+has_legacy_spir_inputs (cl_program program, cl_uint count,
+                        const cl_device_id *devices)
+{
+  if (!program->legacy_spir_inputs)
+    return CL_FALSE;
+  for (cl_uint i = 0; i < count; ++i)
+    {
+      cl_device_id root = pocl_real_dev (devices[i]);
+      cl_uint j = 0;
+      while (j < program->associated_num_devices
+             && program->associated_devices[j] != root)
+        ++j;
+      if (j == program->associated_num_devices || !program->legacy_spir_inputs[j])
+        return CL_FALSE;
+    }
+  return CL_TRUE;
+}
+
 cl_int
 compile_and_link_program(int compile_program,
                          int link_program,
@@ -674,6 +693,10 @@ compile_and_link_program(int compile_program,
   POCL_GOTO_LABEL_COND (PFN_NOTIFY, (num_devices == 0 && device_list != NULL),
                         CL_INVALID_VALUE);
 
+  for (cl_uint index = 0; index < num_devices; ++index)
+    POCL_GOTO_LABEL_COND (PFN_NOTIFY, device_list[index] == NULL,
+                         CL_INVALID_DEVICE);
+
   POCL_GOTO_LABEL_COND (PFN_NOTIFY, (pfn_notify == NULL && user_data != NULL),
                         CL_INVALID_VALUE);
 
@@ -693,7 +716,13 @@ compile_and_link_program(int compile_program,
 
   POCL_GOTO_LABEL_ON (FINISH,
                       ((program->source == NULL) &&
-                        (program->program_il == NULL) && (link_program == 0)),
+                        (program->program_il == NULL) && (link_program == 0)
+                        && !has_legacy_spir_inputs (
+                            program,
+                            num_devices ? num_devices
+                                        : program->associated_num_devices,
+                            num_devices ? device_list
+                                        : program->associated_devices)),
                       CL_INVALID_OPERATION,
                       "Cannot clCompileProgram when program has no source\n");
 

@@ -150,8 +150,10 @@ static int getModuleTriple(const char *input_stream, size_t size,
     return -1;
 
   auto triple_e = getBitcodeTargetTriple(buffer->getMemBufferRef());
-  if (!triple_e)
+  if (!triple_e) {
+    consumeError(triple_e.takeError());
     return -1;
+  }
   triple = triple_e.get();
   return 0;
 }
@@ -340,6 +342,33 @@ const char *pocl_get_distro_cpu_name(const char *kernellib_variant) {
   return NULL;
 }
 #endif
+
+bool pocl_is_legacy_spir12(const llvm::Module &module) {
+  if (module.getTargetTriple() != "spir64-unknown-unknown")
+    return false;
+  const auto *version = module.getNamedMetadata("opencl.spir.version");
+  if (!version || version->getNumOperands() != 1)
+    return false;
+  const auto *number = version->getOperand(0);
+  if (number->getNumOperands() != 2)
+    return false;
+
+  const auto *major = llvm::mdconst::dyn_extract<llvm::ConstantInt>(
+      number->getOperand(0));
+  const auto *minor = llvm::mdconst::dyn_extract<llvm::ConstantInt>(
+      number->getOperand(1));
+  return major && minor && major->equalsInt(1) && minor->equalsInt(2);
+}
+
+int pocl_bitcode_is_legacy_spir64(const char *bitcode, size_t size) {
+  std::string triple;
+  if (size < 4 || getModuleTriple(bitcode, size, triple) != 0
+      || triple != "spir64-unknown-unknown")
+    return 0;
+  llvm::LLVMContext context;
+  std::unique_ptr<llvm::Module> module(parseModuleIRMem(bitcode, size, &context));
+  return module && pocl_is_legacy_spir12(*module);
+}
 
 int pocl_bitcode_is_triple(const char *bitcode, size_t size, const char *triple) {
   std::string Triple;

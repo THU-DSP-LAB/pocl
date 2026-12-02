@@ -115,7 +115,19 @@ POname(clGetProgramBuildInfo)(cl_program            program,
 
   case CL_PROGRAM_BINARY_TYPE:
     {
-      POCL_RETURN_GETINFO(cl_program_binary_type, program->binary_type);
+      cl_program_binary_type type = program->binary_type;
+      if (type == CL_PROGRAM_BINARY_TYPE_NONE && program->legacy_spir_inputs)
+        {
+          const cl_device_id root = pocl_real_dev (device);
+          for (cl_uint i = 0; i < program->associated_num_devices; ++i)
+            if (program->associated_devices[i] == root
+                && program->legacy_spir_inputs[i])
+              {
+                type = CL_PROGRAM_BINARY_TYPE_INTERMEDIATE;
+                break;
+              }
+        }
+      POCL_RETURN_GETINFO (cl_program_binary_type, type);
     }
 
   case CL_PROGRAM_BUILD_GLOBAL_VARIABLE_TOTAL_SIZE:

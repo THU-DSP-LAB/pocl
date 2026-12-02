@@ -22,6 +22,7 @@
 */
 
 // TODO: Use get_local_linear_id() when available
+// CUDA launches have a nonzero work-group volume, so each copy loop advances.
 #define IMPLEMENT_ASYNC_STRIDED_COPY_FUNCS_SINGLE(GENTYPE)                    \
   __attribute__ ((overloadable)) event_t async_work_group_strided_copy (      \
     __local GENTYPE *dst, const __global GENTYPE *src, size_t num_gentypes,   \
@@ -32,6 +33,7 @@
       (get_local_id(1) +                                                      \
        (get_local_id(2) * get_local_size(1))) * get_local_size(0);            \
     size_t lsz = get_local_size(0) * get_local_size(1) * get_local_size(2);   \
+    __builtin_assume(lsz != 0);                                               \
     for (size_t i = lid; i < num_gentypes; i+=lsz)                            \
       dst[i] = src[i * src_stride];                                           \
     return event;                                                             \
@@ -46,6 +48,7 @@
       (get_local_id(1) +                                                      \
        (get_local_id(2) * get_local_size(1))) * get_local_size(0);            \
     size_t lsz = get_local_size(0) * get_local_size(1) * get_local_size(2);   \
+    __builtin_assume(lsz != 0);                                               \
     for (size_t i = lid; i < num_gentypes; i+=lsz)                            \
       dst[i * dst_stride] = src[i];                                           \
     return event;                                                             \

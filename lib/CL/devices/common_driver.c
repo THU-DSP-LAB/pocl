@@ -908,6 +908,10 @@ pocl_driver_supports_binary (cl_device_id device, size_t length,
     return 1;
 #endif
 
+  if (device->supported_spir_versions
+      && pocl_bitcode_is_legacy_spir64 (binary, length))
+    return 1;
+
   /* LLVM IR can be supported by the driver, if the triple matches */
   if (device->llvm_target_triplet
       && pocl_bitcode_is_triple (binary, length, device->llvm_target_triplet))

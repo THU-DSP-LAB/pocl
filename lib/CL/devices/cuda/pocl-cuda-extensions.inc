@@ -91,6 +91,7 @@ pocl_cuda_setup_optional_extensions (cl_device_id device,
 
   const char *extensions[] = {
     device->extensions,
+    device->supported_spir_versions ? " cl_khr_spir" : "",
     device->binary_semaphores ? " " CL_KHR_SEMAPHORE_EXTENSION_NAME : "",
     device->opaque_fd_semaphores
         ? " " CL_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME
