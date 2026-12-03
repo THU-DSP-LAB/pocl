@@ -111,7 +111,8 @@ argument_signatures_match (const pocl_argument_info *a,
   /* Some backends cannot supply sizes or optional argument metadata. */
   return a->type == b->type
          && (!a->type_size || !b->type_size || a->type_size == b->type_size)
-         && (a->type != POCL_ARG_TYPE_POINTER
+         && (a->type != POCL_ARG_TYPE_POINTER || !a->address_qualifier
+             || !b->address_qualifier
              || ARGP_IS_LOCAL (a) == ARGP_IS_LOCAL (b))
          && (!(known & POCL_HAS_KERNEL_ARG_ADDRESS_QUALIFIER)
              || a->address_qualifier == b->address_qualifier)
@@ -119,9 +120,10 @@ argument_signatures_match (const pocl_argument_info *a,
              || a->access_qualifier == b->access_qualifier)
          && (!(known & POCL_HAS_KERNEL_ARG_TYPE_QUALIFIER)
              || a->type_qualifier == b->type_qualifier)
+         && (!(known & POCL_HAS_KERNEL_ARG_NAME)
+             || strcmp (a->name, b->name) == 0)
          && (!(known & POCL_HAS_KERNEL_ARG_TYPE_NAME)
-             || (a->type_name && b->type_name
-                 && strcmp (a->type_name, b->type_name) == 0));
+             || strcmp (a->type_name, b->type_name) == 0);
 }
 
 static cl_bool
@@ -130,11 +132,16 @@ kernel_arguments_match (const pocl_kernel_device_layout *device,
 {
   if (!device->arg_info)
     return CL_TRUE;
-  cl_bitfield known = device->has_arg_metadata & candidate->has_arg_metadata;
   for (cl_uint i = 0; i < candidate->num_args; ++i)
-    if (!argument_signatures_match (&device->arg_info[i],
-                                    &candidate->arg_info[i], known))
-      return CL_FALSE;
+    {
+      const pocl_argument_info *a = &device->arg_info[i];
+      const pocl_argument_info *b = &candidate->arg_info[i];
+      cl_bitfield known
+          = pocl_argument_metadata (a, device->has_arg_metadata)
+            & pocl_argument_metadata (b, candidate->has_arg_metadata);
+      if (!argument_signatures_match (a, b, known))
+        return CL_FALSE;
+    }
   return CL_TRUE;
 }
 
@@ -144,17 +151,88 @@ kernel_signatures_match (const pocl_kernel_metadata_t *a,
 {
   if (strcmp (a->name, b->name) != 0 || a->num_args != b->num_args)
     return CL_FALSE;
-  const pocl_kernel_device_layout shared
-      = { .arg_info = a->arg_info, .has_arg_metadata = a->has_arg_metadata };
-  if (!kernel_arguments_match (&shared, b))
-    return CL_FALSE;
-  /* Unknown fields are compatible with known ones, so matching the shared
-     signature alone cannot detect disagreements between two other slots. */
+  /* Compare only executable slots. The shared signature can include fields
+     supplied by a slot that is being rebuilt. */
   for (cl_uint slot = 0; slot < program->num_devices; ++slot)
     if (pocl_program_device_executable (program, slot)
         && !kernel_arguments_match (&a->device_layouts[slot], b))
       return CL_FALSE;
   return CL_TRUE;
+}
+
+static pocl_argument_info
+merge_argument_info (pocl_argument_info dst, const pocl_argument_info *src,
+                     cl_bitfield known)
+{
+  if (!dst.metadata)
+    dst = *src;
+  if (!dst.type_size)
+    dst.type_size = src->type_size;
+  if (known & POCL_HAS_KERNEL_ARG_NAME)
+    dst.name = src->name;
+  if (known & POCL_HAS_KERNEL_ARG_TYPE_NAME)
+    dst.type_name = src->type_name;
+  if (!dst.address_qualifier || (known & POCL_HAS_KERNEL_ARG_ADDRESS_QUALIFIER))
+    dst.address_qualifier = src->address_qualifier;
+  if (known & POCL_HAS_KERNEL_ARG_ACCESS_QUALIFIER)
+    dst.access_qualifier = src->access_qualifier;
+  if (known & POCL_HAS_KERNEL_ARG_TYPE_QUALIFIER)
+    dst.type_qualifier = src->type_qualifier;
+  dst.metadata |= POCL_EXPLICIT_ARG_METADATA | known;
+  return dst;
+}
+
+static void
+merge_layout_arguments (pocl_kernel_metadata_t *meta,
+                        const pocl_kernel_device_layout *layout)
+{
+  meta->has_arg_metadata
+      |= layout->has_arg_metadata & POCL_HAS_LEGACY_SPIR_ARG_INFO;
+  for (cl_uint i = 0; i < meta->num_args; ++i)
+    {
+      const pocl_argument_info *arg = &layout->arg_info[i];
+      cl_bitfield known = pocl_argument_metadata (arg, layout->has_arg_metadata);
+      meta->arg_info[i] = merge_argument_info (meta->arg_info[i], arg, known);
+      meta->has_arg_metadata |= known;
+    }
+}
+
+static void
+refresh_shared_kernel_arguments (cl_program program,
+                                 pocl_kernel_metadata_t *meta)
+{
+  if (meta->num_args)
+    memset (meta->arg_info, 0, meta->num_args * sizeof (*meta->arg_info));
+  meta->has_arg_metadata = 0;
+  for (cl_uint slot = 0; slot < program->num_devices; ++slot)
+    {
+      const pocl_kernel_device_layout *layout = &meta->device_layouts[slot];
+      if (pocl_program_device_executable (program, slot)
+          && (!meta->num_args || layout->arg_info))
+        merge_layout_arguments (meta, layout);
+    }
+  meta->total_argument_storage_size = argument_storage_size (meta);
+}
+
+static cl_bool
+slot_argument_info_visible (cl_program program, cl_uint slot)
+{
+  const char *options = program->device_state[slot].effective_options;
+  return !options || strstr (options, "-cl-kernel-arg-info") != NULL;
+}
+
+static void
+refresh_shared_arguments (cl_program program)
+{
+  if (program->num_devices == 1)
+    return;
+  for (size_t i = 0; i < program->num_kernels; ++i)
+    refresh_shared_kernel_arguments (program, &program->kernel_meta[i]);
+  program->metadata_arg_info_visible = CL_FALSE;
+  for (cl_uint slot = 0; slot < program->num_devices; ++slot)
+    if (pocl_program_device_executable (program, slot)
+        && slot_argument_info_visible (program, slot))
+      program->metadata_arg_info_visible = CL_TRUE;
 }
 
 static void
@@ -224,6 +302,32 @@ merge_kernel_set (cl_program program, cl_uint slot, kernel_metadata_set set)
 }
 
 static cl_int
+create_shared_arguments (pocl_kernel_metadata_t *meta, cl_uint count,
+                         cl_uint slot)
+{
+  pocl_kernel_device_layout *layouts = calloc (count, sizeof (*layouts));
+  if (!layouts)
+    return CL_OUT_OF_HOST_MEMORY;
+  pocl_argument_info *shared = NULL;
+  if (meta->num_args)
+    {
+      shared = calloc (meta->num_args, sizeof (*shared));
+      if (!shared)
+        {
+          free (layouts);
+          return CL_OUT_OF_HOST_MEMORY;
+        }
+    }
+  layouts[slot] = meta->layout;
+  layouts[slot].arg_info = meta->arg_info;
+  layouts[slot].has_arg_metadata = meta->has_arg_metadata;
+  meta->layout.local_sizes = NULL;
+  meta->device_layouts = layouts;
+  meta->arg_info = shared;
+  return CL_SUCCESS;
+}
+
+static cl_int
 adopt_kernel_set (cl_program program, cl_uint slot, kernel_metadata_set set)
 {
   for (size_t i = 0; i < set.count; ++i)
@@ -232,20 +336,14 @@ adopt_kernel_set (cl_program program, cl_uint slot, kernel_metadata_set set)
       meta->total_argument_storage_size = argument_storage_size (meta);
       if (program->num_devices == 1)
         continue;
-      meta->device_layouts
-          = calloc (program->num_devices, sizeof (*meta->device_layouts));
-      if (!meta->device_layouts)
-        return CL_OUT_OF_HOST_MEMORY;
-      meta->device_layouts[slot] = meta->layout;
-      meta->device_layouts[slot].arg_info = meta->arg_info;
-      meta->device_layouts[slot].has_arg_metadata = meta->has_arg_metadata;
-      meta->layout.local_sizes = NULL;
+      cl_int err = create_shared_arguments (meta, program->num_devices, slot);
+      if (err != CL_SUCCESS)
+        return err;
     }
   program->num_kernels = set.count;
   program->kernel_meta = set.kernels;
-  const char *options = program->device_state[slot].effective_options;
   program->metadata_arg_info_visible
-      = !options || strstr (options, "-cl-kernel-arg-info") != NULL;
+      = slot_argument_info_visible (program, slot);
   return CL_SUCCESS;
 }
 

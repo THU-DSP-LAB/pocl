@@ -373,6 +373,15 @@ clIcdSetPlatformDispatchDataKHR (cl_platform_id platform, void *dispatch_data);
 #define POCL_HAS_KERNEL_ARG_TYPE_QUALIFIER     8
 #define POCL_HAS_KERNEL_ARG_NAME               16
 #define POCL_HAS_LEGACY_SPIR_ARG_INFO          32
+#define POCL_EXPLICIT_ARG_METADATA            128
+#define POCL_OPTIONAL_ARG_METADATA                                            \
+  (POCL_HAS_KERNEL_ARG_ADDRESS_QUALIFIER | POCL_HAS_KERNEL_ARG_ACCESS_QUALIFIER \
+   | POCL_HAS_KERNEL_ARG_TYPE_NAME | POCL_HAS_KERNEL_ARG_TYPE_QUALIFIER         \
+   | POCL_HAS_KERNEL_ARG_NAME)
+
+/* Reserve a bit outside the OpenCL type qualifier flags. A zero type
+   qualifier is CL_KERNEL_ARG_TYPE_NONE and is valid metadata. */
+#define POCL_ARG_TYPE_QUALIFIER_UNAVAILABLE UINT32_C (0x80000000)
 
 /* pocl specific flag, for "hidden" default queues allocated in each context */
 #define CL_QUEUE_HIDDEN (1 << 10)
@@ -424,7 +433,28 @@ typedef struct pocl_argument_info {
   cl_kernel_arg_type_qualifier type_qualifier;
   pocl_argument_type type;
   unsigned type_size;
+  /* Used by the shared signature when fields are known for only some args. */
+  cl_uchar metadata;
 } pocl_argument_info;
+
+static inline cl_bitfield
+pocl_argument_metadata (const pocl_argument_info *arg, cl_bitfield kernel_flags)
+{
+  if (arg->metadata & POCL_EXPLICIT_ARG_METADATA)
+    return arg->metadata & POCL_OPTIONAL_ARG_METADATA;
+  kernel_flags &= POCL_OPTIONAL_ARG_METADATA;
+  if (!arg->name || !arg->name[0])
+    kernel_flags &= ~POCL_HAS_KERNEL_ARG_NAME;
+  if (!arg->type_name || !arg->type_name[0])
+    kernel_flags &= ~POCL_HAS_KERNEL_ARG_TYPE_NAME;
+  if (!arg->address_qualifier)
+    kernel_flags &= ~POCL_HAS_KERNEL_ARG_ADDRESS_QUALIFIER;
+  if (!arg->access_qualifier)
+    kernel_flags &= ~POCL_HAS_KERNEL_ARG_ACCESS_QUALIFIER;
+  if (arg->type_qualifier == POCL_ARG_TYPE_QUALIFIER_UNAVAILABLE)
+    kernel_flags &= ~POCL_HAS_KERNEL_ARG_TYPE_QUALIFIER;
+  return kernel_flags;
+}
 
 /* Struct for storing information of a cl_mem that should
    be migrated to the device before executing a kernel. */
@@ -1953,6 +1983,7 @@ typedef struct pocl_kernel_metadata_s
   pocl_kernel_device_layout *device_layouts;
   char *name;
   char *attributes;
+  /* Multi-device shared arguments borrow strings from the executable slots. */
   struct pocl_argument_info *arg_info;
   cl_bitfield has_arg_metadata;
   size_t wg_size_hint[OPENCL_MAX_DIMENSION];

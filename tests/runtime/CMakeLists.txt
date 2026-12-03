@@ -683,5 +683,26 @@ if(ENABLE_REMOTE_CLIENT AND ENABLE_REMOTE_SERVER AND ENABLE_HOST_CPU_DEVICES)
     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/scripts/test_remote_runner_single.sh"
             "${CMAKE_BINARY_DIR}" "tests/runtime/test_remote_workgroup_metadata")
   set_tests_properties(remote/test_remote_workgroup_metadata PROPERTIES
-    TIMEOUT 150 LABELS remote ENVIRONMENT "POCL_TEST_REMOTE_TWO_DEVICES=1")
+    TIMEOUT 150 LABELS remote RESOURCE_LOCK pocld_ports
+    ENVIRONMENT "POCL_TEST_REMOTE_TWO_DEVICES=1")
+endif()
+
+if(ENABLE_REMOTE_CLIENT AND ENABLE_REMOTE_SERVER AND HOST_CPU_ENABLE_SPIRV
+    AND HOST_LLVM_SPIRV)
+  set(spirv "${CMAKE_CURRENT_BINARY_DIR}/remote_spirv_metadata.spv")
+  set(spirv_source "${CMAKE_CURRENT_SOURCE_DIR}/remote_spirv_metadata.cl")
+  add_custom_command(OUTPUT "${spirv}"
+    COMMAND "${HOST_CLANG}" -x cl -target spir64-unknown-unknown -cl-std=CL1.2
+      -cl-kernel-arg-info -fno-discard-value-names -emit-llvm -c "${spirv_source}"
+      -o "${spirv}.bc"
+    COMMAND "${HOST_LLVM_SPIRV}" "${spirv}.bc" -o "${spirv}"
+    DEPENDS "${spirv_source}" VERBATIM)
+  add_executable(test_remote_spirv_metadata test_remote_spirv_metadata.c "${spirv}")
+  target_link_libraries(test_remote_spirv_metadata PRIVATE ${POCLU_LINK_OPTIONS})
+  add_symlink_to_built_opencl_dynlib(test_remote_spirv_metadata)
+  add_test(NAME remote/test_remote_spirv_metadata
+    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/scripts/test_remote_runner_with_local.sh"
+            "${CMAKE_BINARY_DIR}" "tests/runtime/test_remote_spirv_metadata" "${spirv}")
+  set_tests_properties(remote/test_remote_spirv_metadata PROPERTIES
+    TIMEOUT 150 LABELS remote RESOURCE_LOCK pocld_ports)
 endif()

@@ -453,8 +453,6 @@ reset_device_build (cl_program program, cl_uint i)
       && (state->status != CL_BUILD_NONE || program->data[i]
           || program->llvm_irs[i]))
     device->ops->free_program (device, program, i);
-  for (size_t k = 0; k < program->num_kernels; ++k)
-    pocl_clear_kernel_device_signature (&program->kernel_meta[k], i);
   POCL_MEM_FREE (program->build_log[i]);
   POCL_MEM_FREE (state->options);
   POCL_MEM_FREE (state->effective_options);
@@ -863,6 +861,8 @@ finalize_build (cl_program program, const build_targets *targets,
     }
   /* No newly built slot can publish an executable with a different kernel
      interface. A subset build leaves the other executable slots usable. */
+  if (metadata_status == CL_SUCCESS)
+    refresh_shared_arguments (program);
   cl_int result = metadata_status;
   for (cl_uint i = 0; i < targets->count; ++i)
     {
@@ -883,8 +883,13 @@ finalize_build (cl_program program, const build_targets *targets,
             result = err;
         }
     }
-  if (result != CL_SUCCESS && !pocl_program_has_executable (program))
-    clear_kernel_metadata (program);
+  if (result != CL_SUCCESS)
+    {
+      if (pocl_program_has_executable (program))
+        refresh_shared_arguments (program);
+      else
+        clear_kernel_metadata (program);
+    }
   return result;
 }
 
@@ -897,8 +902,15 @@ build_selected_devices (cl_program program, const build_targets *targets,
 
   for (cl_uint i = 0; i < targets->count; ++i)
     reset_device_build (program, targets->slots[i]);
+  /* Finish backend cleanup before releasing the shared signature's strings. */
+  for (size_t k = 0; k < program->num_kernels; ++k)
+    for (cl_uint i = 0; i < targets->count; ++i)
+      pocl_clear_kernel_device_signature (&program->kernel_meta[k],
+                                         targets->slots[i]);
   cl_bool retained_executable = pocl_program_has_executable (program);
-  if (!retained_executable)
+  if (retained_executable)
+    refresh_shared_arguments (program);
+  else
     clear_kernel_metadata (program);
 
   program->main_build_log[0] = 0;

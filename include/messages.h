@@ -770,6 +770,10 @@ extern "C"
     Local
   } PoclRemoteArgType;
 
+  /* Empty strings and zero address/access qualifiers denote absent metadata.
+     Type qualifiers need a distinct marker because NONE is zero. */
+#define POCL_REMOTE_TYPE_QUALIFIER_UNAVAILABLE UINT32_C (0x80000000)
+
   typedef struct __attribute__ ((packed)) ArgumentInfo_s
   {
     POCL_ALIGNAS(8) // Meant for aligning the structure, not the members.

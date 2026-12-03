@@ -49,7 +49,7 @@ POname(clGetKernelArgInfo)(cl_kernel      kernel ,
         "argument information is not available!\n");
 
   struct pocl_argument_info *arg = &kernel->meta->arg_info[arg_indx];
-  cl_bitfield am = kernel->meta->has_arg_metadata;
+  cl_bitfield am = pocl_argument_metadata (arg, kernel->meta->has_arg_metadata);
   switch (param_name) {
     case CL_KERNEL_ARG_ADDRESS_QUALIFIER:
       if (!(am & POCL_HAS_KERNEL_ARG_ADDRESS_QUALIFIER))

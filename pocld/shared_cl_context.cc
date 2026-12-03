@@ -464,7 +464,8 @@ void SharedCLContext::updateKernelArgMDFromSPIRV(
   cl_kernel_arg_access_qualifier Access;
   Addr = CL_KERNEL_ARG_ADDRESS_PRIVATE;
   Access = CL_KERNEL_ARG_ACCESS_NONE;
-  strncpy(MD.name, AInfo.Name.c_str(), MAX_PACKED_STRING_LEN);
+  strncpy(MD.name, AInfo.HasName ? AInfo.Name.c_str() : "",
+          MAX_PACKED_STRING_LEN);
   MD.name[MAX_PACKED_STRING_LEN - 1] = 0;
   MD.type_name[0] = 0;
 
@@ -489,7 +490,7 @@ void SharedCLContext::updateKernelArgMDFromSPIRV(
       Addr = CL_KERNEL_ARG_ADDRESS_CONSTANT;
       break;
     case SPIRVParser::OCLSpace::Unknown:
-      Addr = CL_KERNEL_ARG_ADDRESS_PRIVATE;
+      Addr = 0;
       break;
     }
     break;
@@ -508,6 +509,9 @@ void SharedCLContext::updateKernelArgMDFromSPIRV(
     if (!Readable && Writable) {
       Access = CL_KERNEL_ARG_ACCESS_WRITE_ONLY;
     }
+    if (!Readable && !Writable) {
+      Access = 0;
+    }
     break;
   }
   case SPIRVParser::OCLType::Sampler: {
@@ -517,6 +521,8 @@ void SharedCLContext::updateKernelArgMDFromSPIRV(
   case SPIRVParser::OCLType::Opaque: {
     POCL_MSG_WARN("Unknown SPIR-V argument type 'Opaque', ignoring.\n");
     MD.type = PoclRemoteArgType::POD;
+    Addr = 0;
+    Access = 0;
     break;
   }
   }
@@ -1909,20 +1915,25 @@ int SharedCLContext::buildOrLinkProgram(
           kernels[i].getArgInfo<CL_KERNEL_ARG_ACCESS_QUALIFIER>(arg_index,
                                                                 &ArgErr);
       bool HaveAccessQualifier = (ArgErr == CL_SUCCESS);
+      if (!HaveAccessQualifier)
+        temp_arg.access_qualifier = 0;
 
       temp_arg.address_qualifier =
           kernels[i].getArgInfo<CL_KERNEL_ARG_ADDRESS_QUALIFIER>(arg_index,
                                                                  &ArgErr);
       bool HaveAddressQualifier = (ArgErr == CL_SUCCESS);
+      if (!HaveAddressQualifier)
+        temp_arg.address_qualifier = 0;
 
       temp_arg.type_qualifier =
           kernels[i].getArgInfo<CL_KERNEL_ARG_TYPE_QUALIFIER>(arg_index,
                                                               &ArgErr);
-      bool HaveTypeQualifier = (ArgErr == CL_SUCCESS);
+      if (ArgErr != CL_SUCCESS)
+        temp_arg.type_qualifier = POCL_REMOTE_TYPE_QUALIFIER_UNAVAILABLE;
 
       std::string arg_typename =
           kernels[i].getArgInfo<CL_KERNEL_ARG_TYPE_NAME>(arg_index, &ArgErr);
-      bool HaveArgType = (ArgErr == CL_SUCCESS);
+      bool HaveArgType = (ArgErr == CL_SUCCESS && !arg_typename.empty());
       if (HaveArgType) {
         std::strncpy(temp_arg.type_name, arg_typename.c_str(),
                      MAX_PACKED_STRING_LEN);
@@ -1930,7 +1941,7 @@ int SharedCLContext::buildOrLinkProgram(
 
       std::string arg_name =
           kernels[i].getArgInfo<CL_KERNEL_ARG_NAME>(arg_index, &ArgErr);
-      bool HaveArgName = (ArgErr == CL_SUCCESS);
+      bool HaveArgName = (ArgErr == CL_SUCCESS && !arg_name.empty());
       if (HaveArgName) {
         std::strncpy(temp_arg.name, arg_name.c_str(), MAX_PACKED_STRING_LEN);
       }

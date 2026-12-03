@@ -841,8 +841,10 @@ private:
         OCLFuncInfo *FI = FunctionTypeMap_[KernelTypeID].get();
         OCLArgTypeInfo &AI = FI->ArgTypeInfo[CurrentKernelParam];
         int32_t ParamID = Inst.getFunctionParamID();
-        if (NameMap_.find(ParamID) != NameMap_.end()) {
-          AI.Name = NameMap_[ParamID];
+        auto ParamName = NameMap_.find(ParamID);
+        if (ParamName != NameMap_.end()) {
+          AI.Name = ParamName->second;
+          AI.HasName = !AI.Name.empty();
         } else {
           AI.Name = "unknown";
         }

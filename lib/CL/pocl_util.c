@@ -2515,8 +2515,7 @@ pocl_clear_kernel_device_signature (pocl_kernel_metadata_t *meta,
   if (!meta->device_layouts)
     return;
   pocl_kernel_device_layout *layout = &meta->device_layouts[slot];
-  if (layout->arg_info != meta->arg_info)
-    free_kernel_arg_info (layout->arg_info, meta->num_args);
+  free_kernel_arg_info (layout->arg_info, meta->num_args);
   layout->arg_info = NULL;
   layout->has_arg_metadata = 0;
 }
@@ -2529,7 +2528,10 @@ pocl_free_kernel_metadata (cl_program program, pocl_kernel_metadata_t *meta)
   POCL_MEM_FREE (meta->name);
   for (j = 0; meta->device_layouts && j < program->num_devices; ++j)
     pocl_clear_kernel_device_signature (meta, j);
-  free_kernel_arg_info (meta->arg_info, meta->num_args);
+  if (meta->device_layouts)
+    free (meta->arg_info);
+  else
+    free_kernel_arg_info (meta->arg_info, meta->num_args);
   POCL_MEM_FREE (meta->max_subgroups);
   POCL_MEM_FREE (meta->compile_subgroups);
   POCL_MEM_FREE (meta->max_workgroup_size);

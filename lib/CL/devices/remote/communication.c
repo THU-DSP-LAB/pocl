@@ -2837,10 +2837,17 @@ decode_argument (remote_metadata_reader *reader, pocl_argument_info *arg)
     }
   arg->access_qualifier = wire.access_qualifier;
   arg->address_qualifier = wire.address_qualifier;
-  arg->type_qualifier = wire.type_qualifier;
-  arg->name = strndup (wire.name, sizeof (wire.name));
-  arg->type_name = strndup (wire.type_name, sizeof (wire.type_name));
-  return arg->name && arg->type_name ? CL_SUCCESS : CL_OUT_OF_HOST_MEMORY;
+  arg->type_qualifier
+      = wire.type_qualifier == POCL_REMOTE_TYPE_QUALIFIER_UNAVAILABLE
+            ? POCL_ARG_TYPE_QUALIFIER_UNAVAILABLE : wire.type_qualifier;
+  if (wire.type == Local)
+    arg->address_qualifier = CL_KERNEL_ARG_ADDRESS_LOCAL;
+  if (wire.name[0] && !(arg->name = strndup (wire.name, sizeof (wire.name))))
+    return CL_OUT_OF_HOST_MEMORY;
+  if (wire.type_name[0]
+      && !(arg->type_name = strndup (wire.type_name, sizeof (wire.type_name))))
+    return CL_OUT_OF_HOST_MEMORY;
+  return CL_SUCCESS;
 }
 
 typedef struct
@@ -2873,7 +2880,6 @@ decode_kernel (remote_metadata_reader *reader, remote_metadata_target target,
   meta->layout.reqd_wg_size[0] = wire.reqd_wg_size.x;
   meta->layout.reqd_wg_size[1] = wire.reqd_wg_size.y;
   meta->layout.reqd_wg_size[2] = wire.reqd_wg_size.z;
-  meta->has_arg_metadata = (cl_bitfield)-1;
   if (arg_count)
     {
       meta->arg_info = calloc (arg_count, sizeof (*meta->arg_info));
@@ -2886,6 +2892,8 @@ decode_kernel (remote_metadata_reader *reader, remote_metadata_target target,
       cl_int err = decode_argument (reader, &meta->arg_info[i]);
       if (err != CL_SUCCESS)
         return err;
+      meta->has_arg_metadata |= pocl_argument_metadata (
+          &meta->arg_info[i], POCL_OPTIONAL_ARG_METADATA);
     }
   return CL_SUCCESS;
 }

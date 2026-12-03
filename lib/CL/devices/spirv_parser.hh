@@ -82,6 +82,7 @@ struct OCLArgTypeInfo {
   OCLSpace Space;
   size_t Size;
   std::string Name;
+  bool HasName = false;
   ArgAttrs Attrs;
   uint32_t Alignment;
   // this SPIRV type ID; for parsing only,

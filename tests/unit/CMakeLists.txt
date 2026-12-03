@@ -60,3 +60,6 @@ target_include_directories(test_buffer_ranges PRIVATE
   ${CMAKE_SOURCE_DIR}/lib/CL ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME "unit/test_buffer_ranges" COMMAND test_buffer_ranges)
 set_tests_properties("unit/test_buffer_ranges" PROPERTIES TIMEOUT 60)
+
+add_unit_test(test_kernel_metadata_merge.c)
+set_tests_properties("unit/test_kernel_metadata_merge" PROPERTIES TIMEOUT 30)
