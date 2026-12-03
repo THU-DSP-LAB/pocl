@@ -9,6 +9,7 @@ typedef struct
   const pocl_argument *arguments;
   const size_t *alignments;
   size_t alignment_count;
+  unsigned device_i;
 } pocl_cuda_local_layout_input;
 
 typedef struct
@@ -58,23 +59,27 @@ pocl_cuda_validate_local_layout (const pocl_cuda_local_layout_input *input)
   const pocl_kernel_metadata_t *meta = input->meta;
   if (meta->num_args && (!meta->arg_info || !input->arguments))
     return CL_INVALID_KERNEL;
+  const pocl_kernel_device_layout *layout
+      = pocl_kernel_layout (meta, input->device_i);
   if (pocl_cuda_has_local_arguments (meta)
-      && meta->num_locals && !meta->local_sizes)
+      && layout->num_locals && !layout->local_sizes)
     return CL_INVALID_KERNEL;
   return CL_SUCCESS;
 }
 
 static size_t
-pocl_cuda_local_abi_count (const pocl_kernel_metadata_t *meta)
+pocl_cuda_local_abi_count (const pocl_kernel_metadata_t *meta,
+                          unsigned device_i)
 {
   return (size_t)meta->num_args
-      + (pocl_cuda_has_local_arguments (meta) ? meta->num_locals : 0);
+      + (pocl_cuda_has_local_arguments (meta)
+             ? pocl_kernel_layout (meta, device_i)->num_locals : 0);
 }
 
 static int
 pocl_cuda_valid_alignment_count (const pocl_cuda_local_layout_input *input)
 {
-  size_t count = pocl_cuda_local_abi_count (input->meta);
+  size_t count = pocl_cuda_local_abi_count (input->meta, input->device_i);
   return input->alignment_count == count && (!count || input->alignments);
 }
 
@@ -88,14 +93,16 @@ pocl_cuda_plan_local_layout (const pocl_cuda_local_layout_input *input,
   if (!pocl_cuda_valid_alignment_count (input))
     return CL_INVALID_KERNEL;
   const pocl_kernel_metadata_t *meta = input->meta;
-  size_t count = pocl_cuda_local_abi_count (meta);
+  const pocl_kernel_device_layout *layout
+      = pocl_kernel_layout (meta, input->device_i);
+  size_t count = pocl_cuda_local_abi_count (meta, input->device_i);
   pocl_cuda_local_cursor cursor = { 0, 0 };
   for (size_t i = 0; i < count; ++i)
     {
       int automatic = i >= meta->num_args;
       if (!automatic && !pocl_cuda_is_local_argument (&meta->arg_info[i]))
         continue;
-      size_t size = automatic ? meta->local_sizes[i - meta->num_args]
+      size_t size = automatic ? layout->local_sizes[i - meta->num_args]
                               : input->arguments[i].size;
       cl_int error = pocl_cuda_append_local (&cursor, size, input->alignments[i]);
       if (error != CL_SUCCESS)

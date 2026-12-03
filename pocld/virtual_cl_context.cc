@@ -215,6 +215,9 @@ private:
 
   void FreeBuffer(Request *req, Reply *rep);
 
+  void writeBuildKernelMetadata(const BuildProgramMsg_t &build, uint32_t id,
+                                std::vector<uint8_t> &buffer);
+
   void BuildOrLinkProgram(Request *req, Reply *rep, bool is_binary,
                           bool is_builtin, bool is_dbk, bool is_spirv,
                           bool CompileOnly = false, bool LinkOnly = false);
@@ -749,6 +752,35 @@ void VirtualCLContext::FreeBuffer(Request *req, Reply *rep) {
 #define WRITE_STRING(str, len)                                                 \
   Buf.insert(Buf.end(), (uint8_t *)str, ((uint8_t *)str) + len)
 
+void VirtualCLContext::writeBuildKernelMetadata(
+    const BuildProgramMsg_t &build, uint32_t id, std::vector<uint8_t> &Buf) {
+  const size_t metaStart = Buf.size();
+  uint64_t metaSize = 0;
+  WRITE_BYTES(metaSize);
+  if (build.kernel_metadata_format == POCL_REMOTE_KERNEL_META_TAG) {
+    uint32_t metaTag = POCL_REMOTE_KERNEL_META_TAG;
+    WRITE_BYTES(metaTag);
+    for (size_t slot = 0; slot < build.num_devices; ++slot) {
+      const uint32_t platform = build.platforms[slot];
+      const uint32_t device = build.devices[slot];
+      uint64_t key = (uint64_t(platform) << 32) | device;
+      WRITE_BYTES(key);
+      const size_t blockStart = Buf.size();
+      uint64_t blockSize = 0;
+      WRITE_BYTES(blockSize);
+      SharedContextList[platform]->writeKernelMeta(id, device, Buf);
+      blockSize = Buf.size() - blockStart - sizeof(blockSize);
+      std::memcpy(Buf.data() + blockStart, &blockSize, sizeof(blockSize));
+    }
+  } else {
+    // An older client expects a single metadata block in its existing format.
+    SharedContextList[build.platforms[0]]->writeKernelMeta(id, build.devices[0],
+                                                          Buf);
+  }
+  metaSize = Buf.size() - metaStart - sizeof(metaSize);
+  std::memcpy(Buf.data() + metaStart, &metaSize, sizeof(metaSize));
+}
+
 void VirtualCLContext::BuildOrLinkProgram(Request *req, Reply *rep,
                                           bool is_binary, bool is_builtin,
                                           bool is_dbk, bool is_spirv,
@@ -842,7 +874,7 @@ void VirtualCLContext::BuildOrLinkProgram(Request *req, Reply *rep,
   // write build logs even on error
   WRITE_BYTES(m.num_devices);
   for (j = 0; j < m.num_devices; ++j) {
-    uint64_t id = ((uint64_t)m.platforms[i] << 32) + m.devices[i];
+    uint64_t id = ((uint64_t)m.platforms[j] << 32) + m.devices[j];
     if (build_logs.find(id) == build_logs.end()) {
       uint32_t zero = 0;
       WRITE_BYTES(zero);
@@ -853,13 +885,8 @@ void VirtualCLContext::BuildOrLinkProgram(Request *req, Reply *rep,
     }
   }
 
-  if (err == CL_SUCCESS) {
-    // write metadata
-    assert(ProgramContexts.size() > 0);
-    size_t kernel_meta_size = 0;
-    ProgramContexts[0]->writeKernelMeta(id, Buf, &kernel_meta_size);
-    POCL_MSG_PRINT_GENERAL("Kernel meta size: %" PRIuS " \n", kernel_meta_size);
-  }
+  if (err == CL_SUCCESS)
+    writeBuildKernelMetadata(m, id, Buf);
 
   if (err == CL_SUCCESS) {
     if (!is_binary && !is_builtin && !is_spirv) {
@@ -907,6 +934,7 @@ void VirtualCLContext::FreeProgram(Request *req, Reply *rep) {
   TP_FREE_PROGRAM(req->Body.msg_id, req->Body.client_did, id);
 
   ProgramIDset.erase(id);
+  ProgramPlatformBuildMap.erase(id);
   RETURN_IF_ERR;
   replyOK(rep, MessageType_FreeProgramReply);
 }
@@ -930,9 +958,8 @@ void VirtualCLContext::CreateKernel(Request *req, Reply *rep) {
   }
   TP_CREATE_KERNEL(req->Body.msg_id, req->Body.client_did, id);
   if (err != CL_SUCCESS) {
-    for (j = 0; j < i; ++j) {
-      err = contexts[i]->freeKernel(id);
-    }
+    for (j = 0; j < i; ++j)
+      contexts[j]->freeKernel(id);
   }
 
   RETURN_IF_ERR;

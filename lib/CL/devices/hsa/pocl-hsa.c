@@ -953,6 +953,8 @@ setup_kernel_args (pocl_hsa_device_data_t *d,
   const char *last_pos = event_data->kernargs + max_args_size;
   cl_kernel kernel = cmd->command.run.kernel;
   pocl_kernel_metadata_t *meta = kernel->meta;
+  const pocl_kernel_device_layout *layout
+      = pocl_kernel_layout (meta, cmd->program_device_i);
 
   POCL_MSG_PRINT_INFO ("setup_kernel_args for %s\n",
 		       cmd->command.run.kernel->name);
@@ -965,14 +967,14 @@ setup_kernel_args (pocl_hsa_device_data_t *d,
   } while (0)
 
   size_t i;
-  for (i = 0; i < meta->num_args + meta->num_locals; ++i)
+  for (i = 0; i < meta->num_args + layout->num_locals; ++i)
     {
-      struct pocl_argument *al = &(cmd->command.run.arguments[i]);
+      struct pocl_argument *al = i < meta->num_args
+                                     ? &cmd->command.run.arguments[i] : NULL;
 
-      if (i >= meta->num_args || ARG_IS_LOCAL (meta->arg_info[i]))
+      if (!al || ARG_IS_LOCAL (meta->arg_info[i]))
         {
-	  size_t buf_size = ARG_IS_LOCAL (meta->arg_info[i]) ?
-	    al->size : meta->local_sizes[i - meta->num_args];
+	  size_t buf_size = al ? al->size : layout->local_sizes[i - meta->num_args];
           if (d->device->device_alloca_locals)
             {
               /* Local buffers are allocated in the device side work-group

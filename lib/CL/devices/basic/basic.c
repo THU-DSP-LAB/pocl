@@ -251,6 +251,8 @@ pocl_basic_run (void *data, _cl_command_node *cmd)
   pocl_kernel_metadata_t *meta = kernel->meta;
   struct pocl_context *pc = &cmd->command.run.pc;
   cl_uint dev_i = cmd->program_device_i;
+  const pocl_kernel_device_layout *layout
+      = pocl_kernel_layout (meta, dev_i);
 
   if (program->builtin_kernel_attributes)
     {
@@ -269,7 +271,7 @@ pocl_basic_run (void *data, _cl_command_node *cmd)
   assert (data != NULL);
 
   void **arguments = (void **)malloc (sizeof (void *)
-                                      * (meta->num_args + meta->num_locals));
+                                      * (meta->num_args + layout->num_locals));
 
   /* Process the kernel arguments. Convert the opaque buffer
      pointers to real device pointers, allocate dynamic local
@@ -353,19 +355,19 @@ pocl_basic_run (void *data, _cl_command_node *cmd)
       /* Local buffers are allocated in the device side work-group
          launcher. Let's pass only the sizes of the local args in
          the arg buffer. */
-      for (i = 0; i < meta->num_locals; ++i)
+      for (i = 0; i < layout->num_locals; ++i)
         {
           assert (sizeof (size_t) == sizeof (void *));
-          size_t s = meta->local_sizes[i];
+          size_t s = layout->local_sizes[i];
           size_t j = meta->num_args + i;
           *(size_t *)(arguments[j]) = s;
         }
     }
   else
     {
-      for (i = 0; i < meta->num_locals; ++i)
+      for (i = 0; i < layout->num_locals; ++i)
         {
-          size_t s = meta->local_sizes[i];
+          size_t s = layout->local_sizes[i];
           size_t j = meta->num_args + i;
           arguments[j] = malloc (sizeof (void *));
           void *pp = pocl_aligned_malloc (MAX_EXTENDED_ALIGNMENT, s);
@@ -388,7 +390,8 @@ pocl_basic_run (void *data, _cl_command_node *cmd)
    * to avoid influencing the environment on return */
   unsigned rm, ftz;
   pocl_cpu_save_rm_and_ftz (&rm, &ftz);
-  pocl_cpu_setup_rm_and_ftz (cmd->device, program);
+  pocl_cpu_setup_rm_and_ftz (cmd->device,
+                            program->device_state[dev_i].flush_denorms);
 
   for (z = 0; z < pc->num_groups[2]; ++z)
     for (y = 0; y < pc->num_groups[1]; ++y)
@@ -434,7 +437,7 @@ pocl_basic_run (void *data, _cl_command_node *cmd)
     }
 
   if (!cmd->device->device_alloca_locals)
-    for (i = 0; i < meta->num_locals; ++i)
+    for (i = 0; i < layout->num_locals; ++i)
       {
         pocl_aligned_free (*(void **)(arguments[meta->num_args + i]));
         POCL_MEM_FREE (arguments[meta->num_args + i]);
@@ -938,7 +941,8 @@ pocl_basic_get_subgroup_info_ext (cl_device_id device,
   /* The SG size is the size required with the intel_reqd_sub_group_size
      kernel attribute, otherwise WG_x. This must be kept in sync with the
      device-side implementation in lib/kernel/subgroups.cl. */
-  size_t sg_size = kernel->meta->reqd_sub_group_size;
+  size_t sg_size
+      = pocl_kernel_layout (kernel->meta, program_device_i)->reqd_sub_group_size;
   if (sg_size == 0 && input_value != NULL && input_value_size >= sizeof (size_t))
     sg_size = ((size_t *)input_value)[0];
 

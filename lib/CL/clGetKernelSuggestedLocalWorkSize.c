@@ -47,8 +47,6 @@ POname (clGetKernelSuggestedLocalWorkSizeKHR) (
 
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (program)), CL_INVALID_PROGRAM);
 
-  POCL_RETURN_ERROR_COND ((program->build_status != CL_BUILD_SUCCESS),
-                          CL_INVALID_PROGRAM_EXECUTABLE);
 
   for (cl_uint i = 0; i < kernel->meta->num_args; ++i)
     {
@@ -74,14 +72,12 @@ POname (clGetKernelSuggestedLocalWorkSizeKHR) (
         }
     }
 
-  cl_uint program_dev_i = CL_UINT_MAX;
+  cl_uint program_dev_i
+      = pocl_program_device_index (program, command_queue->device);
   cl_device_id realdev = pocl_real_dev (command_queue->device);
-  for (unsigned i = 0; i < kernel->program->num_devices; ++i)
-    {
-      if (kernel->program->devices[i] == realdev)
-        program_dev_i = i;
-    }
-  assert (program_dev_i < CL_UINT_MAX);
+  POCL_RETURN_ERROR_COND (
+      !pocl_program_device_executable (program, program_dev_i),
+      CL_INVALID_PROGRAM_EXECUTABLE);
 
   size_t offset[3];
   size_t num_groups[3];

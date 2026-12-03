@@ -54,6 +54,8 @@ static inline bool is_image_type(llvm::Type *ArgType,
   if (ArgType->isPointerTy() || ArgType->isTargetExtTy()) {
     assert(has_arg_meta & POCL_HAS_KERNEL_ARG_TYPE_NAME);
     llvm::StringRef name(ArgInfo.type_name);
+    if (!name.consume_front("read_only_"))
+      name.consume_front("write_only_");
     if ((has_arg_meta & POCL_HAS_KERNEL_ARG_ACCESS_QUALIFIER) &&
         (ArgInfo.access_qualifier != CL_KERNEL_ARG_ACCESS_NONE)) {
       if (name.starts_with("image2d_") || name.starts_with("image3d_") ||
@@ -440,11 +442,8 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
     return CL_INVALID_PROGRAM_EXECUTABLE;
   }
 
-  DataLayout *TD = nullptr;
-  const std::string &ModuleDataLayout =
-      input->getDataLayout().getStringRepresentation();
-  assert(!ModuleDataLayout.empty());
-  TD = new DataLayout(ModuleDataLayout);
+  const DataLayout &TD = input->getDataLayout();
+  assert(!TD.getStringRepresentation().empty());
 
   std::vector<llvm::Function *> kernels;
 
@@ -504,6 +503,9 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
            kernel_name, program, input);
 #endif
 
+    if (KernelFunction->getMetadata("pocl.legacy_spir"))
+      meta->has_arg_metadata |= POCL_HAS_LEGACY_SPIR_ARG_INFO;
+
     locals.clear();
 
     for (llvm::Module::global_iterator i = input->global_begin(),
@@ -516,15 +518,15 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
       }
     }
 
-    meta->num_locals = locals.size();
-    meta->local_sizes = (size_t*)calloc(locals.size(), sizeof(size_t));
+    meta->layout.num_locals = locals.size();
+    meta->layout.local_sizes = (size_t*)calloc(locals.size(), sizeof(size_t));
     size_t total_local_size = 0;
 
     /* Fill up automatic local arguments. */
-    for (unsigned i = 0; i < meta->num_locals; ++i) {
+    for (unsigned i = 0; i < meta->layout.num_locals; ++i) {
       unsigned auto_local_size =
-          TD->getTypeAllocSize(locals[i]->getInitializer()->getType());
-      meta->local_sizes[i] = auto_local_size;
+          TD.getTypeAllocSize(locals[i]->getInitializer()->getType());
+      meta->layout.local_sizes[i] = auto_local_size;
       total_local_size += auto_local_size;
 #ifdef DEBUG_POCL_LLVM_API
       printf("### automatic local %d size %u\n", i, auto_local_size);
@@ -603,7 +605,7 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
     llvm::MDNode *ReqdSGSize =
         KernelFunction->getMetadata("intel_reqd_sub_group_size");
     if (ReqdSGSize != nullptr) {
-      meta->reqd_sub_group_size =
+      meta->layout.reqd_sub_group_size =
           (llvm::cast<ConstantInt>(
                llvm::dyn_cast<ConstantAsMetadata>(ReqdSGSize->getOperand(0))
                    ->getValue()))
@@ -706,19 +708,19 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
     }
 
     if (reqdx || reqdy || reqdz) {
-      meta->reqd_wg_size[0] = reqdx;
-      meta->reqd_wg_size[1] = reqdy;
-      meta->reqd_wg_size[2] = reqdz;
+      meta->layout.reqd_wg_size[0] = reqdx;
+      meta->layout.reqd_wg_size[1] = reqdy;
+      meta->layout.reqd_wg_size[2] = reqdz;
       attrstr << "__attribute__((reqd_work_group_size("
               << reqdx << ", " << reqdy
               << ", " << reqdz << " )))";
     }
 
-    if (meta->reqd_sub_group_size) {
+    if (meta->layout.reqd_sub_group_size) {
       if (attrstr.tellp() > 0)
         attrstr << " ";
       attrstr << "__attribute__((intel_reqd_sub_group_size("
-              << meta->reqd_sub_group_size << ")))";
+              << meta->layout.reqd_sub_group_size << ")))";
     }
 
     if (wghintx || wghinty || wghintz) {
@@ -763,8 +765,10 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
         size_t WorkItemsStackLimit =
             Device->work_group_stack_size / EstStackSize;
         if (meta->max_workgroup_size == nullptr)
-          meta->max_workgroup_size = (size_t *)malloc(
-              sizeof(size_t) * program->associated_num_devices);
+          meta->max_workgroup_size =
+              (size_t *)calloc(program->num_devices, sizeof(size_t));
+        if (meta->max_workgroup_size == nullptr)
+          return CL_OUT_OF_HOST_MEMORY;
         // The estimate is the worst-case only; keep the minimum of 1 work item
         meta->max_workgroup_size[device_i] =
             std::max((size_t)1, std::min((size_t)Device->max_work_group_size,
@@ -774,8 +778,6 @@ int pocl_llvm_get_kernels_metadata(cl_program program, unsigned device_i) {
       }
     }
   } // for each kernel
-
-  delete TD;
 
   return CL_SUCCESS;
 }

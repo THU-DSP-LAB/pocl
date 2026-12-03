@@ -44,6 +44,7 @@
 #include "pocl_debug.h"
 #include "pocl_file_util.h"
 #include "pocl_mem_management.h"
+#include "pocl_shared.h"
 #include "pocl_tensor_util.h"
 #include "pocl_timing.h"
 #include "pocl_util.h"
@@ -757,6 +758,9 @@ setup_relevant_devices (cl_program program, cl_device_id device,
 
   for (i = 0; i < program->num_devices; ++i)
     {
+      if (program->device_state[i].status != CL_BUILD_IN_PROGRESS
+          || program->data[i])
+        continue;
       assert (program->devices[i]);
       unsigned real_i = i;
       if (strncmp (program->devices[i]->ops->device_name, remote_device_name,
@@ -785,9 +789,6 @@ setup_relevant_devices (cl_program program, cl_device_id device,
           else if (program->binary_sizes[real_i] > 0)
             {
               /* Target-specific binaries. */
-              pocl_cache_program_bc_path (program_bc_path, program, real_i);
-
-              assert (pocl_exists (program_bc_path));
               assert (program->binaries[real_i]);
 
               binaries[num_relevant_devices]
@@ -837,19 +838,13 @@ pocl_remote_free_program (cl_device_id device, cl_program program,
     return CL_SUCCESS;
 
   program_data_t *pd = program->data[program_device_i];
-  --pd->refcount;
-  if (pd->refcount == 0)
-    {
-      if (pd->kernel_meta_bytes)
-        POCL_MEM_FREE (pd->kernel_meta_bytes);
-      POCL_MEM_FREE (program->data[program_device_i]);
-    }
-  else
-    program->data[program_device_i] = NULL;
-
-  int err = pocl_network_free_program (d, (uint32_t)program->id);
-
-  return err;
+  program->data[program_device_i] = NULL;
+  if (--pd->refcount)
+    return CL_SUCCESS;
+  const uint32_t id = pd->remote_id;
+  free (pd->kernel_meta_bytes);
+  free (pd);
+  return pocl_network_free_program (d, id);
 }
 
 int
@@ -868,7 +863,7 @@ pocl_remote_build_source (cl_program program, cl_uint device_i,
   POCL_RETURN_ERROR_ON ((source_len == 0), CL_BUILD_PROGRAM_FAILURE,
                         "remote driver does not build empty programs ATM\n");
 
-  uint32_t prog_id = program->id;
+  uint32_t prog_id = pocl_next_object_id ();
   assert (prog_id);
 
   if (program->data[device_i] != NULL)
@@ -905,24 +900,26 @@ pocl_remote_build_source (cl_program program, cl_uint device_i,
 
   assert (num_relevant_devices > 0);
 
-  char *kernel_meta_bytes = NULL;
-  size_t kernel_meta_size = 0;
+  program_data_t *pd = calloc (1, sizeof (*pd));
+  if (!pd)
+    return CL_OUT_OF_HOST_MEMORY;
 
   err = pocl_network_build_or_link_program (
     d, program->source, strlen (program->source), CL_FALSE, CL_FALSE, CL_FALSE,
-    CL_FALSE, prog_id, program->compiler_options, &kernel_meta_bytes,
-    &kernel_meta_size, relevant_devices, relevant_platforms,
+    CL_FALSE, prog_id, program->compiler_options, &pd->kernel_meta_bytes,
+    &pd->kernel_meta_size, relevant_devices, relevant_platforms,
     num_relevant_devices, build_logs, binaries, binary_sizes,
     d->svm_region_offset, !link_program, 0);
 
   setup_build_logs (program, num_relevant_devices, build_indexes, build_logs);
 
   if (err)
-    return err;
+    {
+      free (pd);
+      return err;
+    }
 
-  program_data_t *pd = malloc (sizeof (program_data_t));
-  pd->kernel_meta_bytes = kernel_meta_bytes;
-  pd->kernel_meta_size = kernel_meta_size;
+  pd->remote_id = prog_id;
   pd->refcount = num_relevant_devices;
 
   // for source builds, get the binaries
@@ -978,7 +975,7 @@ pocl_remote_build_binary (cl_program program, cl_uint device_i,
       POCL_MSG_PRINT_LLVM ("Program already built for device %u \n", device_i);
       return CL_SUCCESS;
     }
-  uint32_t prog_id = program->id;
+  uint32_t prog_id = pocl_next_object_id ();
   assert (prog_id);
 
   unsigned i, j;
@@ -1005,13 +1002,18 @@ pocl_remote_build_binary (cl_program program, cl_uint device_i,
 
   assert (num_relevant_devices > 0);
 
-  char *kernel_meta_bytes = NULL;
-  size_t kernel_meta_size = 0;
+  program_data_t *pd = calloc (1, sizeof (*pd));
+  if (!pd)
+    return CL_OUT_OF_HOST_MEMORY;
   assert ((!spirv_build && program->pocl_binaries[device_i] != NULL)
           || (spirv_build && program->program_il != NULL));
   {
     char *buffer = malloc (total_binary_request_size);
-    assert (buffer);
+    if (!buffer)
+      {
+        free (pd);
+        return CL_OUT_OF_HOST_MEMORY;
+      }
     char *buf = buffer;
     size_t buffer_size = total_binary_request_size;
 
@@ -1027,8 +1029,8 @@ pocl_remote_build_binary (cl_program program, cl_uint device_i,
 
     err = pocl_network_build_or_link_program (
       d, buffer, total_binary_request_size, CL_TRUE, CL_FALSE, CL_FALSE,
-      spirv_build, prog_id, program->compiler_options, &kernel_meta_bytes,
-      &kernel_meta_size, relevant_devices, relevant_platforms,
+      spirv_build, prog_id, program->compiler_options, &pd->kernel_meta_bytes,
+      &pd->kernel_meta_size, relevant_devices, relevant_platforms,
       num_relevant_devices, build_logs, NULL, NULL, d->svm_region_offset,
       !link_program, 0);
     free (buffer);
@@ -1039,11 +1041,12 @@ pocl_remote_build_binary (cl_program program, cl_uint device_i,
   setup_build_logs (program, num_relevant_devices, build_indexes, build_logs);
 
   if (err)
-    return err;
+    {
+      free (pd);
+      return err;
+    }
 
-  program_data_t *pd = malloc (sizeof (program_data_t));
-  pd->kernel_meta_bytes = kernel_meta_bytes;
-  pd->kernel_meta_size = kernel_meta_size;
+  pd->remote_id = prog_id;
   pd->refcount = num_relevant_devices;
 
   for (i = 0; i < num_relevant_devices; ++i)
@@ -1090,7 +1093,7 @@ pocl_remote_build_builtin (cl_program program, cl_uint device_i)
 
   assert (program->num_builtin_kernels > 0);
 
-  uint32_t prog_id = program->id;
+  uint32_t prog_id = pocl_next_object_id ();
   assert (prog_id);
 
   if (program->data[device_i] != NULL)
@@ -1104,26 +1107,27 @@ pocl_remote_build_builtin (cl_program program, cl_uint device_i)
         "Building Program %i with builtins for device %u \n", prog_id,
         device_i);
 
-  char *kernel_meta_bytes = NULL;
-  size_t kernel_meta_size = 0;
+  program_data_t *pd = calloc (1, sizeof (*pd));
+  if (!pd)
+    return CL_OUT_OF_HOST_MEMORY;
 
-  char *build_log = NULL;
 
   int err = pocl_network_build_or_link_program (
     d, program->concated_builtin_names,
     strlen (program->concated_builtin_names), CL_FALSE, CL_TRUE, CL_FALSE,
-    CL_FALSE, prog_id, program->compiler_options, &kernel_meta_bytes,
-    &kernel_meta_size,
+    CL_FALSE, prog_id, program->compiler_options, &pd->kernel_meta_bytes,
+    &pd->kernel_meta_size,
     &d->remote_device_index,   // relevant_devices,
     &d->remote_platform_index, // relevant_platforms,,
-    1, &build_log, NULL, 0, 0, 0, 0);
+    1, &program->build_log[device_i], NULL, 0, 0, 0, 0);
 
   if (err)
-    return err;
+    {
+      free (pd);
+      return err;
+    }
 
-  program_data_t *pd = malloc (sizeof (program_data_t));
-  pd->kernel_meta_bytes = kernel_meta_bytes;
-  pd->kernel_meta_size = kernel_meta_size;
+  pd->remote_id = prog_id;
   pd->refcount = 1;
 
   program->data[device_i] = pd;
@@ -1140,7 +1144,7 @@ pocl_remote_build_defined_builtin (cl_program program, cl_uint device_i)
 
   assert (program->num_builtin_kernels > 0);
 
-  uint32_t prog_id = program->id;
+  uint32_t prog_id = pocl_next_object_id ();
   assert (prog_id);
 
   if (program->data[device_i] != NULL)
@@ -1163,7 +1167,15 @@ pocl_remote_build_defined_builtin (cl_program program, cl_uint device_i)
         program->builtin_kernel_ids[i], program->builtin_kernel_attributes[i],
         NULL);
     }
+  program_data_t *pd = calloc (1, sizeof (*pd));
+  if (!pd)
+    return CL_OUT_OF_HOST_MEMORY;
   char *payload = malloc (payload_size);
+  if (!payload)
+    {
+      free (pd);
+      return CL_OUT_OF_HOST_MEMORY;
+    }
   char *cursor = payload;
   uint64_t num_dbks = program->num_builtin_kernels;
   memcpy (cursor, &num_dbks, sizeof (num_dbks));
@@ -1180,24 +1192,22 @@ pocl_remote_build_defined_builtin (cl_program program, cl_uint device_i)
                                   &cursor);
     }
 
-  char *kernel_meta_bytes = NULL;
-  size_t kernel_meta_size = 0;
-  char *build_log = NULL;
 
   int err = pocl_network_build_or_link_program (
     d, payload, payload_size, CL_FALSE, CL_TRUE, CL_TRUE, CL_FALSE, prog_id,
-    program->compiler_options, &kernel_meta_bytes, &kernel_meta_size,
+    program->compiler_options, &pd->kernel_meta_bytes, &pd->kernel_meta_size,
     &d->remote_device_index,   // relevant_devices,
     &d->remote_platform_index, // relevant_platforms,,
-    1, &build_log, NULL, 0, 0, 0, 0);
+    1, &program->build_log[device_i], NULL, 0, 0, 0, 0);
 
   free(payload);
   if (err)
-    return err;
+    {
+      free (pd);
+      return err;
+    }
 
-  program_data_t *pd = malloc (sizeof (program_data_t));
-  pd->kernel_meta_bytes = kernel_meta_bytes;
-  pd->kernel_meta_size = kernel_meta_size;
+  pd->remote_id = prog_id;
   pd->refcount = 1;
 
   program->data[device_i] = pd;
@@ -1205,119 +1215,58 @@ pocl_remote_build_defined_builtin (cl_program program, cl_uint device_i)
   return CL_SUCCESS;
 }
 
-int pocl_remote_link_program (cl_program program, cl_uint device_i,
-                              cl_uint num_input_programs,
-                              const cl_program *input_programs, int create_library)
+int
+pocl_remote_link_program (cl_program program, cl_uint device_i,
+                          cl_uint num_input_programs,
+                          const cl_program *input_programs, int create_library)
 {
-  /* Refer to the programs via their program ids, assuming they are found on
-     the server side after compiling with clCompileProgram(). */
   cl_device_id device = program->devices[device_i];
   remote_device_data_t *d = device->data;
-  assert (strncmp (device->ops->device_name, remote_device_name, 7) == 0);
-
-  if (program->data[device_i] != NULL)
+  uint32_t *input_ids = alloca (sizeof (*input_ids) * (num_input_programs + 1));
+  input_ids[0] = num_input_programs;
+  /* Inputs may have been compiled in different batches for each device. */
+  for (cl_uint i = 0; i < num_input_programs; ++i)
     {
-      POCL_MSG_PRINT_LLVM ("Program already linked for device %u \n",
-                           device_i);
-      return CL_SUCCESS;
+      cl_program input = input_programs[i];
+      const unsigned slot = pocl_program_device_index (input, device);
+      const program_data_t *data
+          = slot < input->num_devices ? input->data[slot] : NULL;
+      if (!data)
+        return CL_INVALID_PROGRAM;
+      input_ids[i + 1] = data->remote_id;
     }
-  uint32_t target_prog_id = program->id;
-  assert (target_prog_id);
 
-  unsigned i, j;
-  unsigned num_relevant_devices = 0;
-  unsigned num_devices = program->num_devices;
+  program_data_t *pd = calloc (1, sizeof (*pd));
+  if (!pd)
+    return CL_OUT_OF_HOST_MEMORY;
+  pd->remote_id = pocl_next_object_id ();
+  pd->refcount = 1;
+  char *binary = NULL;
+  size_t binary_size = 0;
+  int err = pocl_network_build_or_link_program (
+      d, input_ids, sizeof (*input_ids) * (num_input_programs + 1), CL_FALSE,
+      CL_FALSE, CL_FALSE, CL_FALSE, pd->remote_id, program->compiler_options,
+      &pd->kernel_meta_bytes, &pd->kernel_meta_size, &d->remote_device_index,
+      &d->remote_platform_index, 1, &program->build_log[device_i], &binary,
+      &binary_size, 0, 0, 1);
+  if (err != CL_SUCCESS)
+    {
+      free (pd);
+      return err;
+    }
 
-  uint32_t *relevant_devices = alloca (sizeof (uint32_t) * num_devices);
-  uint32_t *relevant_platforms = alloca (sizeof (uint32_t) * num_devices);
-
-  unsigned *build_indexes = alloca (sizeof (unsigned) * num_devices);
-  char **build_logs = alloca (sizeof (char *) * num_devices);
-
-  char **binaries = alloca (sizeof (char *) * num_devices);
-  size_t *binary_sizes = alloca (sizeof (size_t) * num_devices);
-
-  size_t total_binary_request_size = sizeof (uint32_t);
-  int err;
-
+  program->data[device_i] = pd;
+  program->binary_sizes[device_i] = binary_size;
+  program->binaries[device_i] = (unsigned char *)binary;
   char program_bc_path[POCL_MAX_PATHNAME_LENGTH];
-
-  /* We are creating a new program out of the previously compiled programs,
-     there is no build dir for the linked program yet. */
+  char temp_path[POCL_MAX_PATHNAME_LENGTH];
   create_build_hash (program, device, device_i);
   pocl_cache_create_program_cachedir (program, device_i, NULL, 0,
                                       program_bc_path);
-
-  num_relevant_devices = setup_relevant_devices (
-      program, device, build_indexes, build_logs, relevant_devices,
-      relevant_platforms, binaries, binary_sizes, &total_binary_request_size);
-
-  assert (num_relevant_devices > 0);
-
-  char *kernel_meta_bytes = NULL;
-  size_t kernel_meta_size = 0;
-
-  uint32_t *input_prog_ids
-      = alloca (sizeof (uint32_t) * (num_input_programs + 1));
-  input_prog_ids[0] = num_input_programs;
-  for (i = 0; i < num_input_programs; ++i)
-    input_prog_ids[i + 1] = input_programs[i]->id;
-
-  total_binary_request_size
-      = sizeof (uint32_t) + sizeof (uint32_t) * num_input_programs;
-
-  err = pocl_network_build_or_link_program (
-    d, (const void *)&input_prog_ids[0], total_binary_request_size, CL_FALSE,
-    CL_FALSE, CL_FALSE, CL_FALSE, target_prog_id, program->compiler_options,
-    &kernel_meta_bytes, &kernel_meta_size, relevant_devices,
-    relevant_platforms, num_relevant_devices, build_logs, binaries,
-    binary_sizes, 0, 0, 1);
-
-  ///////////////////////////////////////////////////////////////////////////
-
-  setup_build_logs (program, num_relevant_devices, build_indexes, build_logs);
-
+  err = pocl_cache_write_generic_objfile (temp_path, binary, binary_size);
   if (err)
     return err;
-
-  program_data_t *pd = malloc (sizeof (program_data_t));
-  pd->kernel_meta_bytes = kernel_meta_bytes;
-  pd->kernel_meta_size = kernel_meta_size;
-  pd->refcount = num_relevant_devices;
-
-  /* Dump the binaries to the cache, similarly like this was a source build,
-     only the "sources" were the precompiled programs. */
-  {
-    char program_bc_path[POCL_MAX_PATHNAME_LENGTH];
-    char temp_path[POCL_MAX_PATHNAME_LENGTH];
-
-    for (i = 0; i < num_relevant_devices; ++i)
-      {
-        unsigned real_i = build_indexes[i];
-        assert (real_i < program->num_devices);
-        POCL_MSG_PRINT_REMOTE ("DEV i %u real_i %u\n", i, real_i);
-
-        program->data[real_i] = pd;
-        program->binary_sizes[real_i] = binary_sizes[i];
-        binary_sizes[i] = 0;
-        program->binaries[real_i] = (unsigned char *)binaries[i];
-        binaries[i] = NULL;
-
-        assert (program->binary_sizes[real_i] > 0);
-        POCL_MSG_PRINT_REMOTE ("BINARY SIZE [%u]: %zu \n", real_i,
-                               program->binary_sizes[real_i]);
-
-        pocl_cache_program_bc_path (program_bc_path, program, real_i);
-        err = pocl_cache_write_generic_objfile (
-          temp_path, (char *)program->binaries[real_i],
-          program->binary_sizes[real_i]);
-        if (err)
-          return err;
-        pocl_rename (temp_path, program_bc_path);
-      }
-  }
-
-  return CL_SUCCESS;
+  return pocl_rename (temp_path, program_bc_path);
 }
 
 int
@@ -1371,20 +1320,16 @@ pocl_remote_setup_metadata (cl_device_id device, cl_program program,
 
   program_data_t *pd = program->data[program_device_i];
 
-  if (pd->kernel_meta_bytes)
+  cl_int err = pocl_network_setup_metadata (program, program_device_i, pd);
+  if (err != CL_SUCCESS)
     {
-      size_t num_kernels = 0;
-      pocl_kernel_metadata_t *kernel_meta = NULL;
-      int err = pocl_network_setup_metadata (pd->kernel_meta_bytes,
-                                             pd->kernel_meta_size, program,
-                                             &num_kernels, &kernel_meta);
-      assert (err == CL_SUCCESS);
-      program->num_kernels = num_kernels;
-      program->kernel_meta = kernel_meta;
-      return 1;
+      pocl_append_to_build_log (
+          program, program_device_i,
+          "Remote reply has no valid kernel metadata for this device (%d)\n",
+          err);
+      return err == CL_OUT_OF_HOST_MEMORY ? err : CL_BUILD_PROGRAM_FAILURE;
     }
-  else
-    return 0;
+  return 1;
 }
 
 /*****************************************************************************/
@@ -1392,20 +1337,29 @@ pocl_remote_setup_metadata (cl_device_id device, cl_program program,
 /*****************************************************************************/
 /*****************************************************************************/
 
+/* Devices built in the same request share a server program and kernel.
+   A later subset build uses a new program ID and keeps retained slots live. */
+static uint32_t
+remote_kernel_id (cl_program program, cl_kernel kernel, unsigned slot)
+{
+  for (unsigned i = 0; i < program->num_devices; ++i)
+    if (program->data[i] == program->data[slot] && kernel->data[i])
+      return ((kernel_data_t *)kernel->data[i])->remote_id;
+  return pocl_next_object_id ();
+}
+
 int
 pocl_remote_create_kernel (cl_device_id device, cl_program program,
                            cl_kernel kernel, unsigned device_i)
 {
   assert (program->data[device_i] != NULL);
-  uint32_t prog_id = (uint32_t)program->id;
-  assert (prog_id);
-
+  const program_data_t *pd = program->data[device_i];
   assert (kernel->data != NULL);
   assert (kernel->data[device_i] == NULL);
-  kernel_data_t *kd = (kernel_data_t *)calloc (1, sizeof (kernel_data_t));
-  kernel->data[device_i] = kd;
-  uint32_t kern_id = (uint32_t)kernel->id;
-  assert (kern_id);
+  kernel_data_t *kd = calloc (1, sizeof (*kd));
+  if (!kd)
+    return CL_OUT_OF_HOST_MEMORY;
+  kd->remote_id = remote_kernel_id (program, kernel, device_i);
 
   unsigned i;
   for (i = 0; i < kernel->meta->num_args; ++i)
@@ -1417,8 +1371,19 @@ pocl_remote_create_kernel (cl_device_id device, cl_program program,
   kd->arg_array = calloc ((kernel->meta->num_args), sizeof (uint64_t));
   kd->ptr_is_svm = calloc ((kernel->meta->num_args), sizeof (unsigned char));
 
-  return pocl_network_create_kernel (device->data, kernel->name, prog_id,
-                                     kern_id, kd);
+  cl_int err = CL_OUT_OF_HOST_MEMORY;
+  if (!kernel->meta->num_args || (kd->arg_array && kd->ptr_is_svm))
+    err = pocl_network_create_kernel (device->data, kernel->name,
+                                      pd->remote_id, kd->remote_id, kd);
+  if (err == CL_SUCCESS)
+    kernel->data[device_i] = kd;
+  else
+    {
+      free (kd->arg_array);
+      free (kd->ptr_is_svm);
+      free (kd);
+    }
+  return err;
 }
 
 int
@@ -1432,11 +1397,9 @@ pocl_remote_free_kernel (cl_device_id device, cl_program program,
     return CL_SUCCESS;
 
   kernel_data_t *kd = (kernel_data_t *)kernel->data[device_i];
-  uint32_t kern_id = (uint32_t)kernel->id;
-  uint32_t prog_id = (uint32_t)program->id;
-  assert (kern_id);
-
-  int err = pocl_network_free_kernel (device->data, kd, kern_id, prog_id);
+  const program_data_t *pd = program->data[device_i];
+  int err = pocl_network_free_kernel (device->data, kd, kd->remote_id,
+                                      pd->remote_id);
 
   POCL_MEM_FREE (kd->arg_array);
   POCL_MEM_FREE (kd->ptr_is_svm);
@@ -1988,7 +1951,7 @@ copy_deferred_command (char *buf,
           = (kernel_data_t *)(kernel->data[node->program_device_i]);
 
         req.message_type = MessageType_RunKernel;
-        req.obj_id = (uint32_t)node->command.run.kernel->id;
+        req.obj_id = kd->remote_id;
 
         pocl_kernel_metadata_t *kernel_md = node->command.run.kernel->meta;
 

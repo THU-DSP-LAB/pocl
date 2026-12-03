@@ -49,6 +49,9 @@ fi
 export OCL_ICD_VENDORS=$BUILD_DIR/ocl-vendors/pocl-tests.icd
 export POCL_BUILDING=1
 export POCL_DEVICES="cpu"
+if [ "${POCL_TEST_REMOTE_TWO_DEVICES:-0}" = 1 ]; then
+    export POCL_DEVICES="cpu cpu"
+fi
 export POCL_DEBUG=
 
 if [ -z "$POCLD_PORT" ]; then
@@ -61,6 +64,10 @@ sleep 1
 
 export POCL_DEVICES="remote"
 export POCL_REMOTE0_PARAMETERS="127.0.0.1:$PORT/0"
+if [ "${POCL_TEST_REMOTE_TWO_DEVICES:-0}" = 1 ]; then
+    export POCL_DEVICES="remote remote"
+    export POCL_REMOTE1_PARAMETERS="127.0.0.1:$PORT/1"
+fi
 export POCL_DEBUG="err"
 unset POCL_ENABLE_UNINIT
 

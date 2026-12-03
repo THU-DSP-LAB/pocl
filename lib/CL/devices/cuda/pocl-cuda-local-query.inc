@@ -10,7 +10,7 @@ pocl_cuda_get_kernel_local_mem_size (cl_kernel kernel, unsigned device_i,
   const pocl_cuda_kernel_data_t *kdata = meta->data[device_i];
   const pocl_cuda_local_layout_input input = {
     meta, kernel->dyn_arguments, kdata->alignments,
-    kdata->alignment_capacity
+    kdata->alignment_capacity, device_i
   };
   unsigned dynamic_bytes = 0;
   cl_int result = pocl_cuda_plan_local_layout (&input, NULL, &dynamic_bytes);

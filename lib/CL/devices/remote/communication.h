@@ -345,6 +345,7 @@ typedef struct remote_queue_data_s
 
 typedef struct kernel_data_s
 {
+  uint32_t remote_id;
   char *pod_arg_storage;
   uint64_t pod_total_size;
   uint64_t *arg_array;
@@ -354,6 +355,7 @@ typedef struct kernel_data_s
 
 typedef struct program_data_s
 {
+  uint32_t remote_id;
   char *kernel_meta_bytes;
   size_t kernel_meta_size;
   size_t refcount;
@@ -391,9 +393,8 @@ cl_int pocl_network_free_kernel (remote_device_data_t *ddata,
                                  kernel_data_t *kernel, uint32_t kernel_id,
                                  uint32_t program_id);
 
-cl_int pocl_network_setup_metadata (char *buffer, size_t total_size,
-                                    cl_program program, size_t *num_kernels,
-                                    pocl_kernel_metadata_t **kernel_meta);
+cl_int pocl_network_setup_metadata (cl_program program, unsigned slot,
+                                    const program_data_t *data);
 
 cl_int pocl_network_build_or_link_program (remote_device_data_t *ddata,
                                            const void *payload,

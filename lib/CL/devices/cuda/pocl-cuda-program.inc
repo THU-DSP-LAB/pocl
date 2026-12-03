@@ -147,7 +147,7 @@ pocl_cuda_build_builtin (cl_program program, cl_uint device_i)
 
 static int
 pocl_cuda_build_ptx (void *llvm_ir, cl_program prog, char *out_ptx, CUmodule *out_module,
-                     cl_device_id device, pocl_cuda_device_data_t *ddata,
+                     unsigned device_i, pocl_cuda_device_data_t *ddata,
                      int use_offsets, CUdeviceptr *constant_mem_base,
                      size_t *constant_mem_size, void **alignments)
 {
@@ -155,6 +155,7 @@ pocl_cuda_build_ptx (void *llvm_ir, cl_program prog, char *out_ptx, CUmodule *ou
   assert (llvm_ir);
   assert (out_ptx);
   assert (out_module);
+  cl_device_id device = prog->devices[device_i];
   CUresult result;
 
   /* Generate PTX from LLVM bitcode */
@@ -166,6 +167,7 @@ pocl_cuda_build_ptx (void *llvm_ir, cl_program prog, char *out_ptx, CUmodule *ou
         .llvm_module = llvm_ir,
         .ptx_filename = out_ptx,
         .ptx_version = ddata->ptx,
+        .flush_denorms = prog->device_state[device_i].flush_denorms,
         .libdevice_path = ddata->libdevice,
         .alignment_map = alignments,
       };
@@ -289,7 +291,7 @@ pocl_cuda_post_build_locked (cl_program program, unsigned device_i,
     goto ERROR_CLEANUP;
 
   result = pocl_cuda_build_ptx (
-      program->llvm_irs[device_i], program, ofs_ptx_filename, &ofs_module, device,
+      program->llvm_irs[device_i], program, ofs_ptx_filename, &ofs_module, device_i,
       ddata, 1, &constant_mem_base, &constant_mem_size, &align_map);
   if (result != CL_SUCCESS)
     goto ERROR_CLEANUP;

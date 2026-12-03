@@ -78,6 +78,7 @@ void parseModuleGVarSize (cl_program program, unsigned device_i,
 void writeModuleIRtoString(const llvm::Module *mod, std::string& dest);
 llvm::Module *parseModuleIRMem (const char *input_stream, size_t size,
                                 llvm::LLVMContext *c);
+bool pocl_is_legacy_spir12(const llvm::Module &module);
 std::string getDiagString (cl_context ctx);
 std::string getDiagString (void *PoclCtx);
 

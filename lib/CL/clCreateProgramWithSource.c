@@ -98,13 +98,12 @@ POname(clCreateProgramWithSource)(cl_context context,
   program->context = context;
   program->associated_num_devices = context->num_devices;
   program->associated_devices = context->devices;
-  program->num_devices = 0;
-  program->devices = 0;
+  program->num_devices = program->associated_num_devices;
+  program->devices = program->associated_devices;
 
-  program->build_status = CL_BUILD_NONE;
-  program->binary_type = CL_PROGRAM_BINARY_TYPE_NONE;
-
-  if ((program->binary_sizes
+  if ((program->device_state
+       = calloc (program->num_devices, sizeof (*program->device_state))) == NULL
+      || (program->binary_sizes
        = (size_t *)calloc (program->associated_num_devices, sizeof (size_t)))
           == NULL
       || (program->binaries = (unsigned char **)calloc (
@@ -139,6 +138,9 @@ POname(clCreateProgramWithSource)(cl_context context,
       goto ERROR;
     }
 
+  for (i = 0; i < program->num_devices; ++i)
+    program->device_state[i].status = CL_BUILD_NONE;
+
   POname(clRetainContext)(context);
 
   TP_CREATE_PROGRAM (context->id, program->id);
@@ -151,6 +153,7 @@ POname(clCreateProgramWithSource)(cl_context context,
 
 ERROR:
   if (program) {
+    pocl_free_program_device_states (program);
     POCL_MEM_FREE(program->build_hash);
     POCL_MEM_FREE (program->data);
     POCL_MEM_FREE (program->global_var_total_size);

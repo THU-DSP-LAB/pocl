@@ -10,6 +10,7 @@ typedef struct
 {
   struct _cl_kernel kernel;
   struct _cl_program program;
+  pocl_program_device_state states[2];
   struct _cl_context context;
   struct _cl_device_id device[2];
   struct pocl_device_ops ops;
@@ -69,8 +70,18 @@ static void initialize (Fixture *fixture)
   fixture->maximum_reply = (Reply) { CL_SUCCESS, 77 };
   fixture->context.num_devices = 1;
   fixture->context.devices = fixture->devices;
+  fixture->context.num_create_devices = 1;
+  fixture->context.create_devices = fixture->devices;
+  fixture->program.context = &fixture->context;
+  fixture->program.associated_devices = fixture->context.devices;
   fixture->program.num_devices = 1;
   fixture->program.devices = fixture->devices;
+  fixture->program.device_state = fixture->states;
+  for (unsigned i = 0; i < 2; ++i)
+    {
+      fixture->states[i].status = CL_BUILD_SUCCESS;
+      fixture->states[i].output_type = CL_PROGRAM_BINARY_TYPE_EXECUTABLE;
+    }
   fixture->kernel.context = &fixture->context;
   fixture->kernel.program = &fixture->program;
   fixture->kernel.meta = &fixture->meta;
@@ -138,6 +149,7 @@ static void test_local_dispatch_and_slots (void)
   expect_scalar (&f, CL_KERNEL_LOCAL_MEM_SIZE, 113);
   f.meta.builtin_kernel_id = 0;
   f.context.num_devices = 2; f.program.num_devices = 2;
+  f.context.num_create_devices = 2;
   f.requested = f.device + 1;
   expect_scalar (&f, CL_KERNEL_LOCAL_MEM_SIZE, 701);
   f.ops.get_kernel_local_mem_size = NULL;
@@ -177,8 +189,8 @@ static void test_array_properties (void)
   size_t_3 value = { { 0, 0, 0 } };
   size_t bytes = 0;
   const pocl_kernel_wg_output output = { sizeof (value), &value, &bytes };
-  f.meta.reqd_wg_size[0] = 4; f.meta.reqd_wg_size[1] = 8;
-  f.meta.reqd_wg_size[2] = 2;
+  f.meta.layout.reqd_wg_size[0] = 4; f.meta.layout.reqd_wg_size[1] = 8;
+  f.meta.layout.reqd_wg_size[2] = 2;
   require (query (&f, CL_KERNEL_COMPILE_WORK_GROUP_SIZE, &output) == CL_SUCCESS,
            "compile group query");
   require (value.size[0] == 4, "compile x");
@@ -203,12 +215,14 @@ static void test_resolution_errors (void)
   size_t bytes = 123;
   const pocl_kernel_wg_output output = { sizeof (value), &value, &bytes };
   f.context.num_devices = 2;
+  f.context.num_create_devices = 2;
   require (query (&f, CL_KERNEL_LOCAL_MEM_SIZE, &output) == CL_INVALID_DEVICE,
            "ambiguous implicit device accepted");
   f.requested = f.device + 1;
   require (query (&f, CL_KERNEL_LOCAL_MEM_SIZE, &output) == CL_INVALID_KERNEL,
            "device absent from build accepted");
   f.context.num_devices = 1;
+  f.context.num_create_devices = 1;
   require (query (&f, CL_KERNEL_LOCAL_MEM_SIZE, &output) == CL_INVALID_DEVICE,
            "unassociated explicit device accepted");
   f.requested = NULL; f.available = CL_FALSE;

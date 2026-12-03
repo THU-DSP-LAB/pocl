@@ -32,7 +32,8 @@ CL_API_ENTRY cl_int CL_API_ENTRY POname (clGetKernelSubGroupInfo) (
 {
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (kernel)), CL_INVALID_KERNEL);
 
-  /* Check that kernel is associated with device, or that there is no
+  cl_program program = kernel->program;
+  /* Check that program is associated with device, or that there is no
    risk of confusion. */
   if (device != NULL)
     {
@@ -40,15 +41,17 @@ CL_API_ENTRY cl_int CL_API_ENTRY POname (clGetKernelSubGroupInfo) (
                               CL_INVALID_DEVICE);
 
       POCL_RETURN_ERROR_ON (
-        !(pocl_device_is_associated_with_kernel (device, kernel)),
+        !pocl_program_has_associated_device (program, device),
         CL_INVALID_DEVICE, "The kernel is not associated with the device\n");
     }
   else
     {
-      POCL_RETURN_ERROR_ON ((kernel->context->num_devices > 1),
+      cl_uint count;
+      const cl_device_id *devices = pocl_program_query_devices (program, &count);
+      POCL_RETURN_ERROR_ON (count != 1,
                             CL_INVALID_DEVICE,
-                            "No device given and context has > 1 device\n");
-      device = kernel->context->devices[0];
+                            "No device given and program has multiple devices\n");
+      device = devices[0];
     }
 
   POCL_MSG_PRINT_INFO ("clGetKernelSubGroupInfo: %u \n", param_name);
@@ -66,13 +69,9 @@ CL_API_ENTRY cl_int CL_API_ENTRY POname (clGetKernelSubGroupInfo) (
                         "device does not support any subgroup sizes\n");
 
   // find device index
-  cl_uint dev_i = CL_UINT_MAX;
-  for (unsigned i = 0; i < kernel->program->num_devices; ++i)
-    {
-      if (kernel->program->devices[i] == realdev)
-        dev_i = i;
-    }
-  POCL_RETURN_ERROR_ON ((dev_i == CL_UINT_MAX), CL_INVALID_KERNEL,
+  cl_uint dev_i = pocl_program_device_index (program, device);
+  POCL_RETURN_ERROR_ON (!pocl_program_device_executable (program, dev_i),
+                        CL_INVALID_KERNEL,
                         "the kernel was not built for this device\n");
 
   if (param_name == CL_KERNEL_MAX_SUB_GROUP_SIZE_FOR_NDRANGE
@@ -83,7 +82,7 @@ CL_API_ENTRY cl_int CL_API_ENTRY POname (clGetKernelSubGroupInfo) (
                              || input_value_size > sizeof (size_t) * 3
                              || input_value_size % sizeof (size_t) != 0),
                             CL_INVALID_VALUE, "NDRange not given.");
-      if (kernel->meta->reqd_sub_group_size)
+      if (pocl_kernel_layout (kernel->meta, dev_i)->reqd_sub_group_size)
         {
           size_t offset[3], local[3], groups[3];
           const cl_int status = pocl_kernel_calc_wg_size (
@@ -100,7 +99,7 @@ CL_API_ENTRY cl_int CL_API_ENTRY POname (clGetKernelSubGroupInfo) (
     {
     /************ these are NOT dependent on NDRANGE ***********************/
     case CL_KERNEL_MAX_NUM_SUB_GROUPS:
-      if (kernel->meta->max_subgroups)
+      if (kernel->meta->max_subgroups && kernel->meta->max_subgroups[dev_i])
         POCL_RETURN_GETINFO (size_t, kernel->meta->max_subgroups[dev_i]);
       else
         POCL_RETURN_GETINFO (size_t, realdev->max_num_sub_groups);
@@ -113,7 +112,8 @@ CL_API_ENTRY cl_int CL_API_ENTRY POname (clGetKernelSubGroupInfo) (
 
     case CL_KERNEL_COMPILE_SUB_GROUP_SIZE_INTEL:
       /* Returns 0 if the intel_reqd_sub_group_size attribute is not set. */
-      POCL_RETURN_GETINFO (size_t, kernel->meta->reqd_sub_group_size);
+      POCL_RETURN_GETINFO (
+          size_t, pocl_kernel_layout (kernel->meta, dev_i)->reqd_sub_group_size);
 
     default:
       POCL_RETURN_ERROR_ON ((realdev->ops->get_subgroup_info_ext == NULL),

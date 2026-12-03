@@ -42,9 +42,9 @@ POname(clGetKernelArgInfo)(cl_kernel      kernel ,
   /* pocl always uses -cl-kernel-arg-info because it needs the arg metadata, but
    * to the user programs we should report missing arg info in case they don't
    * request it. Piglit tests this. */
-  if (kernel->program->compiler_options)
+  if (!(kernel->meta->has_arg_metadata & POCL_HAS_LEGACY_SPIR_ARG_INFO))
     POCL_RETURN_ERROR_ON (
-        (!strstr (kernel->program->compiler_options, "cl-kernel-arg-info")),
+        !kernel->program->metadata_arg_info_visible,
         CL_KERNEL_ARG_INFO_NOT_AVAILABLE,
         "argument information is not available!\n");
 

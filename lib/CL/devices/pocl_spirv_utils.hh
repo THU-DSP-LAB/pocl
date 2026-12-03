@@ -39,14 +39,14 @@
 /// \param numDevices [in] used to allocate enough memory.
 /// \param kernelMetadata [out] stores resulting metadata.
 POCL_EXPORT
-void mapToPoCLMetadata(SPIRVParser::OCLFuncInfo *funcInfo, const std::string& kernelName,
+cl_int mapToPoCLMetadata(SPIRVParser::OCLFuncInfo *funcInfo, const std::string& kernelName,
                        size_t numDevices,
                        pocl_kernel_metadata_t *kernelMetadata);
 
 /// Overloaded version of mapToPoCLMetdata what is intended for usage when
 /// iterating over an OpenCLFunctionInfoMap object.
 POCL_EXPORT
-void mapToPoCLMetadata(
+cl_int mapToPoCLMetadata(
     std::pair<const std::string, std::shared_ptr<SPIRVParser::OCLFuncInfo>> &pair,
 size_t numDevices, pocl_kernel_metadata_t *kernelMetadata);
 

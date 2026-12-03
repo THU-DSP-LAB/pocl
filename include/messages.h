@@ -638,6 +638,8 @@ extern "C"
     uint32_t num_devices;
     uint32_t devices[MAX_REMOTE_DEVICES];
     uint32_t platforms[MAX_REMOTE_DEVICES];
+    /* Occupies the original four bytes of tail padding. */
+    uint32_t kernel_metadata_format;
     // program: char*
     // options: char*
   } BuildProgramMsg_t;
@@ -803,6 +805,12 @@ extern "C"
     uint64_t started;
     uint64_t completed;
   } EventTiming_t;
+
+  /* Build reply metadata: tag followed by (device key, byte size, block)
+     records. The key is the platform index in the high 32 bits and the
+     device index in the low 32 bits. Each block starts with its kernel
+     count, then contains KernelMetaInfo and argument records. */
+#define POCL_REMOTE_KERNEL_META_TAG UINT32_C (0x4b4d4431)
 
   typedef struct __attribute__ ((packed)) KernelMetaInfo_s
   {

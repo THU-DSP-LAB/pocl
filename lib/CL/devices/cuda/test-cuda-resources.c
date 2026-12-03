@@ -91,7 +91,7 @@ test_static_vs_automatic_dynamic (void)
   };
   pocl_kernel_metadata_t meta = {
     .name = "mixed", .local_mem_size = local,
-    .num_locals = 2, .local_sizes = automatic
+    .layout = { .num_locals = 2, .local_sizes = automatic }
   };
   struct _cl_program program = { .num_kernels = 1, .kernel_meta = &meta };
   require (pocl_cuda_refresh_local_sizes (&program, 0, &api) == CL_SUCCESS,

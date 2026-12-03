@@ -1614,7 +1614,6 @@ bool Level0Queue::setupKernelArgs(ze_module_handle_t ModuleH,
 
   // this may be set to non-zero by the LLVM parsing of IR in setup_metadata,
   // however: locals are taken care of in L0 runtime
-  //assert(Kernel->meta->num_locals == 0);
 
   cl_uint i = 0;
   ze_result_t Res = ZE_RESULT_SUCCESS;
@@ -1726,7 +1725,7 @@ void Level0Queue::runBuiltinKernel(_cl_command_run *RunCmd, cl_device_id Dev,
 
   struct pocl_argument *PoclArg = RunCmd->arguments;
 
-  assert(Kernel->meta->num_locals == 0);
+  assert(pocl_kernel_layout(Kernel->meta, DeviceI)->num_locals == 0);
   unsigned i = 0;
   unsigned graphArgIndex = 0;
   for (i = 0; i < Kernel->meta->num_args; ++i) {

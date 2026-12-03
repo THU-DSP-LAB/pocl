@@ -45,83 +45,62 @@ pocl_program_query_devices (cl_program program, cl_uint *count)
   return program->associated_devices;
 }
 
-static void get_binary_sizes(cl_program program, size_t *sizes)
+static cl_int
+prepare_program_binary (cl_program program, cl_uint slot)
 {
-  unsigned assoc_i, dev_i;
-  cl_uint count;
-  const cl_device_id *devices = pocl_program_query_devices (program, &count);
-  for (assoc_i = 0; assoc_i < count; assoc_i++)
+  const pocl_program_device_state *state = &program->device_state[slot];
+  if (state->status != CL_BUILD_SUCCESS
+      || program->pocl_binaries[slot] || !program->binaries[slot])
+    return CL_SUCCESS;
+
+  cl_device_id device = program->devices[slot];
+  if (device->ops->build_poclbinary)
     {
-      int program_device = 0;
-      for (dev_i = 0; dev_i < program->num_devices; ++dev_i)
-        {
-          if (program->devices[dev_i] == pocl_real_dev (devices[assoc_i]))
-            {
-              program_device = 1;
-              break;
-            }
-        }
-      if (!program_device)
-        {
-          sizes[assoc_i] = 0;
-          continue;
-        }
-
-      if (pocl_real_dev (devices[assoc_i])->ops->build_poclbinary)
-        pocl_real_dev (devices[assoc_i])->ops->build_poclbinary (program,
-                                                                     dev_i);
-
-      if (!program->pocl_binaries[dev_i] && program->binaries[dev_i])
-        pocl_binary_sizeof_binary (program, dev_i);
-
-      if (program->pocl_binaries[dev_i])
-        sizes[assoc_i] = program->pocl_binary_sizes[dev_i];
-      else
-        sizes[assoc_i] = 0;
+      cl_int err = device->ops->build_poclbinary (program, slot);
+      if (err != CL_SUCCESS)
+        return err;
     }
+  if (!program->pocl_binaries[slot] && !pocl_binary_sizeof_binary (program, slot))
+    return CL_OUT_OF_HOST_MEMORY;
+  return CL_SUCCESS;
 }
 
-static void get_binaries(cl_program program, unsigned char **binaries)
+static cl_int
+get_program_binaries (cl_program program, size_t *sizes,
+                      unsigned char **destinations)
 {
-  unsigned assoc_i, dev_i;
-  size_t res;
   cl_uint count;
   const cl_device_id *devices = pocl_program_query_devices (program, &count);
-  for (assoc_i = 0; assoc_i < count; assoc_i++)
+  for (cl_uint i = 0; i < count; ++i)
     {
-      int program_device = 0;
-      for (dev_i = 0; dev_i < program->num_devices; ++dev_i)
-        {
-          if (program->devices[dev_i] == pocl_real_dev (devices[assoc_i]))
-            {
-              program_device = 1;
-              break;
-            }
-        }
-      if (!program_device)
-        {
-          binaries[assoc_i] = NULL;
-          continue;
-        }
+      if (destinations && !destinations[i])
+        continue;
+      cl_uint slot = pocl_program_device_index (program, devices[i]);
+      assert (slot != CL_UINT_MAX);
+      cl_int err = prepare_program_binary (program, slot);
+      if (err != CL_SUCCESS)
+        return err;
 
-      if (pocl_real_dev (devices[assoc_i])->ops->build_poclbinary)
-        pocl_real_dev (devices[assoc_i])->ops->build_poclbinary (program,
-                                                                     dev_i);
-
-      if (!program->pocl_binaries[dev_i] && program->binaries[dev_i])
+      const pocl_program_device_state *state = &program->device_state[slot];
+      const unsigned char *binary = NULL;
+      size_t size = 0;
+      if (state->status == CL_BUILD_SUCCESS || state->input_is_pocl)
         {
-          pocl_binary_serialize (program, dev_i, &res);
-          if (program->pocl_binary_sizes[dev_i])
-            assert (program->pocl_binary_sizes[dev_i] == res);
-          program->pocl_binary_sizes[dev_i] = res;
+          binary = program->pocl_binaries[slot];
+          size = binary ? program->pocl_binary_sizes[slot] : 0;
+        }
+      else if (state->input_binary)
+        {
+          binary = state->input_binary;
+          size = state->input_size;
         }
 
-      if (program->pocl_binaries[dev_i])
-        memcpy (binaries[assoc_i], program->pocl_binaries[dev_i],
-                program->pocl_binary_sizes[dev_i]);
-      else
-        binaries[assoc_i] = NULL;
+      if (sizes)
+        sizes[i] = size;
+      else if (binary)
+        memcpy (destinations[i], binary, size);
     }
+  return CL_SUCCESS;
 }
 
 /******************************************************************************/
@@ -157,22 +136,20 @@ POname(clGetProgramInfo)(cl_program program,
 
   case CL_PROGRAM_BINARY_SIZES:
     {
-      POCL_RETURN_ERROR_COND(program->build_status != CL_BUILD_SUCCESS,
-                             CL_INVALID_PROGRAM);
       size_t const value_size
           = sizeof (size_t) * device_count;
-      POCL_RETURN_GETINFO_INNER (
-          value_size, get_binary_sizes (program, (size_t *)param_value));
+      POCL_RETURN_GETINFO_SIZE_CHECK (value_size);
+      return param_value ? get_program_binaries (program, param_value, NULL)
+                         : CL_SUCCESS;
     }
 
   case CL_PROGRAM_BINARIES:
     {
-      POCL_RETURN_ERROR_COND(program->build_status != CL_BUILD_SUCCESS,
-                             CL_INVALID_PROGRAM);
       size_t const value_size
           = sizeof (unsigned char *) * device_count;
-      POCL_RETURN_GETINFO_INNER (
-          value_size, get_binaries (program, (unsigned char **)param_value));
+      POCL_RETURN_GETINFO_SIZE_CHECK (value_size);
+      return param_value ? get_program_binaries (program, NULL, param_value)
+                         : CL_SUCCESS;
     }
 
   case CL_PROGRAM_IL:
@@ -197,7 +174,7 @@ POname(clGetProgramInfo)(cl_program program,
 
   case CL_PROGRAM_NUM_KERNELS:
     {
-      POCL_RETURN_ERROR_ON((program->build_status != CL_BUILD_SUCCESS),
+      POCL_RETURN_ERROR_ON((!pocl_program_has_executable (program)),
                            CL_INVALID_PROGRAM_EXECUTABLE,
                            "This information is only available after a "
                            "successful program executable has been built\n");
@@ -216,7 +193,7 @@ POname(clGetProgramInfo)(cl_program program,
 
   case CL_PROGRAM_KERNEL_NAMES:
     {
-      POCL_RETURN_ERROR_ON((program->build_status != CL_BUILD_SUCCESS),
+      POCL_RETURN_ERROR_ON((!pocl_program_has_executable (program)),
                            CL_INVALID_PROGRAM_EXECUTABLE,
                            "This information is only available after a "
                            "successful program executable has been built\n");

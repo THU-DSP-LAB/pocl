@@ -214,8 +214,8 @@ public:
 
   virtual bool isCommandReceived(uint64_t id) override;
 
-  virtual int writeKernelMeta(uint32_t ProgramId, std::vector<uint8_t> &Buffer,
-                              size_t *Written) override;
+  virtual void writeKernelMeta(uint32_t ProgramId, uint32_t DeviceId,
+                               std::vector<uint8_t> &Buffer) override;
 
   virtual EventPair getEventPairForId(uint64_t event_id) override;
 
@@ -1321,7 +1321,7 @@ int SharedCLContext::freeQueue(uint32_t queue_id) {
 /****************************************************************************************************************/
 
 #define WRITE_BYTES(var)                                                       \
-  Buf.insert(Buf.end(), (uint8_t *)&var, ((uint8_t *)&var) + sizeof(var))
+  Buf.insert(Buf.end(), reinterpret_cast<const uint8_t *>(&var), (reinterpret_cast<const uint8_t *>(&var)) + sizeof(var))
 #define WRITE_STRING(str, len)                                                 \
   Buf.insert(Buf.end(), (uint8_t *)str, ((uint8_t *)str) + len)
 
@@ -1486,6 +1486,21 @@ bool createSPIRVWithSVMOffset(const std::vector<unsigned char> *InputSPV,
 }
 #endif
 
+static cl_int queryKernelWorkGroup(const cl::Kernel &kernel,
+                                   const cl::Device &device,
+                                   clKernelWorkGroupMetadata &metadata) {
+  cl_int err;
+  metadata.localSize = kernel.getWorkGroupInfo<CL_KERNEL_LOCAL_MEM_SIZE>(
+      device, &err);
+  if (err != CL_SUCCESS)
+    return err;
+  const auto size = kernel.getWorkGroupInfo<CL_KERNEL_COMPILE_WORK_GROUP_SIZE>(
+      device, &err);
+  if (err == CL_SUCCESS)
+    metadata.requiredSize = {size[0], size[1], size[2]};
+  return err;
+}
+
 int SharedCLContext::buildOrLinkProgram(
     uint32_t program_id, std::vector<uint32_t> &DeviceList, char *src,
     size_t src_size, bool is_binary, bool is_builtin, bool is_dbk,
@@ -1539,25 +1554,28 @@ int SharedCLContext::buildOrLinkProgram(
   if (LinkOnly) {
     // Collect the previously built programs from the server-side cache and link
     // them.
-    std::vector<cl::Program> InputPrograms;
-    for (auto &E : InputBinaries) {
-      uint32_t ClientProgramID = E.first;
-      if (ProgramIDmap.find(ClientProgramID) == ProgramIDmap.end()) {
-        POCL_MSG_ERR("Unable to find program with id %u in the ID map.",
-                     ClientProgramID);
+    std::vector<cl_program> inputs;
+    for (const auto &entry : InputBinaries) {
+      const auto input = ProgramIDmap.find(entry.first);
+      if (input == ProgramIDmap.end()) {
+        POCL_MSG_ERR("Unable to find input program with id %u.\n",
+                     uint32_t(entry.first));
+        return CL_INVALID_PROGRAM;
       }
-      InputPrograms.push_back(*ProgramIDmap[ClientProgramID]->uptr.get());
+      inputs.push_back((*input->second->uptr)());
     }
-
-    cl::Program LinkedProgram =
-        cl::linkProgram(InputPrograms, opts, nullptr, nullptr, &err);
-
+    std::vector<cl_device_id> devices;
+    for (const auto &device : program->devices)
+      devices.push_back(device());
+    cl_program linked = clLinkProgram(ContextWithAllDevices(), devices.size(),
+                                      devices.data(), opts.c_str(), inputs.size(),
+                                      inputs.data(), nullptr, nullptr, &err);
     if (err != CL_SUCCESS) {
-      POCL_MSG_ERR("clLinkProgram() failed\n");
+      POCL_MSG_ERR("clLinkProgram() failed (%d)\n", err);
       return err;
     }
 
-    clProgramPtr Prog(new cl::Program(LinkedProgram));
+    clProgramPtr Prog(new cl::Program(linked));
 
     p = Prog.get();
     program->uptr = std::move(Prog);
@@ -1762,25 +1780,10 @@ int SharedCLContext::buildOrLinkProgram(
     }
   }
 
-  // even if build failed, return build log
-  auto buildInfo = p->getBuildInfo<CL_PROGRAM_BUILD_LOG>();
-  if (buildInfo.size() > 0) {
-    size_t i = 0;
-    for (const auto &pair : buildInfo) {
-      if (i < DeviceList.size()) {
-        // assert (pair.first() == program->devices[i]);
-        uint64_t id = ((uint64_t)plat_id << 32) + DeviceList[i];
-        std::string buildlog = pair.second;
-        build_logs[id] = std::move(buildlog);
-        POCL_MSG_PRINT_GENERAL("Platform %u Device %" PRIu32 " Build log: \n%s",
-                               plat_id, DeviceList[i], build_logs[id].c_str());
-      } else {
-        POCL_MSG_PRINT_GENERAL("Platform %u Unknown Device %" PRIuS
-                               " Build log: \n%s",
-                               plat_id, i, pair.second.c_str());
-      }
-      ++i;
-    }
+  // Even if the build failed, retrieve each requested device's own log.
+  for (size_t slot = 0; slot < program->devices.size(); ++slot) {
+    uint64_t id = (uint64_t(plat_id) << 32) | DeviceList[slot];
+    build_logs[id] = p->getBuildInfo<CL_PROGRAM_BUILD_LOG>(program->devices[slot]);
   }
 
   if (err != CL_SUCCESS) {
@@ -1790,7 +1793,10 @@ int SharedCLContext::buildOrLinkProgram(
 
   /* clCompileProgram does *not* generate an executable, which is required for
    * clCreateKernelsInProgram */
-  if (!CompileOnly) {
+  const bool library =
+      LinkOnly && p->getBuildInfo<CL_PROGRAM_BINARY_TYPE>(program->devices.front())
+                      == CL_PROGRAM_BINARY_TYPE_LIBRARY;
+  if (!CompileOnly && !library) {
     err = p->createKernels(&prebuilt_kernels);
     if (err) {
       POCL_MSG_ERR("clCreateKernels failed\n");
@@ -1826,41 +1832,15 @@ int SharedCLContext::buildOrLinkProgram(
 
     assert(builtProgramDevices.size() == binaries.size());
 
-    size_t i, j;
-    if (binaries.size() == DeviceList.size()) {
-      for (i = 0; i < DeviceList.size(); ++i) {
-        uint64_t id = ((uint64_t)plat_id << 32) + DeviceList[i];
-        POCL_MSG_PRINT_GENERAL("Writing binary for Dev ID: %u / %" PRIu32 " \n",
-                               plat_id, DeviceList[i]);
-        output_binaries[id] = std::move(binaries[i]);
-      }
-      assert(binaries.size() == DeviceList.size());
-    } else {
-      for (i = 0; i < DeviceList.size(); ++i) {
-        cl_device_id dev = program->devices[i].get();
-        for (j = 0; j < builtProgramDevices.size(); ++j) {
-          cl_device_id match = builtProgramDevices[j].get();
-          if (dev == match) {
-            size_t orig =
-                program->devices[i].getInfo<CL_DEVICE_MAX_COMPUTE_UNITS>();
-            size_t found =
-                builtProgramDevices[j].getInfo<CL_DEVICE_MAX_COMPUTE_UNITS>();
-            POCL_MSG_PRINT_GENERAL("MATCH %" PRIuS " AT INDEX %" PRIuS
-                                   "  ||||||| %" PRIuS " / %" PRIuS " \n",
-                                   i, j, orig, found);
-            break;
-          }
-        }
-        assert(j < builtProgramDevices.size());
-        builtProgramDevices.erase(builtProgramDevices.begin() + j);
-        POCL_MSG_PRINT_GENERAL("BPD SIZE %" PRIuS "\n",
-                               builtProgramDevices.size());
-
-        uint64_t id = ((uint64_t)plat_id << 32) + DeviceList[i];
-        POCL_MSG_PRINT_GENERAL("Writing binary for Dev ID: %u / %" PRIu32 " \n",
-                               plat_id, DeviceList[i]);
-        output_binaries[id] = std::move(binaries[j]);
-      }
+    for (size_t slot = 0; slot < DeviceList.size(); ++slot) {
+      const auto device = std::find(builtProgramDevices.begin(),
+                                    builtProgramDevices.end(),
+                                    program->devices[slot]);
+      if (device == builtProgramDevices.end())
+        return CL_INVALID_DEVICE;
+      const size_t index = device - builtProgramDevices.begin();
+      uint64_t id = (uint64_t(plat_id) << 32) | DeviceList[slot];
+      output_binaries[id] = std::move(binaries[index]);
     }
   }
 
@@ -1868,27 +1848,36 @@ int SharedCLContext::buildOrLinkProgram(
   std::vector<cl::Kernel> &kernels = prebuilt_kernels;
   // a sanity check to ensure we build the same amount of kernels for each
   // device
-  if (num_kernels == 0)
-    num_kernels = kernels.size();
-  else
-    assert(num_kernels == kernels.size());
+  if (num_kernels && num_kernels != kernels.size())
+    return CL_INVALID_KERNEL_DEFINITION;
+  num_kernels = kernels.size();
 
   // Kernel metadata is guaranteed to be available only when building
   // from sources. Let's accumulate what we get from the clGetKernelInfo etc.
   // queries and augment with SPIR-V parser data, if building from SPIR-V.
-  program->numKernels = num_kernels;
-  program->kernel_meta.resize(num_kernels);
+  program->numKernels = kernels.size();
+  program->kernel_meta.resize(kernels.size());
   for (size_t i = 0; i < num_kernels; ++i) {
     KernelMetaInfo_t &temp_kernel = program->kernel_meta[i].meta;
     cl_int ArgErr = CL_SUCCESS;
 
-    temp_kernel.total_local_size = 0;
-    temp_kernel.reqd_wg_size = {0, 0, 0};
+    auto &workGroups = program->kernel_meta[i].workGroupByDevice;
+    workGroups.resize(program->devices.size());
 
     std::string kernel_name =
         kernels[i].getInfo<CL_KERNEL_FUNCTION_NAME>(&ArgErr);
-    // Assume we get the name always.
-    assert(ArgErr == CL_SUCCESS);
+    if (ArgErr != CL_SUCCESS)
+      return ArgErr;
+    for (size_t slot = 0; slot < program->devices.size(); ++slot) {
+      err = queryKernelWorkGroup(kernels[i], program->devices[slot],
+                                 workGroups[slot]);
+      if (err != CL_SUCCESS) {
+        uint64_t id = (uint64_t(plat_id) << 32) | DeviceList[slot];
+        build_logs[id] += "Remote kernel work-group query failed for " +
+                          kernel_name + " (" + std::to_string(err) + ")\n";
+        return CL_BUILD_PROGRAM_FAILURE;
+      }
+    }
     std::strncpy(temp_kernel.name, kernel_name.c_str(), MAX_PACKED_STRING_LEN);
     temp_kernel.name[MAX_PACKED_STRING_LEN - 1] = 0;
 
@@ -1900,13 +1889,13 @@ int SharedCLContext::buildOrLinkProgram(
     size_t num_args_temp = kernels[i].getInfo<CL_KERNEL_NUM_ARGS>(&ArgErr);
     if (ArgErr == CL_SUCCESS) {
       temp_kernel.num_args = num_args_temp;
-      program->kernel_meta[i].arg_meta.resize(temp_kernel.num_args);
     } else if (is_spirv) {
       temp_kernel.num_args = KernelInfoMap[kernel_name]->ArgTypeInfo.size();
     } else {
       temp_kernel.num_args = 0;
     }
 
+    program->kernel_meta[i].arg_meta.resize(temp_kernel.num_args);
     for (cl_uint arg_index = 0; arg_index < temp_kernel.num_args; ++arg_index) {
       ArgumentInfo_t &temp_arg = program->kernel_meta[i].arg_meta[arg_index];
 
@@ -1995,44 +1984,26 @@ int SharedCLContext::freeProgram(uint32_t program_id) {
   return 0;
 }
 
-int SharedCLContext::writeKernelMeta(uint32_t ProgramId,
-                                     std::vector<uint8_t> &Buf,
-                                     size_t *Written) {
-  clProgramStruct *p = nullptr;
-  size_t old_size = Buf.size();
-  {
-    std::unique_lock<std::mutex> lock(MainMutex);
-    auto search = ProgramIDmap.find(ProgramId);
-    //  POCL_MSG_ERR ("write kernel meta {}\n", program_id);
-    assert(search != ProgramIDmap.end());
-    p = search->second.get();
-  }
-
-  assert(p);
-  // there could be 0 kernels in a program
-  // assert (p->kernel_meta.size() > 0);
-  std::vector<clKernelMetadata> &meta = p->kernel_meta;
-  uint32_t num_kernels = meta.size();
-  uint64_t placeholder = 0;
-
-  WRITE_BYTES(placeholder);
+void SharedCLContext::writeKernelMeta(uint32_t ProgramId, uint32_t DeviceId,
+                                     std::vector<uint8_t> &Buf) {
+  std::unique_lock<std::mutex> lock(MainMutex);
+  const auto &program = *ProgramIDmap.at(ProgramId);
+  const auto device = std::find(program.devices.begin(), program.devices.end(),
+                                CLDevices[DeviceId]);
+  assert(device != program.devices.end());
+  const size_t slot = device - program.devices.begin();
+  const uint32_t num_kernels = program.kernel_meta.size();
   WRITE_BYTES(num_kernels);
-  for (size_t i = 0; i < num_kernels; ++i) {
-    WRITE_STRING(&meta[i].meta, sizeof(KernelMetaInfo_t));
-    uint32_t num_args = meta[i].arg_meta.size();
-
+  for (const auto &kernel : program.kernel_meta) {
+    KernelMetaInfo_t meta = kernel.meta;
+    meta.total_local_size = kernel.workGroupByDevice[slot].localSize;
+    meta.reqd_wg_size = kernel.workGroupByDevice[slot].requiredSize;
+    WRITE_BYTES(meta);
+    const uint32_t num_args = kernel.arg_meta.size();
     WRITE_BYTES(num_args);
-    for (size_t j = 0; j < num_args; ++j) {
-      WRITE_STRING(&meta[i].arg_meta[j], sizeof(ArgumentInfo_t));
-    }
+    for (const auto &arg : kernel.arg_meta)
+      WRITE_BYTES(arg);
   }
-
-  *Written = (Buf.size() - old_size);
-  assert(*Written > 0);
-  // Overwrite the size field ("placeholder") with the actual size
-  placeholder = *Written - sizeof(placeholder);
-  std::memcpy(&Buf[old_size], &placeholder, sizeof(placeholder));
-  return 0;
 }
 
 /*****************************************************************************/

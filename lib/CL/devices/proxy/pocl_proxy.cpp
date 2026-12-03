@@ -30,6 +30,7 @@
 #include "common.h"
 #include "devices.h"
 #include "pocl_proxy.hpp"
+#include "pocl_proxy_kernel_handles.hh"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -37,6 +38,7 @@
 #include <unistd.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <new>
 
 #include "common_driver.h"
 #include "pocl_cache.h"
@@ -44,6 +46,7 @@
 #include "pocl_file_util.h"
 #include "pocl_image_util.h"
 #include "pocl_mem_management.h"
+#include "pocl_shared.h"
 #include "pocl_spirv_utils.hh"
 #include "pocl_timing.h"
 #include "pocl_util.h"
@@ -783,100 +786,170 @@ pocl_proxy_free (cl_device_id device, cl_mem mem)
                          p->mem_ptr, mem->size);
 }
 
-/**
- * Populate kernel metadata like kernel attributes, local mem size and
- * kernel compile work group size.
- *
- * \param meta [out] used to store results.
- * \param device [in] used to get values specific to that device.
- * \param kernel [in] kernel to get values of.
- * \return OpenCL status.
- */
-static int get_kernel_info(pocl_kernel_metadata_t *meta, cl_device_id device,
-                           cl_kernel kernel) {
-  char string_value[POCL_MAX_PATHNAME_LENGTH];
-  int err;
-  size_t size;
+struct ProxyMetadataDevice {
+  cl_program program;
+  cl_device_id device;
+  unsigned slot;
+};
 
-  err = clGetKernelInfo (kernel, CL_KERNEL_ATTRIBUTES, 0, NULL, &size);
-  assert (err == CL_SUCCESS);
-  assert (size < POCL_MAX_PATHNAME_LENGTH);
-
-  if (size > 0)
-    {
-      err = clGetKernelInfo (kernel, CL_KERNEL_ATTRIBUTES, size, string_value,
-                             NULL);
-      assert (err == CL_SUCCESS);
-      meta->attributes = (char *)malloc (size);
-      memcpy (meta->attributes, string_value, size);
-    }
-  else
-    meta->attributes = NULL;
-
+static cl_int get_kernel_info(pocl_kernel_metadata_t *meta,
+                              const ProxyMetadataDevice &target,
+                              cl_kernel kernel) {
+  const ProxyKernelQuery query{kernel, clGetKernelInfo};
+  cl_int err = query.string(CL_KERNEL_ATTRIBUTES, &meta->attributes);
+  if (err != CL_SUCCESS)
+    return err;
   cl_ulong local_mem_size = 0;
-  err = clGetKernelWorkGroupInfo (kernel, device, CL_KERNEL_LOCAL_MEM_SIZE,
-                                  sizeof (cl_ulong), &local_mem_size, NULL);
-  assert (err == CL_SUCCESS);
-
-  meta->num_locals = 1;
-  meta->local_sizes = (size_t *)calloc (1, sizeof (size_t));
-  meta->local_sizes[0] = local_mem_size;
-
-  size_t reqd_wg_size[3];
-  err = clGetKernelWorkGroupInfo (kernel, device,
-                                  CL_KERNEL_COMPILE_WORK_GROUP_SIZE,
-                                  sizeof (reqd_wg_size), &reqd_wg_size, NULL);
-  assert (err == CL_SUCCESS);
-
-  meta->reqd_wg_size[0] = reqd_wg_size[0];
-  meta->reqd_wg_size[1] = reqd_wg_size[1];
-  meta->reqd_wg_size[2] = reqd_wg_size[2];
+  err = clGetKernelWorkGroupInfo(kernel, target.device, CL_KERNEL_LOCAL_MEM_SIZE,
+                                 sizeof(local_mem_size), &local_mem_size,
+                                 nullptr);
+  if (err != CL_SUCCESS)
+    return err;
+  auto &size = meta->layout.reqd_wg_size;
+  err = clGetKernelWorkGroupInfo(kernel, target.device,
+                                 CL_KERNEL_COMPILE_WORK_GROUP_SIZE,
+                                 sizeof(size), size, nullptr);
+  if (err != CL_SUCCESS)
+    return err;
+  if (!meta->local_mem_size)
+    meta->local_mem_size = static_cast<cl_ulong *>(
+        calloc(target.program->num_devices, sizeof(cl_ulong)));
+  if (!meta->local_mem_size)
+    return CL_OUT_OF_HOST_MEMORY;
+  meta->local_mem_size[target.slot] = local_mem_size;
   return CL_SUCCESS;
 }
 
 #define MAX_TESTED_ARG_SIZE 128
 
+static cl_int query_kernel_argument(cl_kernel kernel, cl_uint i,
+                                    pocl_argument_info *pi) {
+  char string_value[POCL_MAX_PATHNAME_LENGTH];
+  char empty_buffer[MAX_TESTED_ARG_SIZE] = {};
+  size_t size;
+  cl_int err;
+  err = clGetKernelArgInfo (kernel, i, CL_KERNEL_ARG_ACCESS_QUALIFIER,
+                            sizeof (pi->access_qualifier),
+                            &pi->access_qualifier, NULL);
+  if (err != CL_SUCCESS)
+    return err;
+
+  err = clGetKernelArgInfo (kernel, i, CL_KERNEL_ARG_ADDRESS_QUALIFIER,
+                            sizeof (pi->address_qualifier),
+                            &pi->address_qualifier, NULL);
+  if (err != CL_SUCCESS)
+    return err;
+
+  err = clGetKernelArgInfo (kernel, i, CL_KERNEL_ARG_TYPE_QUALIFIER,
+                            sizeof (pi->type_qualifier),
+                            &pi->type_qualifier, NULL);
+  if (err != CL_SUCCESS)
+    return err;
+
+  err = clGetKernelArgInfo (kernel, i, CL_KERNEL_ARG_TYPE_NAME, 0, NULL,
+                            &size);
+  if (err != CL_SUCCESS)
+    return err;
+  if (size == 0 || size > sizeof(string_value))
+    return CL_INVALID_KERNEL_DEFINITION;
+  err = clGetKernelArgInfo (kernel, i, CL_KERNEL_ARG_TYPE_NAME, size,
+                            string_value, NULL);
+  if (err != CL_SUCCESS)
+    return err;
+  pi->type_name = (char *)malloc (size);
+  if (!pi->type_name)
+    return CL_OUT_OF_HOST_MEMORY;
+  memcpy (pi->type_name, string_value, size);
+  // 2 because size includes terminating NULL character
+  int is_pointer = (size > 1 && pi->type_name[size - 2] == '*');
+
+  err = clGetKernelArgInfo (kernel, i, CL_KERNEL_ARG_NAME, 0, NULL, &size);
+  if (err != CL_SUCCESS)
+    return err;
+  if (size == 0 || size > sizeof(string_value))
+    return CL_INVALID_KERNEL_DEFINITION;
+  err = clGetKernelArgInfo (kernel, i, CL_KERNEL_ARG_NAME, size,
+                            string_value, NULL);
+  if (err != CL_SUCCESS)
+    return err;
+  pi->name = (char *)malloc (size + 1);
+  if (!pi->name)
+    return CL_OUT_OF_HOST_MEMORY;
+  memcpy (pi->name, string_value, size);
+  pi->name[size] = 0;
+
+  // can't get this directly through API, but we can workaround
+  pi->type_size = 0;
+  pi->type = POCL_ARG_TYPE_NONE;
+  if (pi->access_qualifier != CL_KERNEL_ARG_ACCESS_NONE)
+    {
+      pi->type = POCL_ARG_TYPE_IMAGE;
+      pi->type_size = sizeof (cl_mem);
+    }
+  if (strncmp (pi->type_name, "sampler_t", 9) == 0)
+    {
+      pi->type = POCL_ARG_TYPE_SAMPLER;
+      pi->type_size = sizeof (cl_sampler);
+    }
+  if (is_pointer)
+    {
+      pi->type = POCL_ARG_TYPE_POINTER;
+      pi->type_size = sizeof (cl_mem);
+    }
+
+  if (pi->type_size == 0)
+    {
+      size_t correct_size = 0;
+      size_t successes = 0;
+      for (size_t j = 1; j <= MAX_TESTED_ARG_SIZE; ++j)
+        {
+          err = clSetKernelArg (kernel, i, j, empty_buffer);
+          if (err == CL_SUCCESS)
+            {
+              correct_size = j;
+              successes += 1;
+            }
+        }
+      /* Unfortunately it seems some of the crap vendor implementations
+         will accept any argument size. */
+      if (successes > 1)
+        POCL_MSG_ERR ("More than one correct value reported"
+                      " - can't figure it out\n");
+      else
+        pi->type_size = correct_size;
+    }
+
+  return CL_SUCCESS;
+}
+
 /**
  * Populate kernel metadata by querying the underlying OpenCL implementation.
  *
  * \param meta [out] resulting metadata.
- * \param num_devices [in] used to allocate data.
- * \param prog [in] underlying OpenCL program.
- * \param device [in] specific device to query.
+ * \param target [in] program slot and specific device to query.
  * \param kernel [in] specific kernel to query.
  * \return OpenCL status.
  */
 static int get_kernel_metadata(pocl_kernel_metadata_t *meta,
-                               cl_uint num_devices, cl_program prog,
-                               cl_device_id device, cl_kernel kernel) {
-  char string_value[POCL_MAX_PATHNAME_LENGTH];
+                               const ProxyMetadataDevice &target,
+                               cl_kernel kernel) {
   int err;
-  size_t size;
 
-  // device-specific
-  assert(meta->data == NULL);
-  meta->data = (void **)calloc(num_devices, sizeof(void *));
   meta->has_arg_metadata = (-1);
-
-  err = clGetKernelInfo(kernel, CL_KERNEL_FUNCTION_NAME, 0, NULL, &size);
-  assert(err == CL_SUCCESS);
-  assert(size > 0);
-  assert(size < POCL_MAX_PATHNAME_LENGTH);
-
-  err = clGetKernelInfo(kernel, CL_KERNEL_FUNCTION_NAME, size, string_value,
-                        NULL);
-  assert(err == CL_SUCCESS);
-  meta->name = (char *)malloc(size);
-  memcpy(meta->name, string_value, size);
-
-  err = get_kernel_info(meta, device, kernel);
-  assert(err == CL_SUCCESS);
+  const ProxyKernelQuery query{kernel, clGetKernelInfo};
+  err = query.string(CL_KERNEL_FUNCTION_NAME, &meta->name);
+  if (err != CL_SUCCESS)
+    return err;
+  err = get_kernel_info(meta, target, kernel);
+  if (err != CL_SUCCESS)
+    return err;
 
   cl_uint num_args;
 
   err = clGetKernelInfo (kernel, CL_KERNEL_NUM_ARGS, sizeof (num_args),
                          &num_args, NULL);
-  assert (err == CL_SUCCESS);
+  if (err != CL_SUCCESS)
+    return err;
 
   if (num_args == 0)
     {
@@ -885,103 +958,24 @@ static int get_kernel_metadata(pocl_kernel_metadata_t *meta,
       return CL_SUCCESS;
     }
 
-  assert (num_args < 10000);
-
   meta->num_args = num_args;
   meta->arg_info
       = (pocl_argument_info *)calloc (num_args, sizeof (pocl_argument_info));
 
-  char empty_buffer[MAX_TESTED_ARG_SIZE];
+  if (!meta->arg_info)
+    return CL_OUT_OF_HOST_MEMORY;
 
   cl_uint i;
   for (i = 0; i < num_args; ++i)
     {
       pocl_argument_info *pi = &meta->arg_info[i];
-      err = clGetKernelArgInfo (kernel, i, CL_KERNEL_ARG_ACCESS_QUALIFIER,
-                                sizeof (pi->access_qualifier),
-                                &pi->access_qualifier, NULL);
-      // TODO
-      //      if (err == CL_KERNEL_ARG_INFO_NOT_AVAILABLE)
-      //        pi->access_qualifier = CL_KERNEL_ARG_ACCESS_NONE;
-      //      else
-      assert(err == CL_SUCCESS);
-
-      err = clGetKernelArgInfo (kernel, i, CL_KERNEL_ARG_ADDRESS_QUALIFIER,
-                                sizeof (pi->address_qualifier),
-                                &pi->address_qualifier, NULL);
-      assert(err == CL_SUCCESS);
-
-      err = clGetKernelArgInfo (kernel, i, CL_KERNEL_ARG_TYPE_QUALIFIER,
-                                sizeof (pi->type_qualifier),
-                                &pi->type_qualifier, NULL);
-      assert(err == CL_SUCCESS);
-
-      err = clGetKernelArgInfo (kernel, i, CL_KERNEL_ARG_TYPE_NAME, 0, NULL,
-                                &size);
-      assert(err == CL_SUCCESS);
-      assert(size < POCL_MAX_PATHNAME_LENGTH);
-      err = clGetKernelArgInfo (kernel, i, CL_KERNEL_ARG_TYPE_NAME, size,
-                                string_value, NULL);
-      assert(err == CL_SUCCESS);
-      pi->type_name = (char *)malloc (size);
-      memcpy (pi->type_name, string_value, size);
-      // 2 because size includes terminating NULL character
-      int is_pointer = (pi->type_name[size - 2] == '*');
-
-      err = clGetKernelArgInfo (kernel, i, CL_KERNEL_ARG_NAME, 0, NULL, &size);
-      assert(err == CL_SUCCESS);
-      assert(size < POCL_MAX_PATHNAME_LENGTH);
-      err = clGetKernelArgInfo (kernel, i, CL_KERNEL_ARG_NAME, size,
-                                string_value, NULL);
-      assert(err == CL_SUCCESS);
-      pi->name = (char *)malloc (size + 1);
-      memcpy (pi->name, string_value, size);
-      pi->name[size] = 0;
-
-      // can't get this directly through API, but we can workaround
-      pi->type_size = 0;
-      pi->type = POCL_ARG_TYPE_NONE;
-      if (pi->access_qualifier != CL_KERNEL_ARG_ACCESS_NONE)
-        {
-          pi->type = POCL_ARG_TYPE_IMAGE;
-          pi->type_size = sizeof (cl_mem);
-        }
-      if (strncmp (pi->type_name, "sampler_t", 9) == 0)
-        {
-          pi->type = POCL_ARG_TYPE_SAMPLER;
-          pi->type_size = sizeof (cl_sampler);
-        }
-      if (is_pointer)
-        {
-          pi->type = POCL_ARG_TYPE_POINTER;
-          pi->type_size = sizeof (cl_mem);
-        }
-
-      if (pi->type_size == 0)
-        {
-          size_t correct_size = 0;
-          size_t successes = 0;
-          for (size_t j = 1; j <= MAX_TESTED_ARG_SIZE; ++j)
-            {
-              err = clSetKernelArg (kernel, i, j, empty_buffer);
-              if (err == CL_SUCCESS)
-                {
-                  correct_size = j;
-                  successes += 1;
-                }
-            }
-          /* Unfortunately it seems some of the crap vendor implementations
-             will accept any argument size. */
-          if (successes > 1)
-            POCL_MSG_ERR ("More than one correct value reported"
-                          " - can't figure it out\n");
-          else
-            pi->type_size = correct_size;
-        }
+      err = query_kernel_argument (kernel, i, pi);
+      if (err != CL_SUCCESS)
+        return err;
 
       POCL_MSG_PRINT_PROXY ("KERNEL %s ARGUMENT %u NAME %s "
-                            "TYPENAME %s ISPTR %u TYPE %u SIZE %u\n",
-                            meta->name, i, pi->name, pi->type_name, is_pointer,
+                            "TYPENAME %s TYPE %u SIZE %u\n",
+                            meta->name, i, pi->name, pi->type_name,
                             pi->type, pi->type_size);
     }
     return CL_SUCCESS;
@@ -989,48 +983,21 @@ static int get_kernel_metadata(pocl_kernel_metadata_t *meta,
 
 #if HAVE_TREE_SITTER
 ///
-/// Use tree sitter to populate metadata from the kernel source string.
-///
-/// \param source [in]: String of kernel source.
-/// \param meta [out]: Populated with metadata of kernel.
-/// \param num_devices [in]: device count.
-/// \param device [in]: used to populate metadata.
-/// \param kernel [in]: kernel to get metadata about.
-/// \return CL_SUCCESS or a CL error.
-static int proxy_map_source_to_metadata(const char *source,
-                                        pocl_kernel_metadata_t *meta,
-                                        cl_uint num_devices,
-                                        cl_device_id device, cl_kernel kernel) {
-
-  char string_value[POCL_MAX_PATHNAME_LENGTH];
-  int err;
-  size_t size;
-
-  assert(meta->data == nullptr);
-  meta->data = (void **)calloc(num_devices, sizeof(void *));
+/// Populate geometry from the backend and argument metadata from source.
+static int proxy_map_source_to_metadata(pocl_kernel_metadata_t *meta,
+                                        const ProxyMetadataDevice &target,
+                                        cl_kernel kernel) {
+  const char *source = target.program->source;
+  if (!source)
+    return CL_KERNEL_ARG_INFO_NOT_AVAILABLE;
   meta->has_arg_metadata = (-1);
-
-  err = clGetKernelInfo(kernel, CL_KERNEL_FUNCTION_NAME, 0, nullptr, &size);
-  if (err != CL_SUCCESS || size == 0) {
-    POCL_MSG_PRINT_PROXY("Could not get kernel name.\n");
+  const ProxyKernelQuery query{kernel, clGetKernelInfo};
+  cl_int err = query.string(CL_KERNEL_FUNCTION_NAME, &meta->name);
+  if (err != CL_SUCCESS)
     return err;
-  }
-  assert(size < POCL_MAX_PATHNAME_LENGTH);
-
-  err = clGetKernelInfo(kernel, CL_KERNEL_FUNCTION_NAME, size, string_value,
-                        nullptr);
-  if (err != CL_SUCCESS) {
-    POCL_MSG_PRINT_PROXY("Could not copy kernel name.\n");
+  err = get_kernel_info(meta, target, kernel);
+  if (err != CL_SUCCESS)
     return err;
-  }
-  meta->name = (char *)malloc(size);
-  memcpy(meta->name, string_value, size);
-
-  err = get_kernel_info(meta, device, kernel);
-  if (err != CL_SUCCESS) {
-    POCL_MSG_PRINT_PROXY("Could not get kernel info.\n");
-    return err;
-  }
 
   cl_uint num_args;
 
@@ -1053,7 +1020,8 @@ static int proxy_map_source_to_metadata(const char *source,
   meta->arg_info =
       (pocl_argument_info *)calloc(num_args, sizeof(pocl_argument_info));
 
-  char empty_buffer[MAX_TESTED_ARG_SIZE];
+  if (!meta->arg_info)
+    return CL_OUT_OF_HOST_MEMORY;
 
   TSParser *parser = ts_parser_new();
   ts_parser_set_language(parser, tree_sitter_opencl());
@@ -1442,8 +1410,8 @@ pocl_proxy_link_program (cl_program program, cl_uint device_i,
                          cl_uint num_input_programs,
                          const cl_program *input_programs, int create_library)
 {
-  proxy_device_data_t *d
-      = (proxy_device_data_t *)program->devices[device_i]->data;
+  cl_device_id pocl_device = program->devices[device_i];
+  auto *d = (proxy_device_data_t *)pocl_device->data;
   cl_context context = program->context->proxied_context;
 
   POCL_RETURN_ERROR_ON ((!d->backend->supports_binaries),
@@ -1458,7 +1426,11 @@ pocl_proxy_link_program (cl_program program, cl_uint device_i,
   cl_program *proxy_input_programs
       = (cl_program *)alloca (num_input_programs * sizeof (cl_program));
   for (i = 0; i < num_input_programs; ++i)
-    proxy_input_programs[i] = (cl_program)input_programs[i]->data[device_i];
+    {
+      cl_uint slot = pocl_program_device_index (input_programs[i], pocl_device);
+      assert (slot != CL_UINT_MAX);
+      proxy_input_programs[i] = (cl_program)input_programs[i]->data[slot];
+    }
 
   cl_program prog = NULL;
   size_t options_len = strlen (program->compiler_options);
@@ -1509,122 +1481,133 @@ pocl_proxy_free_program (cl_device_id device, cl_program program,
   return err;
 }
 
-int
-pocl_proxy_setup_metadata (cl_device_id device, cl_program program,
-                           unsigned program_device_i)
-{
-  cl_uint num_kernels = 0;
+struct ProxyMetadata {
+  cl_program program;
+  ProxyKernelHandles handles{clReleaseKernel};
+  pocl_kernel_metadata_t *entries = nullptr;
 
-  proxy_device_data_t *d = (proxy_device_data_t *)device->data;
-  cl_program proxy_prog = (cl_program)program->data[program_device_i];
-
-  // Return if there is no metadata and we are not building using a binary.
-  if (!(d->backend->provides_metadata || HAVE_TREE_SITTER ||
-        (d->backend->supports_il && program->program_il_size > 0)))
-    return 0;
-
-  assert(program->kernel_meta == NULL);
-  POCL_MSG_PRINT_PROXY("Setting up Kernel metadata\n");
-
-  int err = clCreateKernelsInProgram(proxy_prog, 0, NULL, &num_kernels);
-  if (err) {
-    POCL_MSG_ERR("proxy metadata setup error 1: %i", err);
-    return 0;
+  ~ProxyMetadata() {
+    if (entries)
+      for (size_t i = 0; i < handles.kernels().size(); ++i)
+        pocl_free_kernel_metadata(program, &entries[i]);
+    free(entries);
   }
+};
 
-  program->num_kernels = num_kernels;
-  if (num_kernels < 1) {
-    POCL_MSG_WARN("Program has zero kernels.\n");
-    program->kernel_meta = NULL;
-    return 0;
-  }
+static cl_int setup_spirv_metadata(const ProxyMetadataDevice &target,
+                                   ProxyMetadata &temporary) {
+  cl_program program = target.program;
+  SPIRVParser::OpenCLFunctionInfoMap info;
+  if (!SPIRVParser::parseSPIRV(
+          reinterpret_cast<const int32_t *>(program->program_il),
+          program->program_il_size / sizeof(int32_t), info) ||
+      info.size() != temporary.handles.kernels().size())
+    return CL_INVALID_KERNEL_DEFINITION;
 
-  pocl_kernel_metadata_t *p = (pocl_kernel_metadata_t *)calloc(
-      num_kernels, sizeof(pocl_kernel_metadata_t));
-  cl_kernel *kernels = (cl_kernel *)alloca(num_kernels * sizeof(cl_kernel));
-  assert(p);
-  err = clCreateKernelsInProgram(proxy_prog, num_kernels, kernels, NULL);
-  if (err) {
-    POCL_MSG_ERR("proxy metadata setup error 2: %i", err);
-    return 0;
-  }
+  ProxyKernelNames by_name;
+  cl_int err = temporary.handles.index(by_name, clGetKernelInfo);
+  if (err != CL_SUCCESS)
+    return err;
 
-  if (d->backend->supports_il && program->program_il_size > 0) {
-
-    SPIRVParser::OpenCLFunctionInfoMap infoMap;
-    bool parseRet = SPIRVParser::parseSPIRV((const int32_t *)program->program_il,
-                               program->program_il_size / 4, infoMap);
-
-    if (!parseRet) {
-      POCL_MSG_WARN("Proxy could not parse SPIR-V metadata.\n");
-      return 0;
+  size_t index = 0;
+  for (auto &entry : info) {
+    auto found = by_name.find(entry.first);
+    if (found == by_name.end()) {
+      pocl_append_to_build_log(program, target.slot,
+                               "Proxy did not return SPIR-V kernel %s\n",
+                               entry.first.c_str());
+      return CL_INVALID_KERNEL_NAME;
     }
-    assert(infoMap.size() == num_kernels);
-
-    char string_value[POCL_MAX_PATHNAME_LENGTH];
-    int index = 0;
-    for (auto &argInfo : infoMap) {
-      mapToPoCLMetadata(argInfo, program->num_devices, &p[index]);
-
-      err = get_kernel_info(&p[index], d->device_id, kernels[index]);
-      if (err != CL_SUCCESS) {
-        POCL_MSG_WARN("Proxy could not get kernel info of SPIR-V kernel.\n");
-        return 0;
-      }
-
-      // these checks are there to make sure that the results match
-
-      err = clGetKernelInfo(kernels[index], CL_KERNEL_FUNCTION_NAME,
-                            POCL_MAX_PATHNAME_LENGTH, string_value, NULL);
-      assert(strcmp(p[index].name, string_value) == 0);
-
-      cl_uint prox_num_args;
-      err = clGetKernelInfo(kernels[index], CL_KERNEL_NUM_ARGS,
-                            sizeof(prox_num_args), &prox_num_args, NULL);
-      assert(err == CL_SUCCESS);
-      assert(p[index].num_args == prox_num_args);
-
-      err = clReleaseKernel(kernels[index]);
-      assert(err == CL_SUCCESS);
-      index++;
+    cl_kernel kernel = found->second;
+    cl_uint num_args = 0;
+    err = clGetKernelInfo(kernel, CL_KERNEL_NUM_ARGS, sizeof(num_args),
+                                 &num_args, nullptr);
+    if (err != CL_SUCCESS)
+      return err;
+    if (entry.second->ArgTypeInfo.size() != num_args) {
+      pocl_append_to_build_log(program, target.slot,
+                               "Proxy argument count differs for kernel %s\n",
+                               entry.first.c_str());
+      return CL_INVALID_KERNEL_DEFINITION;
     }
-
-  } else if (d->backend->provides_metadata) {
-    for (cl_uint i = 0; i < num_kernels; ++i) {
-
-      err = get_kernel_metadata(p + i, program->num_devices, proxy_prog,
-                                d->device_id, kernels[i]);
-      if (err != CL_SUCCESS) {
-        POCL_MSG_WARN("Failed to kernel metadata for index %d.\n", i);
-        return 0;
-      }
-
-      err = clReleaseKernel(kernels[i]);
-      assert(err == CL_SUCCESS);
+    auto *meta = &temporary.entries[index++];
+    err = mapToPoCLMetadata(entry, program->num_devices, meta);
+    if (err == CL_SUCCESS)
+      err = get_kernel_info(meta, target, kernel);
+    if (err != CL_SUCCESS) {
+      pocl_append_to_build_log(program, target.slot,
+                               "Proxy metadata setup failed for kernel %s (%d)\n",
+                               entry.first.c_str(), err);
+      return err;
     }
   }
+  return CL_SUCCESS;
+}
+
+static cl_int collect_proxy_metadata(const ProxyMetadataDevice &target,
+                                     const proxy_platform_data_t &backend,
+                                     ProxyMetadata &temporary) {
+  cl_program underlying =
+      static_cast<cl_program>(target.program->data[target.slot]);
+  cl_uint count = 0;
+  cl_int err = clCreateKernelsInProgram(underlying, 0, nullptr, &count);
+  if (err != CL_SUCCESS || count == 0)
+    return err;
+  err = temporary.handles.acquire(underlying, count, clCreateKernelsInProgram);
+  if (err != CL_SUCCESS)
+    return err;
+  temporary.entries = static_cast<pocl_kernel_metadata_t *>(
+      calloc(count, sizeof(*temporary.entries)));
+  if (!temporary.entries)
+    return CL_OUT_OF_HOST_MEMORY;
+  if (backend.supports_il && target.program->program_il_size > 0)
+    return setup_spirv_metadata(target, temporary);
+
+  for (cl_uint i = 0; i < count; ++i) {
+    if (backend.provides_metadata)
+      err = get_kernel_metadata(&temporary.entries[i], target,
+                                temporary.handles.kernels()[i]);
 #if HAVE_TREE_SITTER
-  else {
-    for (cl_uint i = 0; i < num_kernels; i++) {
-
-      err = proxy_map_source_to_metadata(program->source, p + i,
-                                         program->num_devices, d->device_id,
-                                         kernels[i]);
-      if (err != CL_SUCCESS) {
-        POCL_MSG_WARN("Failed to kernel metadata for index %d.\n", i);
-        return 0;
-      }
-
-      err = clReleaseKernel(kernels[i]);
-    }
-  }
+    else
+      err = proxy_map_source_to_metadata(&temporary.entries[i], target,
+                                         temporary.handles.kernels()[i]);
 #endif
-  else
-    return 0;
+    if (err != CL_SUCCESS)
+      return err;
+  }
+  return CL_SUCCESS;
+}
 
-  program->kernel_meta = p;
+int pocl_proxy_setup_metadata(cl_device_id device, cl_program program,
+                              unsigned program_device_i) {
+  auto *d = static_cast<proxy_device_data_t *>(device->data);
+  if (!(d->backend->provides_metadata || HAVE_TREE_SITTER ||
+        (d->backend->supports_il && program->program_il_size > 0))) {
+    pocl_append_to_build_log(program, program_device_i,
+                             "Proxy backend cannot supply kernel metadata\n");
+    return CL_BUILD_PROGRAM_FAILURE;
+  }
 
-  POCL_MSG_PRINT_PROXY("Num kernels: %zu\n", program->num_kernels);
+  assert(program->kernel_meta == nullptr);
+  ProxyMetadata temporary{program};
+  const ProxyMetadataDevice target{program, d->device_id, program_device_i};
+  cl_int err;
+  try {
+    err = collect_proxy_metadata(target, *d->backend, temporary);
+  } catch (const std::bad_alloc &) {
+    err = CL_OUT_OF_HOST_MEMORY;
+  }
+  if (err != CL_SUCCESS) {
+    pocl_append_to_build_log(
+        program, program_device_i,
+        "Proxy kernel metadata query or SPIR-V name/signature match failed (%d)\n",
+        err);
+    return err == CL_OUT_OF_HOST_MEMORY ? err : CL_BUILD_PROGRAM_FAILURE;
+  }
+
+  program->num_kernels = temporary.handles.kernels().size();
+  program->kernel_meta = temporary.entries;
+  temporary.entries = nullptr;
   return 1;
 }
 

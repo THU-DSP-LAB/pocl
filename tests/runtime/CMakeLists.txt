@@ -618,3 +618,70 @@ set_property(TEST
 
 add_test(NAME "runtime/test_subbuffer_ranges" COMMAND test_subbuffer_ranges)
 set_tests_properties("runtime/test_subbuffer_ranges" PROPERTIES TIMEOUT 60 LABELS "cuda")
+
+add_executable(test_short_program_binaries test_short_program_binaries.c)
+target_link_libraries(test_short_program_binaries PRIVATE ${POCLU_LINK_OPTIONS})
+add_symlink_to_built_opencl_dynlib(test_short_program_binaries)
+add_test(NAME "runtime/test_short_program_binaries" COMMAND test_short_program_binaries)
+set_tests_properties("runtime/test_short_program_binaries" PROPERTIES
+  ENVIRONMENT "POCL_BUILDING=1" TIMEOUT 60)
+
+if(ENABLE_LLVM)
+  target_compile_definitions(test_short_program_binaries PRIVATE TEST_POCL_CONTAINER)
+  add_executable(test_linkable_program_binaries test_linkable_program_binaries.c)
+  target_link_libraries(test_linkable_program_binaries PRIVATE ${POCLU_LINK_OPTIONS})
+  add_symlink_to_built_opencl_dynlib(test_linkable_program_binaries)
+  add_test(NAME "runtime/test_linkable_program_binaries" COMMAND test_linkable_program_binaries)
+  set_tests_properties("runtime/test_linkable_program_binaries" PROPERTIES
+    ENVIRONMENT "POCL_BUILDING=1" TIMEOUT 60)
+endif()
+
+if(ENABLE_LLVM AND ENABLE_CUDA AND GPIDL_CUDA_FUNCTIONAL_MODEL)
+  set(spir_device_slots_bitcode)
+  set(source "${CMAKE_CURRENT_SOURCE_DIR}/spir_device_slots.cl")
+  foreach(variant a b mismatch)
+    set(flags -DSLOT_VALUE=11 -DSLOT_WORK_GROUP_SIZE=1)
+    if(variant STREQUAL "b")
+      set(flags -DSLOT_VALUE=29 -DSLOT_WORK_GROUP_SIZE=2)
+    elseif(variant STREQUAL "mismatch")
+      list(APPEND flags -DSLOT_SIGNATURE_MISMATCH)
+    endif()
+    set(binary "${CMAKE_CURRENT_BINARY_DIR}/spir_device_slots_${variant}.bc")
+    add_custom_command(OUTPUT "${binary}"
+      COMMAND "${HOST_CLANG}" -x cl -target spir64-unknown-unknown -cl-std=CL1.2
+        ${flags} -emit-llvm -c "${source}" -o "${binary}"
+      DEPENDS "${source}" VERBATIM)
+    list(APPEND spir_device_slots_bitcode "${binary}")
+  endforeach()
+  add_custom_target(spir_device_slots_bitcode DEPENDS ${spir_device_slots_bitcode})
+  add_executable(test_spir_device_slots test_spir_device_slots.c)
+  add_dependencies(test_spir_device_slots spir_device_slots_bitcode
+    test_legacy_spir_abi_bitcode)
+  target_link_libraries(test_spir_device_slots PRIVATE ${POCLU_LINK_OPTIONS})
+  add_symlink_to_built_opencl_dynlib(test_spir_device_slots)
+  add_test(NAME "runtime/test_spir_device_slots"
+    COMMAND test_spir_device_slots ${spir_device_slots_bitcode}
+      "${CMAKE_CURRENT_BINARY_DIR}/../compiler_unit/legacy_spir_abi_conflict.bc")
+  set_tests_properties("runtime/test_spir_device_slots" PROPERTIES
+    ENVIRONMENT "POCL_DEVICES=cuda cuda;YANG_GPIDL_DEVICE_COUNT=2;POCL_BUILDING=1"
+    TIMEOUT 180)
+endif()
+
+if(ENABLE_PROXY_DEVICE)
+  add_executable(test_proxy_kernel_handles test_proxy_kernel_handles.cpp)
+  target_include_directories(test_proxy_kernel_handles PRIVATE
+    "${PROJECT_SOURCE_DIR}/lib/CL/devices/proxy")
+  add_test(NAME proxy/test_proxy_kernel_handles COMMAND test_proxy_kernel_handles)
+  set_tests_properties(proxy/test_proxy_kernel_handles PROPERTIES TIMEOUT 30)
+endif()
+
+if(ENABLE_REMOTE_CLIENT AND ENABLE_REMOTE_SERVER AND ENABLE_HOST_CPU_DEVICES)
+  add_executable(test_remote_workgroup_metadata test_remote_workgroup_metadata.c)
+  target_link_libraries(test_remote_workgroup_metadata PRIVATE ${POCLU_LINK_OPTIONS})
+  add_symlink_to_built_opencl_dynlib(test_remote_workgroup_metadata)
+  add_test(NAME remote/test_remote_workgroup_metadata
+    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/scripts/test_remote_runner_single.sh"
+            "${CMAKE_BINARY_DIR}" "tests/runtime/test_remote_workgroup_metadata")
+  set_tests_properties(remote/test_remote_workgroup_metadata PROPERTIES
+    TIMEOUT 150 LABELS remote ENVIRONMENT "POCL_TEST_REMOTE_TWO_DEVICES=1")
+endif()

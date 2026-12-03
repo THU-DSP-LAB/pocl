@@ -41,9 +41,15 @@ typedef std::unique_ptr<cl::Kernel> clKernelPtr;
 typedef std::vector<PoclRemoteArgType> clKernelArgTypeVector;
 typedef std::unique_ptr<clKernelArgTypeVector> clKernelArgTypeVectorPtr;
 
+struct clKernelWorkGroupMetadata {
+  uint64_t localSize;
+  vec3_t requiredSize;
+};
+
 typedef struct clKernelMetadata {
   KernelMetaInfo_t meta;
   std::vector<ArgumentInfo_t> arg_meta;
+  std::vector<clKernelWorkGroupMetadata> workGroupByDevice;
 } clKernelMetadata;
 
 typedef std::vector<void *> clFakeKernelPtrArgs;

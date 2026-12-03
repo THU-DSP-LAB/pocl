@@ -270,7 +270,8 @@ work_group_scheduler (kernel_run_command *k,
 {
   pocl_kernel_metadata_t *meta = k->kernel->meta;
 
-  const size_t num_args = meta->num_args + meta->num_locals + 1;
+  const size_t num_args = meta->num_args
+      + pocl_kernel_layout (meta, k->cmd->program_device_i)->num_locals + 1;
   void *arguments = alloca (sizeof (void *) * num_args);
   void *arguments2 = alloca (sizeof (void *) * num_args);
   struct pocl_context pc;
@@ -298,7 +299,8 @@ work_group_scheduler (kernel_run_command *k,
   assert (pc.printf_buffer_capacity > 0);
   assert (pc.printf_buffer_position != NULL);
 
-  pocl_cpu_setup_rm_and_ftz (k->device, k->kernel->program);
+  pocl_cpu_setup_rm_and_ftz (
+      k->device, k->kernel->program->device_state[k->cmd->program_device_i].flush_denorms);
 
   unsigned slice_size = k->pc.num_groups[0] * k->pc.num_groups[1];
   unsigned row_size = k->pc.num_groups[0];
@@ -354,7 +356,8 @@ work_group_scheduler (kernel_run_command *k,
   omp_set_num_threads(k->device->max_compute_units);
 #pragma omp parallel
   {
-    const size_t num_args = meta->num_args + meta->num_locals + 1;
+    const size_t num_args = meta->num_args
+      + pocl_kernel_layout (meta, k->cmd->program_device_i)->num_locals + 1;
     void *arguments = alloca (sizeof (void *) * num_args);
     void *arguments2 = alloca (sizeof (void *) * num_args);
     struct pocl_context pc;
@@ -371,7 +374,8 @@ work_group_scheduler (kernel_run_command *k,
     uint32_t position = 0;
     pc.printf_buffer_position = &position;
 
-    pocl_cpu_setup_rm_and_ftz (k->device, k->kernel->program);
+    pocl_cpu_setup_rm_and_ftz (
+        k->device, k->kernel->program->device_state[k->cmd->program_device_i].flush_denorms);
 
     size_t x, y, z;
     unsigned execution_failed = 0;

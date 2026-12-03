@@ -28,7 +28,7 @@
 
 using namespace SPIRVParser;
 
-void mapToPoCLMetadata(OCLFuncInfo *funcInfo, const std::string& kernelName,
+cl_int mapToPoCLMetadata(OCLFuncInfo *funcInfo, const std::string& kernelName,
                        size_t numDevices,
                        pocl_kernel_metadata_t *kernelMetadata) {
 
@@ -36,8 +36,8 @@ void mapToPoCLMetadata(OCLFuncInfo *funcInfo, const std::string& kernelName,
   kernelMetadata->num_args = funcInfo->ArgTypeInfo.size();
   kernelMetadata->name = strdup(kernelName.c_str());
 
-  kernelMetadata->num_locals = 0;
-  kernelMetadata->local_sizes = nullptr;
+  kernelMetadata->layout.num_locals = 0;
+  kernelMetadata->layout.local_sizes = nullptr;
 
   kernelMetadata->max_subgroups = (size_t *)calloc(numDevices, sizeof(size_t));
   kernelMetadata->compile_subgroups =
@@ -53,12 +53,20 @@ void mapToPoCLMetadata(OCLFuncInfo *funcInfo, const std::string& kernelName,
   kernelMetadata->spill_mem_size =
       (cl_ulong *)calloc(numDevices, sizeof(cl_ulong));
 
-  // ARGUMENTS
+  if (!kernelMetadata->data || !kernelMetadata->name ||
+      !kernelMetadata->max_subgroups || !kernelMetadata->compile_subgroups ||
+      !kernelMetadata->max_workgroup_size || !kernelMetadata->preferred_wg_multiple ||
+      !kernelMetadata->local_mem_size || !kernelMetadata->private_mem_size ||
+      !kernelMetadata->spill_mem_size)
+    return CL_OUT_OF_HOST_MEMORY;
+
   if (kernelMetadata->num_args < 1)
-    return;
+    return CL_SUCCESS;
 
   kernelMetadata->arg_info = (struct pocl_argument_info *)calloc(
       kernelMetadata->num_args, sizeof(struct pocl_argument_info));
+  if (!kernelMetadata->arg_info)
+    return CL_OUT_OF_HOST_MEMORY;
 
   for (uint32_t J = 0; J < kernelMetadata->num_args; ++J) {
       cl_kernel_arg_address_qualifier Addr;
@@ -67,6 +75,8 @@ void mapToPoCLMetadata(OCLFuncInfo *funcInfo, const std::string& kernelName,
       Access = CL_KERNEL_ARG_ACCESS_NONE;
       kernelMetadata->arg_info[J].name =
           strdup(funcInfo->ArgTypeInfo[J].Name.c_str());
+      if (!kernelMetadata->arg_info[J].name)
+        return CL_OUT_OF_HOST_MEMORY;
       kernelMetadata->arg_info[J].type_name = nullptr;
       switch (funcInfo->ArgTypeInfo[J].Type) {
       case OCLType::POD: {
@@ -149,10 +159,11 @@ void mapToPoCLMetadata(OCLFuncInfo *funcInfo, const std::string& kernelName,
                                      POCL_HAS_KERNEL_ARG_ADDRESS_QUALIFIER |
                                      POCL_HAS_KERNEL_ARG_TYPE_QUALIFIER |
                                      POCL_HAS_KERNEL_ARG_NAME;
+  return CL_SUCCESS;
 }
 
-void mapToPoCLMetadata(
+cl_int mapToPoCLMetadata(
     std::pair<const std::string, std::shared_ptr<OCLFuncInfo>> &pair,
     size_t numDevices, pocl_kernel_metadata_t *kernelMetadata) {
-  mapToPoCLMetadata(pair.second.get(), pair.first, numDevices, kernelMetadata);
+  return mapToPoCLMetadata(pair.second.get(), pair.first, numDevices, kernelMetadata);
 }

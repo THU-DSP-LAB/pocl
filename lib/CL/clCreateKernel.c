@@ -37,6 +37,17 @@
 #include "pocl_util.h"
 #include "utlist.h"
 
+static void
+release_created_slots (cl_program program, cl_kernel kernel, size_t count)
+{
+  for (size_t slot = 0; slot < count; ++slot)
+    {
+      cl_device_id device = program->devices[slot];
+      if (kernel->data[slot] && device->ops->free_kernel)
+        device->ops->free_kernel (device, program, kernel, slot);
+    }
+}
+
 CL_API_ENTRY cl_kernel CL_API_CALL
 POname(clCreateKernel)(cl_program program,
                const char *kernel_name,
@@ -50,11 +61,8 @@ POname(clCreateKernel)(cl_program program,
 
   POCL_GOTO_ERROR_COND ((!IS_CL_OBJECT_VALID (program)), CL_INVALID_PROGRAM);
 
-  POCL_GOTO_ERROR_ON((program->build_status == CL_BUILD_NONE),
-    CL_INVALID_PROGRAM_EXECUTABLE, "You must call clBuildProgram first!"
-      " (even for programs created with binaries)\n");
 
-  POCL_GOTO_ERROR_ON((program->build_status != CL_BUILD_SUCCESS),
+  POCL_GOTO_ERROR_ON((!pocl_program_has_executable (program)),
     CL_INVALID_PROGRAM_EXECUTABLE, "Last BuildProgram() was not successful\n");
 
   assert (program->num_devices != 0);
@@ -75,6 +83,7 @@ POname(clCreateKernel)(cl_program program,
 
   kernel->meta = &program->kernel_meta[i];
   kernel->data = (void **)calloc (program->num_devices, sizeof (void *));
+  POCL_GOTO_ERROR_COND (kernel->data == NULL, CL_OUT_OF_HOST_MEMORY);
   kernel->name = kernel->meta->name;
   kernel->context = program->context;
   kernel->program = program;
@@ -91,6 +100,9 @@ POname(clCreateKernel)(cl_program program,
           = (char *)calloc (1, kernel->meta->total_argument_storage_size);
       kernel->dyn_argument_offsets
           = (void **)malloc (kernel->meta->num_args * sizeof (void *));
+      POCL_GOTO_ERROR_COND (
+          !kernel->dyn_argument_storage || !kernel->dyn_argument_offsets,
+          CL_OUT_OF_HOST_MEMORY);
 
       size_t offset = 0;
       for (i = 0; i < kernel->meta->num_args; ++i)
@@ -111,11 +123,15 @@ POname(clCreateKernel)(cl_program program,
 
   for (i = 0; i < program->num_devices; ++i)
     {
+      if (!pocl_program_device_executable (program, i))
+        continue;
       cl_device_id device = program->devices[i];
       if (device->ops->create_kernel && *(device->available) == CL_TRUE)
         {
           POCL_LOCK_OBJ (program);
           int r = device->ops->create_kernel (device, program, kernel, i);
+          if (r != CL_SUCCESS)
+            release_created_slots (program, kernel, i);
           POCL_UNLOCK_OBJ (program);
           POCL_GOTO_ERROR_ON ((r != CL_SUCCESS), CL_OUT_OF_RESOURCES,
                               "could not create device-specific data "
@@ -147,6 +163,7 @@ ERROR:
       POCL_MEM_FREE (kernel->data);
       POCL_MEM_FREE (kernel->dyn_argument_storage);
       POCL_MEM_FREE (kernel->dyn_argument_offsets);
+      POCL_DESTROY_OBJECT (kernel);
     }
   POCL_MEM_FREE (kernel);
   kernel = NULL;

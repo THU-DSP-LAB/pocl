@@ -101,7 +101,8 @@ public:
     kernel_run_command *K = RunCmd;
     pocl_kernel_metadata_t *Meta = K->kernel->meta;
     const size_t CurThreadID = tbb::this_task_arena::current_thread_index();
-    const size_t NumArgs = Meta->num_args + Meta->num_locals + 1;
+    const size_t NumArgs = Meta->num_args
+        + pocl_kernel_layout (Meta, RunCmd->cmd->program_device_i)->num_locals + 1;
     std::vector<void *> Arguments(NumArgs);
     std::vector<void *> Arguments2(NumArgs);
     char *LocalMem = SchedData->local_mem_global_ptr +
@@ -124,7 +125,9 @@ public:
     assert(PC.printf_buffer_capacity > 0);
     assert(PC.printf_buffer_position != NULL);
 
-    pocl_cpu_setup_rm_and_ftz(RunCmd->device, K->kernel->program);
+    pocl_cpu_setup_rm_and_ftz(
+        RunCmd->device,
+        K->kernel->program->device_state[RunCmd->program_device_i].flush_denorms);
 
     for (size_t X = r.pages().begin(); X != r.pages().end(); X++) {
       for (size_t Y = r.rows().begin(); Y != r.rows().end(); Y++) {

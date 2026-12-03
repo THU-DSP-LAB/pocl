@@ -6,12 +6,12 @@ pocl_cuda_launch_layout (const pocl_cuda_argument_context *context,
 {
   const pocl_kernel_metadata_t *meta = context->run->kernel->meta;
   const pocl_cuda_kernel_data_t *data = context->target.kernel_data;
-  size_t active = pocl_cuda_local_abi_count (meta);
+  size_t active = pocl_cuda_local_abi_count (meta, context->device_i);
   if (context->supplied_table && active > data->alignment_capacity)
     return CL_INVALID_KERNEL;
   const pocl_cuda_local_layout_input input = {
     meta, context->run->arguments, data->alignments,
-    context->supplied_table ? active : data->alignment_capacity
+    context->supplied_table ? active : data->alignment_capacity, context->device_i
   };
   cl_int status = pocl_cuda_validate_local_layout (&input);
   if (status != CL_SUCCESS)

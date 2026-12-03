@@ -166,7 +166,7 @@ pocl_cpu_restore_rm_and_ftz (unsigned rm, unsigned ftz)
 }
 
 void
-pocl_cpu_setup_rm_and_ftz (cl_device_id dev, cl_program prog)
+pocl_cpu_setup_rm_and_ftz (cl_device_id dev, cl_bool flush_denorms)
 {
   /* Flush to zero is only set once at start of kernel (because FTZ is
    * a compilation option) */
@@ -174,7 +174,7 @@ pocl_cpu_setup_rm_and_ftz (cl_device_id dev, cl_program prog)
     = (dev->half_fp_config | dev->single_fp_config | dev->double_fp_config)
       & CL_FP_DENORM;
   if (supports_any_denorms)
-    pocl_set_ftz (prog->flush_denorms);
+    pocl_set_ftz (flush_denorms);
   else
     pocl_set_ftz (1);
   /* Rounding mode change is deprecated & only supported by OpenCL 1.0 */
@@ -241,7 +241,10 @@ void free_kernel_run_command (kernel_run_command *k)
 
 #endif
 
-#define ARGS_SIZE (sizeof (void *) * (meta->num_args + meta->num_locals + 1))
+#define ARGS_SIZE                                                             \
+  (sizeof (void *)                                                            \
+   * (meta->num_args                                                          \
+      + pocl_kernel_layout (meta, k->cmd->program_device_i)->num_locals + 1))
 
 static char *
 align_ptr (char *p)
@@ -666,6 +669,8 @@ pocl_setup_kernel_arg_array_with_locals (void **arguments,
                                          size_t local_mem_size)
 {
   pocl_kernel_metadata_t *meta = k->kernel->meta;
+  const pocl_kernel_device_layout *layout
+      = pocl_kernel_layout (meta, k->cmd->program_device_i);
   cl_uint i;
 
   memcpy (arguments2, k->arguments2, ARGS_SIZE);
@@ -705,10 +710,10 @@ pocl_setup_kernel_arg_array_with_locals (void **arguments,
       /* Local buffers are allocated in the device side work-group
          launcher. Let's pass only the sizes of the local args in
          the arg buffer. */
-      for (i = 0; i < meta->num_locals; ++i)
+      for (i = 0; i < layout->num_locals; ++i)
         {
           assert (sizeof (size_t) == sizeof (void *));
-          size_t s = meta->local_sizes[i];
+          size_t s = layout->local_sizes[i];
           size_t j = meta->num_args + i;
           *(size_t *)(arguments[j]) = s;
         }
@@ -717,24 +722,24 @@ pocl_setup_kernel_arg_array_with_locals (void **arguments,
     {
       /* Allocate the automatic local buffers which are implemented as implicit
          extra arguments at the end of the kernel argument list. */
-      for (i = 0; i < meta->num_locals; ++i)
+      for (i = 0; i < layout->num_locals; ++i)
         {
           cl_uint j = meta->num_args + i;
-          size_t size = meta->local_sizes[i];
+          size_t size = layout->local_sizes[i];
           arguments[j] = &arguments2[j];
           arguments2[j] = start;
           if ((size_t)(start - local_mem + size) > local_mem_size)
             {
               size_t total_auto_local_size = 0;
-              for (i = 0; j < meta->num_locals; ++j)
+              for (j = 0; j < layout->num_locals; ++j)
                 {
-                  total_auto_local_size += meta->local_sizes[j];
+                  total_auto_local_size += layout->local_sizes[j];
                 }
               POCL_MSG_ERR (
                   "PoCL detected an OpenCL program error: "
                   "%d automatic local buffer(s) with total size %zu "
                   "bytes doesn't fit to the local memory of size %zu\n",
-                  meta->num_locals, total_auto_local_size, local_mem_size);
+                  layout->num_locals, total_auto_local_size, local_mem_size);
               return CL_FAILED;
             }
           start += size;
@@ -786,6 +791,8 @@ pocl_free_kernel_arg_array_with_locals (void **arguments, void **arguments2,
                                    kernel_run_command *k)
 {
   pocl_kernel_metadata_t *meta = k->kernel->meta;
+  const pocl_kernel_device_layout *layout
+      = pocl_kernel_layout (meta, k->cmd->program_device_i);
   cl_uint i;
 
   for (i = 0; i < meta->num_args; ++i)
@@ -797,7 +804,7 @@ pocl_free_kernel_arg_array_with_locals (void **arguments, void **arguments2,
         }
     }
 
-  for (i = 0; i < meta->num_locals; ++i)
+  for (i = 0; i < layout->num_locals; ++i)
     {
       arguments[meta->num_args + i] = NULL;
       arguments2[meta->num_args + i] = NULL;

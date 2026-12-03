@@ -76,7 +76,7 @@ static void initialize (Fixture *fixture)
   fixture->run.pc.global_offset[0] = 9; fixture->run.pc.global_offset[1] = 7;
   fixture->run.pc.global_offset[2] = 5;
   fixture->meta.arg_info = fixture->info;
-  fixture->meta.local_sizes = &fixture->automatic;
+  fixture->meta.layout.local_sizes = &fixture->automatic;
   fixture->automatic = 28;
   fixture->data.alignments = fixture->alignments;
   fixture->scalar = 42; fixture->raw = 30000;
@@ -141,7 +141,7 @@ static void check_implicit (const Fixture *fixture)
 
 static void configure_locals (Fixture *fixture)
 {
-  fixture->meta.num_args = 3; fixture->meta.num_locals = 1;
+  fixture->meta.num_args = 3; fixture->meta.layout.num_locals = 1;
   fixture->info[0] = (struct pocl_argument_info) {
     .type = POCL_ARG_TYPE_POINTER, .address_qualifier = CL_KERNEL_ARG_ADDRESS_GLOBAL };
   fixture->info[1] = (struct pocl_argument_info) {
@@ -173,7 +173,7 @@ static void test_explicit_and_automatic (void)
 static void test_nonlocal_and_static_auto (void)
 {
   Fixture f; initialize (&f);
-  f.meta.num_args = 4; f.meta.num_locals = 1;
+  f.meta.num_args = 4; f.meta.layout.num_locals = 1;
   f.info[0].type = POCL_ARG_TYPE_NONE;
   for (unsigned i = 1; i < 4; ++i)
     f.info[i] = (struct pocl_argument_info) {

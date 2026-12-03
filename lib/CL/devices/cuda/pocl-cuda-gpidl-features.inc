@@ -25,6 +25,9 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
   if (!dev->compiler_available)
     return;
 
+  if (dev->address_bits == 64 && dev->endian_little)
+    dev->supported_spir_versions = "1.2";
+
   dev->single_fp_config |= CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT;
   data->integer_dot_product = true;
   pocl_cuda_setup_software_images (dev);

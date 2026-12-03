@@ -9,6 +9,9 @@ static const cl_image_format pocl_cuda_image_formats[] = {
   POCL_CUDA_RW_CHANNEL_TYPES (CL_RGBA),
   { CL_RGBA, CL_UNORM_INT16 },
   { CL_BGRA, CL_UNORM_INT8 },
+  { CL_R, CL_SIGNED_INT32 },
+  { CL_R, CL_UNSIGNED_INT32 },
+  { CL_R, CL_FLOAT },
   /* Only the 2D table includes the final three entries. */
   { CL_R, CL_UNSIGNED_INT8 },
   { CL_R, CL_UNSIGNED_INT_RAW10_EXT },

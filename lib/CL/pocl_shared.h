@@ -78,6 +78,10 @@ compile_and_link_program(int compile_program,
 int context_set_properties (cl_context context,
                             const cl_context_properties *properties);
 
+POCL_EXPORT
+void pocl_append_to_build_log (cl_program program, unsigned device_i,
+                               const char *format, ...);
+
 typedef struct pocl_image_metadata_s pocl_image_metadata_t;
 void pocl_fill_memobj_image_metadata (cl_mem mem,
                                       const pocl_image_metadata_t *meta);

@@ -162,7 +162,9 @@ pocl_kernel_calc_wg_size (cl_device_id dev, cl_kernel kernel,
       limits.item[i] = dev->max_work_item_sizes[i];
     }
 
-  const size_t *required = kernel->meta->reqd_wg_size;
+  const pocl_kernel_device_layout *layout
+      = pocl_kernel_layout (kernel->meta, device_i);
+  const size_t *required = layout->reqd_wg_size;
   cl_bool has_required = required[0] && required[1] && required[2];
   if (local_work_size != NULL)
     memcpy (local, local_work_size, work_dim * sizeof (local[0]));
@@ -170,7 +172,7 @@ pocl_kernel_calc_wg_size (cl_device_id dev, cl_kernel kernel,
     memcpy (local, required, sizeof (local));
   else if (!empty)
     pocl_choose_local_size (dev, kernel, device_i, limits.group, global, local);
-  const size_t subgroup = kernel->meta->reqd_sub_group_size;
+  const size_t subgroup = layout->reqd_sub_group_size;
   if (subgroup && !empty && !local_work_size && !has_required
       && !pocl_full_subgroups (subgroup, global, local))
     pocl_choose_full_subgroup (subgroup, global, &limits, local);
@@ -178,7 +180,7 @@ pocl_kernel_calc_wg_size (cl_device_id dev, cl_kernel kernel,
     return CL_INVALID_WORK_GROUP_SIZE;
 
   cl_bool uniform = !dev->non_uniform_work_group_support
-                    || kernel->program->requires_uniform_work_group_size;
+                    || kernel->program->device_state[device_i].requires_uniform_work_groups;
   cl_int status = pocl_validate_local_size (&limits, local,
                                            uniform && !empty ? global : NULL);
   if (status != CL_SUCCESS)
@@ -672,14 +674,12 @@ pocl_ndrange_kernel_common (cl_command_buffer_khr command_buffer,
       (command_queue->context != kernel->context), CL_INVALID_CONTEXT,
       "kernel and command_queue are not from the same context\n");
 
-  cl_uint program_dev_i = CL_UINT_MAX;
+  cl_uint program_dev_i
+      = pocl_program_device_index (kernel->program, command_queue->device);
   cl_device_id realdev = pocl_real_dev (command_queue->device);
-  for (unsigned i = 0; i < kernel->program->num_devices; ++i)
-    {
-      if (kernel->program->devices[i] == realdev)
-        program_dev_i = i;
-    }
-  POCL_RETURN_ERROR_COND (program_dev_i == CL_UINT_MAX, CL_INVALID_PROGRAM_EXECUTABLE);
+  POCL_RETURN_ERROR_COND (
+      !pocl_program_device_executable (kernel->program, program_dev_i),
+      CL_INVALID_PROGRAM_EXECUTABLE);
   if (command_buffer != NULL && realdev->cmdbuf_khr_1_0
       && realdev->ops->validate_recorded_kernel != NULL)
     {

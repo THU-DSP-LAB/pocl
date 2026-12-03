@@ -926,16 +926,17 @@ int pocl_level0_link_program(cl_program Program, cl_uint DeviceI,
   cl_uint I;
   cl_uint ProgsHaveProgramLLVMIR = 0;
   for (I = 0; I < NumInputPrograms; I++) {
-    assert(Dev == InputPrograms[I]->devices[DeviceI]);
+    cl_uint InputSlot = pocl_program_device_index(InputPrograms[I], Dev);
+    assert(InputSlot != CL_UINT_MAX);
     POCL_LOCK_OBJ(InputPrograms[I]);
 
-    pocl_cache_program_spv_path(ProgramSpvPath, InputPrograms[I], DeviceI);
+    pocl_cache_program_spv_path(ProgramSpvPath, InputPrograms[I], InputSlot);
     assert(pocl_exists(ProgramSpvPath));
     SpvBinaryPaths.push_back(ProgramSpvPath);
 
     char *Spv = (char *)InputPrograms[I]->program_il;
     if (Spv == nullptr) {
-      readProgramSpv(InputPrograms[I], DeviceI, ProgramSpvPath);
+      readProgramSpv(InputPrograms[I], InputSlot, ProgramSpvPath);
     }
     Spv = (char *)InputPrograms[I]->program_il;
     assert(Spv);
@@ -943,17 +944,17 @@ int pocl_level0_link_program(cl_program Program, cl_uint DeviceI,
     assert(Size);
     SpvConcatBinary.insert(SpvConcatBinary.end(), Spv, Spv + Size);
 
-    if (InputPrograms[I]->binary_sizes[DeviceI] > 0) {
-      pocl_cache_program_bc_path(ProgramBcPath, InputPrograms[I], DeviceI);
+    if (InputPrograms[I]->binary_sizes[InputSlot] > 0) {
+      pocl_cache_program_bc_path(ProgramBcPath, InputPrograms[I], InputSlot);
       assert(pocl_exists(ProgramBcPath));
-      if (InputPrograms[I]->llvm_irs[DeviceI] == nullptr) {
-        pocl_llvm_read_program_llvm_irs(InputPrograms[I], DeviceI, nullptr);
+      if (InputPrograms[I]->llvm_irs[InputSlot] == nullptr) {
+        pocl_llvm_read_program_llvm_irs(InputPrograms[I], InputSlot, nullptr);
       }
     }
 
-    if (InputPrograms[I]->llvm_irs[DeviceI] != nullptr) {
+    if (InputPrograms[I]->llvm_irs[InputSlot] != nullptr) {
       ++ProgsHaveProgramLLVMIR;
-      LLVMIRBinaries.push_back(InputPrograms[I]->llvm_irs[DeviceI]);
+      LLVMIRBinaries.push_back(InputPrograms[I]->llvm_irs[InputSlot]);
     }
 
     POCL_UNLOCK_OBJ(InputPrograms[I]);
@@ -1087,9 +1088,9 @@ static int pocl_level0_setup_spirv_metadata(cl_device_id Device,
       LEVEL0_CHECK_RET(0, zeKernelGetProperties(HKernel, &KernelProps));
 
       assert(Meta->num_args == KernelProps.numKernelArgs);
-      Meta->reqd_wg_size[0] = KernelProps.requiredGroupSizeX;
-      Meta->reqd_wg_size[1] = KernelProps.requiredGroupSizeY;
-      Meta->reqd_wg_size[2] = KernelProps.requiredGroupSizeZ;
+      Meta->layout.reqd_wg_size[0] = KernelProps.requiredGroupSizeX;
+      Meta->layout.reqd_wg_size[1] = KernelProps.requiredGroupSizeY;
+      Meta->layout.reqd_wg_size[2] = KernelProps.requiredGroupSizeZ;
       // TODO: setup of these attributes is missing
       // meta->vec_type_hint
       // meta->wg_size_hint
@@ -1346,7 +1347,7 @@ int pocl_level0_free_kernel(cl_device_id Dev, cl_program Program,
 
 int pocl_level0_build_poclbinary(cl_program Program, cl_uint DeviceI) {
 
-  assert(Program->build_status == CL_BUILD_SUCCESS);
+  assert(Program->device_state[DeviceI].status == CL_BUILD_SUCCESS);
 
   if (Program->num_kernels == 0) {
     return CL_SUCCESS;
@@ -1354,7 +1355,7 @@ int pocl_level0_build_poclbinary(cl_program Program, cl_uint DeviceI) {
 
   /* For binaries of other than Executable type (libraries, compiled but
    * not linked programs, etc), do not attempt to compile the kernels. */
-  if (Program->binary_type != CL_PROGRAM_BINARY_TYPE_EXECUTABLE) {
+  if (Program->device_state[DeviceI].output_type != CL_PROGRAM_BINARY_TYPE_EXECUTABLE) {
     return CL_SUCCESS;
   }
 

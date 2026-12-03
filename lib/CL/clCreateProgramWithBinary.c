@@ -30,11 +30,94 @@
 #include "pocl_util.h"
 #include <string.h>
 
-/** Creates either a program with binaries, or an empty program.
- *
- * The latter is useful for clLinkProgram() which needs an empty program to put
- * the compiled results in.
- */
+static int
+validate_devices (cl_context context, cl_uint count,
+                  const cl_device_id *devices)
+{
+  for (cl_uint i = 0; i < count; ++i)
+    {
+      cl_device_id device = devices[i];
+      if (!IS_CL_OBJECT_VALID (device))
+        return CL_INVALID_DEVICE;
+      cl_uint j = 0;
+      while (j < context->num_create_devices
+             && context->create_devices[j] != device)
+        ++j;
+      if (j == context->num_create_devices)
+        {
+          j = 0;
+          while (j < context->num_devices && context->devices[j] != device)
+            ++j;
+          if (j == context->num_devices)
+            return CL_INVALID_DEVICE;
+        }
+      for (j = 0; j < i; ++j)
+        if (devices[j] == device)
+          return CL_INVALID_DEVICE;
+      if (!*device->available)
+        return CL_DEVICE_NOT_AVAILABLE;
+    }
+  return CL_SUCCESS;
+}
+
+typedef struct
+{
+  const unsigned char *bytes;
+  size_t length;
+} binary_input;
+
+static cl_int
+set_binary_input (cl_program program, cl_uint i, binary_input input)
+{
+  cl_device_id device = program->devices[i];
+  pocl_program_device_state *state = &program->device_state[i];
+  if (pocl_binary_check_binary (device, input.bytes, input.length))
+    {
+      program->pocl_binaries[i] = malloc (input.length);
+      if (!program->pocl_binaries[i])
+        return CL_OUT_OF_HOST_MEMORY;
+      memcpy (program->pocl_binaries[i], input.bytes, input.length);
+      program->pocl_binary_sizes[i] = input.length;
+      state->input_is_pocl = CL_TRUE;
+      cl_int err = pocl_binary_set_program_buildhash (program, i);
+      if (err != CL_SUCCESS)
+        return err;
+
+      char path[POCL_MAX_PATHNAME_LENGTH];
+      if (pocl_cache_create_program_cachedir (program, i, NULL, 0, path))
+        return CL_OUT_OF_RESOURCES;
+      err = pocl_binary_deserialize (program, i);
+      if (err != CL_SUCCESS)
+        return err;
+      if (!program->binaries[i] && pocl_exists (path))
+        {
+          uint64_t size = 0;
+          if (pocl_read_file (path, (char **)&program->binaries[i], &size))
+            return CL_OUT_OF_RESOURCES;
+          program->binary_sizes[i] = size;
+        }
+      return CL_SUCCESS;
+    }
+
+  if (!device->ops->supports_binary
+      || !device->ops->supports_binary (device, input.length,
+                                        (const char *)input.bytes))
+    return CL_INVALID_BINARY;
+
+  state->input_binary = malloc (input.length);
+  if (!state->input_binary)
+    return CL_OUT_OF_HOST_MEMORY;
+  memcpy (state->input_binary, input.bytes, input.length);
+  state->input_size = input.length;
+#ifdef ENABLE_LLVM
+  if (device->supported_spir_versions
+      && pocl_bitcode_is_legacy_spir64 ((const char *)input.bytes, input.length))
+    state->input_type = CL_PROGRAM_BINARY_TYPE_INTERMEDIATE;
+#endif
+  return CL_SUCCESS;
+}
+
+/* Used by binary, IL, builtin and link program creation. */
 cl_program
 create_program_skeleton (cl_context context, cl_uint num_devices,
                          const cl_device_id *device_list,
@@ -43,62 +126,25 @@ create_program_skeleton (cl_context context, cl_uint num_devices,
                          int allow_empty_binaries)
 {
   cl_program program = NULL;
-  unsigned i,j;
+  cl_device_id *associated = NULL;
+  unsigned i;
   int errcode = CL_SUCCESS;
-  cl_device_id *unique_devlist = NULL;
 
   POCL_GOTO_ERROR_COND ((!IS_CL_OBJECT_VALID (context)), CL_INVALID_CONTEXT);
+  POCL_GOTO_ERROR_COND (!device_list || num_devices == 0, CL_INVALID_VALUE);
+  POCL_GOTO_ERROR_COND (!allow_empty_binaries && (!lengths || !binaries),
+                        CL_INVALID_VALUE);
 
-  POCL_GOTO_ERROR_COND((device_list == NULL), CL_INVALID_VALUE);
+  errcode = validate_devices (context, num_devices, device_list);
+  if (errcode != CL_SUCCESS)
+    goto ERROR;
+  if (binaries)
+    for (i = 0; i < num_devices; ++i)
+      POCL_GOTO_ERROR_COND (!binaries[i] || lengths[i] == 0, CL_INVALID_VALUE);
 
-  POCL_GOTO_ERROR_COND((num_devices == 0), CL_INVALID_VALUE);
-
-  if (!allow_empty_binaries)
-    {
-      POCL_GOTO_ERROR_COND ((lengths == NULL), CL_INVALID_VALUE);
-
-      for (i = 0; i < num_devices; ++i)
-        {
-          POCL_GOTO_ERROR_ON ((lengths[i] == 0 || binaries[i] == NULL),
-                              CL_INVALID_VALUE,
-                              "%i-th binary is NULL or its length==0\n", i);
-        }
-    }
-
-  // check for duplicates in device_list[].
-  for (i = 0; i < context->num_devices; i++)
-    {
-      int count = 0;
-      for (j = 0; j < num_devices; j++)
-        {
-          count += context->devices[i] == device_list[j];
-        }
-      // duplicate devices
-      POCL_GOTO_ERROR_ON((count > 1), CL_INVALID_DEVICE,
-        "device %s specified multiple times\n", context->devices[i]->long_name);
-    }
-
-  // convert subdevices to devices and remove duplicates
-  cl_uint real_num_devices = 0;
-  unique_devlist = pocl_unique_device_list(device_list, num_devices, &real_num_devices);
-  num_devices = real_num_devices;
-  device_list = unique_devlist;
-
-  // check for invalid devices in device_list[].
-  for (i = 0; i < num_devices; i++)
-    {
-      int found = 0;
-      for (j = 0; j < context->num_devices; j++)
-        {
-          found |= context->devices[j] == device_list[i];
-        }
-      POCL_GOTO_ERROR_ON((!found), CL_INVALID_DEVICE,
-        "device not found in the device list of the context\n");
-      POCL_GOTO_ERROR_ON (
-          (*(device_list[i]->available) == CL_FALSE), CL_DEVICE_NOT_AVAILABLE,
-          "Requested building for device '%s' but it is unavailable.\n",
-          device_list[i]->long_name);
-    }
+  associated = calloc (num_devices, sizeof (*associated));
+  POCL_GOTO_ERROR_COND (!associated, CL_OUT_OF_HOST_MEMORY);
+  memcpy (associated, device_list, num_devices * sizeof (*associated));
 
   if ((program = (cl_program) calloc (1, sizeof (struct _cl_program))) == NULL)
     {
@@ -107,12 +153,18 @@ create_program_skeleton (cl_context context, cl_uint num_devices,
     }
 
   POCL_INIT_OBJECT (program, context);
+  program->context = context;
+  program->associated_num_devices = program->num_devices = num_devices;
+  program->associated_devices = program->devices = associated;
+  program->has_binary_inputs = binaries != NULL;
 
   if ((program->binary_sizes = (size_t *)calloc (num_devices, sizeof (size_t)))
           == NULL
       || (program->binaries
           = (unsigned char **)calloc (num_devices, sizeof (unsigned char *)))
              == NULL
+      || (program->device_state
+          = calloc (num_devices, sizeof (*program->device_state))) == NULL
       || (program->pocl_binaries
           = (unsigned char **)calloc (num_devices, sizeof (unsigned char *)))
              == NULL
@@ -140,77 +192,31 @@ create_program_skeleton (cl_context context, cl_uint num_devices,
       goto ERROR;
     }
 
-  program->context = context;
-  program->associated_num_devices = num_devices;
-  program->associated_devices = unique_devlist;
-  program->num_devices = num_devices;
-  program->devices = unique_devlist;
-  program->build_status = CL_BUILD_NONE;
-  program->binary_type = CL_PROGRAM_BINARY_TYPE_NONE;
-
   TP_CREATE_PROGRAM (context->id, program->id);
 
-  char program_bc_path[POCL_MAX_PATHNAME_LENGTH];
-
-  if (allow_empty_binaries && (lengths == NULL) && (binaries == NULL))
-    goto SUCCESS;
-
   for (i = 0; i < num_devices; ++i)
+    program->device_state[i].status = CL_BUILD_NONE;
+  if (binaries)
     {
-      /* Poclcc binary */
-      if (pocl_binary_check_binary(device_list[i], binaries[i]))
+      cl_int result = CL_SUCCESS;
+      for (i = 0; i < num_devices; ++i)
         {
-          program->pocl_binary_sizes[i] = lengths[i];
-          program->pocl_binaries[i] = (unsigned char*) malloc (lengths[i]);
-          memcpy (program->pocl_binaries[i], binaries[i], lengths[i]);
-
-          pocl_binary_set_program_buildhash (program, i, binaries[i]);
-          int error = pocl_cache_create_program_cachedir
-            (program, i, NULL, 0, program_bc_path);
-          POCL_GOTO_ERROR_ON((error != 0), CL_BUILD_PROGRAM_FAILURE,
-                             "Could not create program cachedir");
-          POCL_GOTO_ERROR_ON(pocl_binary_deserialize (program, i),
-                             CL_INVALID_BINARY,
-                             "Could not unpack a pocl binary\n");
-
-          /* read program.bc if present; can be useful later */
-          if (pocl_exists (program_bc_path))
-            {
-              uint64_t size = 0;
-              pocl_read_file (program_bc_path,
-                              (char **)(&program->binaries[i]), &size);
-              program->binary_sizes[i] = (size_t)size;
-            }
-
-          if (binary_status != NULL)
-            binary_status[i] = CL_SUCCESS;
+          binary_input input = { binaries[i], lengths[i] };
+          errcode = set_binary_input (program, i, input);
+          if (binary_status && (errcode == CL_SUCCESS || errcode == CL_INVALID_BINARY))
+            binary_status[i] = errcode;
+          if (errcode != CL_SUCCESS && errcode != CL_INVALID_BINARY)
+            goto ERROR;
+          if (errcode == CL_INVALID_BINARY)
+            result = errcode;
         }
-      /* check if the driver supports that binary */
-      else
+      if (result != CL_SUCCESS)
         {
-          cl_device_id device = program->associated_devices[i];
-          if (device->ops->supports_binary
-              && device->ops->supports_binary (device, lengths[i],
-                                               (const char *)binaries[i]))
-            {
-              program->binary_sizes[i] = lengths[i];
-              program->binaries[i] = (unsigned char *)malloc (lengths[i]);
-              memcpy (program->binaries[i], binaries[i], lengths[i]);
-              if (binary_status != NULL)
-                binary_status[i] = CL_SUCCESS;
-            }
-          else
-            {
-              POCL_MSG_WARN ("Could not recognize binary for device %i\n", i);
-              if (binary_status != NULL)
-                binary_status[i] = CL_INVALID_BINARY;
-              errcode = CL_INVALID_BINARY;
-              goto ERROR;
-            }
+          errcode = result;
+          goto ERROR;
         }
     }
 
-SUCCESS:
   POname(clRetainContext)(context);
 
   POCL_ATOMIC_INC (program_c);
@@ -227,6 +233,9 @@ ERROR:
           POCL_MEM_FREE (program->binaries[i]);
       POCL_MEM_FREE (program->binaries);
       POCL_MEM_FREE (program->binary_sizes);
+      pocl_free_program_device_states (program);
+      if (program->build_hash)
+        pocl_cache_cleanup_cachedir (program);
       if (program->pocl_binaries)
         for (i = 0; i < num_devices; ++i)
           POCL_MEM_FREE (program->pocl_binaries[i]);
@@ -238,9 +247,10 @@ ERROR:
       POCL_MEM_FREE (program->gvar_storage);
       POCL_MEM_FREE (program->build_log);
       POCL_MEM_FREE (program->build_hash);
+      POCL_DESTROY_OBJECT (program);
       POCL_MEM_FREE (program);
     }
-  POCL_MEM_FREE(unique_devlist);
+  POCL_MEM_FREE (associated);
   if (errcode_ret != NULL)
     *errcode_ret = errcode;
   return NULL;

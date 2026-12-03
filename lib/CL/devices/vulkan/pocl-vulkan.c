@@ -2314,10 +2314,10 @@ parse_new_kernel (pocl_kernel_metadata_t *p, char *line)
 
   p->name = strdup (token);
   p->num_args = 0;
-  p->num_locals = 0;
-  p->local_sizes = NULL;
+  p->layout.num_locals = 0;
+  p->layout.local_sizes = NULL;
   p->attributes = NULL;
-  p->reqd_wg_size[0] = p->reqd_wg_size[1] = p->reqd_wg_size[2] = 0;
+  p->layout.reqd_wg_size[0] = p->layout.reqd_wg_size[1] = p->layout.reqd_wg_size[2] = 0;
   p->has_arg_metadata
       = POCL_HAS_KERNEL_ARG_ADDRESS_QUALIFIER | POCL_HAS_KERNEL_ARG_NAME;
   p->arg_info = calloc (MAX_ARGS, sizeof (pocl_argument_info));
@@ -2815,13 +2815,13 @@ pocl_vulkan_build_poclbinary (cl_program program, cl_uint device_i)
   _cl_command_node cmd;
   cl_device_id device = program->devices[device_i];
 
-  assert (program->build_status == CL_BUILD_SUCCESS);
+  assert (program->device_state[device_i].status == CL_BUILD_SUCCESS);
   if (program->num_kernels == 0)
     return CL_SUCCESS;
 
   /* For binaries of other than Executable type (libraries, compiled but
    * not linked programs, etc), do not attempt to compile the kernels. */
-  if (program->binary_type != CL_PROGRAM_BINARY_TYPE_EXECUTABLE)
+  if (program->device_state[device_i].output_type != CL_PROGRAM_BINARY_TYPE_EXECUTABLE)
     return CL_SUCCESS;
 
   POCL_LOCK_OBJ (program);
@@ -3961,7 +3961,8 @@ pocl_vulkan_setup_kernel_arguments (
     }
 
   /* static locals are taken care of in clspv. */
-  assert (kernel->meta->num_locals == 0);
+  assert (pocl_kernel_layout (kernel->meta, dev_i)->num_locals
+          == 0);
 
   spec_info->mapEntryCount = spec_entries;
   spec_info->pMapEntries = (spec_entries > 0) ? entries : NULL;

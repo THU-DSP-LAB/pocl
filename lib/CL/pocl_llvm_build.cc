@@ -48,6 +48,7 @@ IGNORE_COMPILER_WARNING("-Wstrict-aliasing")
 
 IGNORE_COMPILER_WARNING("-Wcomment")
 #include <llvm/IR/Function.h>
+#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/LinkAllPasses.h>
@@ -96,6 +97,7 @@ POP_COMPILER_DIAGS
 #include "ProgramScopeVariables.h"
 #include "linker.h"
 #include "pocl_llvm_address_spaces.hh"
+#include "pocl_llvm_spir_abi.hh"
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(ENABLE_SPIRV)
 #include "pocl_llvm_spirv_clock.hh"
 #endif
@@ -391,7 +393,7 @@ int pocl_llvm_build_program(cl_program program,
     }
 
 #if !(defined(__x86_64__) && defined(__GNUC__))
-  if (program->flush_denorms) {
+  if (program->device_state[device_i].flush_denorms) {
     POCL_MSG_WARN("flush to zero is currently only implemented for "
                   "x86-64 & gcc/clang, ignoring flag\n");
   }
@@ -898,6 +900,86 @@ int pocl_llvm_build_program(cl_program program,
   return CL_SUCCESS;
 }
 
+static bool validLegacyKernelField(llvm::StringRef name,
+                                   const llvm::MDNode &entry, unsigned args) {
+  if (name == "vec_type_hint")
+    return entry.getNumOperands() == 3 &&
+           llvm::isa_and_nonnull<llvm::ValueAsMetadata>(entry.getOperand(1)) &&
+           llvm::mdconst::dyn_extract<llvm::ConstantInt>(entry.getOperand(2));
+
+  const bool workgroup =
+      name == "reqd_work_group_size" || name == "work_group_size_hint";
+  const bool address = name == "kernel_arg_addr_space";
+  const bool string = name == "kernel_arg_access_qual" ||
+                      name == "kernel_arg_type" ||
+                      name == "kernel_arg_type_qual" ||
+                      name == "kernel_arg_base_type" ||
+                      name == "kernel_arg_name";
+  if (!(workgroup || address || string) ||
+      entry.getNumOperands() != 1 + (workgroup ? 3 : args))
+    return false;
+  for (unsigned i = 1; i < entry.getNumOperands(); ++i) {
+    if (string) {
+      if (!llvm::isa_and_nonnull<llvm::MDString>(entry.getOperand(i)))
+        return false;
+    } else {
+      const auto *value =
+          llvm::mdconst::dyn_extract<llvm::ConstantInt>(entry.getOperand(i));
+      if (!value || value->getBitWidth() != 32 ||
+          (address && value->getZExtValue() > 3))
+        return false;
+    }
+  }
+  return true;
+}
+
+// CUDA clones kernel functions to extend their launch argument list.
+// Function metadata follows those clones, unlike the legacy kernel table.
+static bool normalizeLegacySpirKernelMetadata(llvm::Module &module,
+                                              bool exposeArgInfo) {
+  auto *kernels = module.getNamedMetadata("opencl.kernels");
+  if (!kernels)
+    return true;
+
+  for (const llvm::MDNode *kernel : kernels->operands()) {
+    if (kernel->getNumOperands() == 0)
+      return false;
+    auto *value = llvm::dyn_cast_or_null<llvm::ValueAsMetadata>(
+        kernel->getOperand(0));
+    auto *function = value ? llvm::dyn_cast<llvm::Function>(value->getValue())
+                           : nullptr;
+    if (!function || function->isDeclaration() ||
+        function->getCallingConv() != llvm::CallingConv::SPIR_KERNEL)
+      return false;
+
+    if (exposeArgInfo)
+      function->setMetadata("pocl.legacy_spir",
+                            llvm::MDNode::get(module.getContext(), {}));
+    for (unsigned i = 1; i < kernel->getNumOperands(); ++i) {
+      auto *entry = llvm::dyn_cast_or_null<llvm::MDNode>(kernel->getOperand(i));
+      if (!entry || entry->getNumOperands() == 0)
+        return false;
+      auto *key = llvm::dyn_cast_or_null<llvm::MDString>(entry->getOperand(0));
+      if (!key || function->getMetadata(key->getString()) ||
+          !validLegacyKernelField(key->getString(), *entry, function->arg_size()))
+        return false;
+      llvm::SmallVector<llvm::Metadata *, 8> operands;
+      for (unsigned j = 1; j < entry->getNumOperands(); ++j)
+        operands.push_back(entry->getOperand(j).get());
+      function->setMetadata(key->getString(),
+                            llvm::MDNode::get(module.getContext(), operands));
+    }
+    if (!function->getMetadata("kernel_arg_addr_space") ||
+        !function->getMetadata("kernel_arg_access_qual") ||
+        !function->getMetadata("kernel_arg_type") ||
+        !function->getMetadata("kernel_arg_type_qual"))
+      return false;
+  }
+
+  kernels->eraseFromParent();
+  return true;
+}
+
 /* converts a "spir-unknown-unknown" module triple to target (CPU/CUDA etc)
  * triple, resets the datalayout to the target datalayout */
 static int pocl_convert_spir_bitcode_to_target(llvm::Module *p,
@@ -1031,10 +1113,31 @@ int pocl_llvm_link_program(cl_program program, unsigned device_i,
     }
 #endif
 
+    const bool legacySpir = !program->program_il &&
+                            device->supported_spir_versions &&
+                            pocl_is_legacy_spir12(*TempModule);
+    if (legacySpir) {
+      llvm::StringRef options(program->compiler_options
+                                  ? program->compiler_options : "");
+      llvm::SmallVector<llvm::StringRef, 8> tokens;
+      options.split(tokens, ' ', -1, false);
+      const bool exposeArgInfo = llvm::is_contained(tokens, "-cl-kernel-arg-info");
+      POCL_RETURN_ERROR_ON(
+          !normalizeLegacySpirKernelMetadata(*TempModule, exposeArgInfo),
+          CL_LINK_PROGRAM_FAILURE, "Invalid legacy SPIR kernel metadata\n");
+    }
+
     error = pocl_convert_spir_bitcode_to_target(TempModule.get(), LibraryModule,
                                                 device);
     POCL_RETURN_ERROR_ON((error != CL_SUCCESS), CL_LINK_PROGRAM_FAILURE,
                          "could not convert SPIR to Target\n");
+    if (legacySpir) {
+      auto Log = pocl::spir_abi::normalizeBuiltins(*TempModule, *LibraryModule);
+      if (!Log.empty()) {
+        appendToProgramBuildLog(program, device_i, Log);
+        return CL_LINK_PROGRAM_FAILURE;
+      }
+    }
 
     if (Linker::linkModules(*mod, std::move(TempModule))) {
       std::string msg = getDiagString(ctx);

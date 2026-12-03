@@ -2768,11 +2768,6 @@ pocl_network_free_buffer (remote_device_data_t *ddata, uint64_t mem_id,
   buf += sizeof (var);                                                        \
   assert ((size_t)(buf - buffer) <= (size_t)nc.reply.data_size)
 
-#define READ_BYTES_SIZE(var, size)                                            \
-  memcpy (&var, buf, sizeof (var));                                           \
-  buf += sizeof (var);                                                        \
-  assert ((size_t)(buf - buffer) <= (size_t)size)
-
 #define READ_STRING(str, len)                                                 \
   (str) = (char *)malloc (len + 1);                                           \
   memcpy ((str), buf, len);                                                   \
@@ -2780,94 +2775,165 @@ pocl_network_free_buffer (remote_device_data_t *ddata, uint64_t mem_id,
   buf += len;                                                                 \
   assert ((size_t)(buf - buffer) <= (size_t)nc.reply.data_size)
 
-cl_int
-pocl_network_setup_metadata (char *buffer, size_t total_size,
-                             cl_program program, size_t *num_kernels,
-                             pocl_kernel_metadata_t **kernel_meta)
+typedef struct
 {
-  POCL_MSG_PRINT_REMOTE ("Setting up Kernel metadata\n");
+  const char *data;
+  size_t remaining;
+} remote_metadata_reader;
 
-  char *buf = buffer;
+static cl_bool
+read_metadata (remote_metadata_reader *reader, void *value, size_t size)
+{
+  if (reader->remaining < size)
+    return CL_FALSE;
+  memcpy (value, reader->data, size);
+  reader->data += size;
+  reader->remaining -= size;
+  return CL_TRUE;
+}
 
-  uint32_t nk;
-  READ_BYTES_SIZE (nk, total_size);
-  assert (nk < 1000000);
-  pocl_kernel_metadata_t *p = NULL;
+static cl_int
+find_device_metadata (remote_metadata_reader reply, uint64_t device_key,
+                      remote_metadata_reader *device)
+{
+  uint32_t tag;
+  if (!read_metadata (&reply, &tag, sizeof (tag))
+      || tag != POCL_REMOTE_KERNEL_META_TAG)
+    return CL_INVALID_BINARY;
 
-  *num_kernels = nk;
-  p = calloc (*num_kernels, sizeof (pocl_kernel_metadata_t));
-  assert (p);
-  *kernel_meta = p;
-
-  POCL_MSG_PRINT_REMOTE ("Num kernels: %zu\n", *num_kernels);
-
-  size_t i;
-  uint32_t j;
-  for (i = 0; i < *num_kernels; ++i)
+  while (reply.remaining)
     {
-      KernelMetaInfo_t temp_kernel;
-      READ_BYTES_SIZE (temp_kernel, total_size);
-      {
-        p[i].attributes = strdup (temp_kernel.attributes);
-        p[i].name = strdup (temp_kernel.name);
-        p[i].num_args = temp_kernel.num_args;
-
-        /* because have to return total local size */
-        p[i].num_locals = 1;
-        p[i].local_sizes = calloc (1, sizeof (size_t));
-        p[i].local_sizes[0] = temp_kernel.total_local_size;
-        p[i].data = calloc (program->num_devices, sizeof (void *));
-        p[i].has_arg_metadata = (-1);
-        p[i].reqd_wg_size[0] = temp_kernel.reqd_wg_size.x;
-        p[i].reqd_wg_size[1] = temp_kernel.reqd_wg_size.y;
-        p[i].reqd_wg_size[2] = temp_kernel.reqd_wg_size.z;
-
-        p[i].arg_info = calloc (p[i].num_args, sizeof (pocl_argument_info));
-      }
-
-      uint32_t num_a;
-      READ_BYTES_SIZE (num_a, total_size);
-      assert (num_a == temp_kernel.num_args);
-      for (j = 0; j < temp_kernel.num_args; ++j)
+      uint64_t key, size;
+      if (!read_metadata (&reply, &key, sizeof (key))
+          || !read_metadata (&reply, &size, sizeof (size))
+          || size < sizeof (uint32_t) || size > reply.remaining)
+        return CL_INVALID_BINARY;
+      if (key == device_key)
         {
-          ArgumentInfo_t temp_arg;
-          READ_BYTES_SIZE (temp_arg, total_size);
-
-          {
-            p[i].arg_info[j].access_qualifier = temp_arg.access_qualifier;
-            p[i].arg_info[j].address_qualifier = temp_arg.address_qualifier;
-            p[i].arg_info[j].name = strdup (temp_arg.name);
-
-            pocl_argument_type t = POCL_ARG_TYPE_NONE;
-            switch (temp_arg.type)
-              {
-              case POD:
-                t = POCL_ARG_TYPE_NONE;
-                break;
-              case Local:
-              case Pointer:
-                t = POCL_ARG_TYPE_POINTER;
-                break;
-              case Sampler:
-                t = POCL_ARG_TYPE_SAMPLER;
-                break;
-              case Image:
-                t = POCL_ARG_TYPE_IMAGE;
-                break;
-              default:
-                POCL_MSG_ERR ("Couldn't detect argument type?");
-                return CL_BUILD_ERROR;
-              }
-            p[i].arg_info[j].type = t;
-
-            p[i].arg_info[j].type_name = strdup (temp_arg.type_name);
-            p[i].arg_info[j].type_qualifier = temp_arg.type_qualifier;
-            /* TODO: there's no way to get this from OpenCL API currently. */
-            p[i].arg_info[j].type_size = 0;
-          }
+          if (device->data)
+            return CL_INVALID_BINARY;
+          *device = (remote_metadata_reader){ reply.data, (size_t)size };
         }
+      reply.data += size;
+      reply.remaining -= size;
+    }
+  return device->data ? CL_SUCCESS : CL_INVALID_BINARY;
+}
+
+static cl_int
+decode_argument (remote_metadata_reader *reader, pocl_argument_info *arg)
+{
+  ArgumentInfo_t wire;
+  if (!read_metadata (reader, &wire, sizeof (wire)))
+    return CL_INVALID_BINARY;
+  switch (wire.type)
+    {
+    case POD: arg->type = POCL_ARG_TYPE_NONE; break;
+    case Local:
+    case Pointer: arg->type = POCL_ARG_TYPE_POINTER; break;
+    case Sampler: arg->type = POCL_ARG_TYPE_SAMPLER; break;
+    case Image: arg->type = POCL_ARG_TYPE_IMAGE; break;
+    default: return CL_INVALID_BINARY;
+    }
+  arg->access_qualifier = wire.access_qualifier;
+  arg->address_qualifier = wire.address_qualifier;
+  arg->type_qualifier = wire.type_qualifier;
+  arg->name = strndup (wire.name, sizeof (wire.name));
+  arg->type_name = strndup (wire.type_name, sizeof (wire.type_name));
+  return arg->name && arg->type_name ? CL_SUCCESS : CL_OUT_OF_HOST_MEMORY;
+}
+
+typedef struct
+{
+  cl_program program;
+  unsigned slot;
+} remote_metadata_target;
+
+static cl_int
+decode_kernel (remote_metadata_reader *reader, remote_metadata_target target,
+               pocl_kernel_metadata_t *meta)
+{
+  KernelMetaInfo_t wire;
+  uint32_t arg_count;
+  if (!read_metadata (reader, &wire, sizeof (wire))
+      || !read_metadata (reader, &arg_count, sizeof (arg_count))
+      || arg_count != wire.num_args
+      || arg_count > reader->remaining / sizeof (ArgumentInfo_t)
+      || wire.reqd_wg_size.x > SIZE_MAX || wire.reqd_wg_size.y > SIZE_MAX
+      || wire.reqd_wg_size.z > SIZE_MAX)
+    return CL_INVALID_BINARY;
+
+  meta->name = strndup (wire.name, sizeof (wire.name));
+  meta->attributes = strndup (wire.attributes, sizeof (wire.attributes));
+  meta->local_mem_size
+      = calloc (target.program->num_devices, sizeof (*meta->local_mem_size));
+  if (!meta->name || !meta->attributes || !meta->local_mem_size)
+    return CL_OUT_OF_HOST_MEMORY;
+  meta->local_mem_size[target.slot] = wire.total_local_size;
+  meta->layout.reqd_wg_size[0] = wire.reqd_wg_size.x;
+  meta->layout.reqd_wg_size[1] = wire.reqd_wg_size.y;
+  meta->layout.reqd_wg_size[2] = wire.reqd_wg_size.z;
+  meta->has_arg_metadata = (cl_bitfield)-1;
+  if (arg_count)
+    {
+      meta->arg_info = calloc (arg_count, sizeof (*meta->arg_info));
+      if (!meta->arg_info)
+        return CL_OUT_OF_HOST_MEMORY;
+    }
+  meta->num_args = arg_count;
+  for (uint32_t i = 0; i < arg_count; ++i)
+    {
+      cl_int err = decode_argument (reader, &meta->arg_info[i]);
+      if (err != CL_SUCCESS)
+        return err;
+    }
+  return CL_SUCCESS;
+}
+
+cl_int
+pocl_network_setup_metadata (cl_program program, unsigned slot,
+                             const program_data_t *data)
+{
+  const remote_device_data_t *device = program->devices[slot]->data;
+  uint64_t key = ((uint64_t)device->remote_platform_index << 32)
+                 | device->remote_device_index;
+  remote_metadata_reader reply = { data->kernel_meta_bytes,
+                                   data->kernel_meta_size };
+  remote_metadata_reader metadata = { 0 };
+  cl_int err = find_device_metadata (reply, key, &metadata);
+  uint32_t count = 0;
+  if (err != CL_SUCCESS
+      || !read_metadata (&metadata, &count, sizeof (count))
+      || count > metadata.remaining / (sizeof (KernelMetaInfo_t) + sizeof (uint32_t)))
+    return CL_INVALID_BINARY;
+
+  pocl_kernel_metadata_t *entries = NULL;
+  if (count)
+    {
+      entries = calloc (count, sizeof (*entries));
+      if (!entries)
+        return CL_OUT_OF_HOST_MEMORY;
     }
 
+  const remote_metadata_target target = { program, slot };
+  for (uint32_t i = 0; i < count; ++i)
+    {
+      err = decode_kernel (&metadata, target, &entries[i]);
+      if (err != CL_SUCCESS)
+        break;
+    }
+  if (err == CL_SUCCESS && metadata.remaining)
+    err = CL_INVALID_BINARY;
+  if (err != CL_SUCCESS)
+    {
+      for (uint32_t i = 0; i < count; ++i)
+        pocl_free_kernel_metadata (program, &entries[i]);
+      free (entries);
+      return err;
+    }
+
+  program->num_kernels = count;
+  program->kernel_meta = entries;
   return CL_SUCCESS;
 }
 
@@ -2973,6 +3039,7 @@ pocl_network_build_or_link_program (remote_device_data_t *ddata,
   nc.request.m.build_program.svm_region_offset = svm_region_offset;
 
   nc.request.m.build_program.num_devices = num_devices;
+  nc.request.m.build_program.kernel_metadata_format = POCL_REMOTE_KERNEL_META_TAG;
   assert (num_devices < MAX_REMOTE_DEVICES);
   memcpy (nc.request.m.build_program.devices, devices,
           num_devices * sizeof (uint32_t));
@@ -3024,21 +3091,36 @@ pocl_network_build_or_link_program (remote_device_data_t *ddata,
   if (netcmd->reply.failed)
     POCL_MEM_FREE (nc.rep_extra_data);
   CHECK_REPLY (BuildProgram);
+  /* The server has created the program. Cleanup must also work if the
+     successful reply cannot be used locally. */
+  SET_REMOTE_ID (program, prog_id);
 
   /*****************************************************************/
   /*****************************************************************/
   /*****************************************************************/
 
-  /* copy kernel metadata */
-  uint64_t metadata_size = 0;
-  READ_BYTES (metadata_size);
-  assert (metadata_size > 0);
-
-  assert ((size_t)((buf + metadata_size) - buffer)
-          <= (size_t)nc.reply.data_size);
-  READ_STRING (*kernel_meta_bytes, metadata_size);
+  /* Copy the complete metadata envelope for the devices in this build. */
+  remote_metadata_reader reply
+      = { buf, (size_t)nc.reply.data_size - (size_t)(buf - buffer) };
+  uint64_t metadata_size;
+  if (!read_metadata (&reply, &metadata_size, sizeof (metadata_size))
+      || metadata_size < sizeof (uint32_t)
+      || metadata_size > reply.remaining || metadata_size == SIZE_MAX)
+    {
+      POCL_MEM_FREE (nc.rep_extra_data);
+      pocl_network_free_program (ddata, prog_id);
+      return CL_INVALID_BINARY;
+    }
+  *kernel_meta_bytes = malloc ((size_t)metadata_size);
+  if (!*kernel_meta_bytes)
+    {
+      POCL_MEM_FREE (nc.rep_extra_data);
+      pocl_network_free_program (ddata, prog_id);
+      return CL_OUT_OF_HOST_MEMORY;
+    }
+  memcpy (*kernel_meta_bytes, reply.data, (size_t)metadata_size);
   *kernel_meta_size = (size_t)metadata_size;
-  POCL_MSG_PRINT_REMOTE ("METADATA SIZE: %zu\n", (size_t)metadata_size);
+  buf = (char *)reply.data + metadata_size;
 
   /* read program binaries */
   if (!is_binary && !is_builtin)
@@ -3070,8 +3152,6 @@ pocl_network_build_or_link_program (remote_device_data_t *ddata,
 
   POCL_MEM_FREE (nc.rep_extra_data);
   POCL_MSG_PRINT_REMOTE ("NEW program ID: %u\n", prog_id);
-
-  SET_REMOTE_ID (program, prog_id);
   return CL_SUCCESS;
 }
 
@@ -3714,7 +3794,7 @@ pocl_network_run_kernel (uint32_t cq_id, remote_device_data_t *ddata,
   assert (kd != NULL);
 
   pocl_kernel_metadata_t *kernel_md = kernel->meta;
-  uint32_t kernel_id = (uint32_t)kernel->id;
+  uint32_t kernel_id = kd->remote_id;
 
   CREATE_ASYNC_NETCMD;
 

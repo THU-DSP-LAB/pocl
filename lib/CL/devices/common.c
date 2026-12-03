@@ -77,6 +77,12 @@
    valid object id, thus 0 can be used to mark a non-object/null. */
 pocl_obj_id_t last_object_id = 0;
 
+pocl_obj_id_t
+pocl_next_object_id (void)
+{
+  return POCL_ATOMIC_INC (last_object_id);
+}
+
 size_t buffer_c;
 size_t svm_buffer_c;
 size_t usm_buffer_c;
@@ -1924,6 +1930,7 @@ static const cl_name_version OPENCL_EXTENSIONS[]
       { CL_MAKE_VERSION (1, 0, 0), "cl_khr_spirv_no_integer_wrap_decoration" },
       { CL_MAKE_VERSION (1, 0, 0), "cl_khr_spirv_linkonce_odr" },
       { CL_MAKE_VERSION (1, 0, 0), "cl_khr_spirv_queries" },
+      { CL_KHR_SPIR_EXTENSION_VERSION, CL_KHR_SPIR_EXTENSION_NAME },
       { CL_KHR_EXPECT_ASSUME_EXTENSION_VERSION, CL_KHR_EXPECT_ASSUME_EXTENSION_NAME },
 
       { CL_MAKE_VERSION (1, 0, 0), "cl_khr_byte_addressable_store" },

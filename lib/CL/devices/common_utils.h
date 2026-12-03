@@ -140,7 +140,7 @@ POCL_EXPORT
 void pocl_cpu_restore_rm_and_ftz (unsigned rm, unsigned ftz);
 
 POCL_EXPORT
-void pocl_cpu_setup_rm_and_ftz (cl_device_id dev, cl_program prog);
+void pocl_cpu_setup_rm_and_ftz (cl_device_id dev, cl_bool flush_denorms);
 
 #ifdef __cplusplus
 }
