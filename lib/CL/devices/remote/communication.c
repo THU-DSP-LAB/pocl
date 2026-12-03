@@ -2821,6 +2821,15 @@ find_device_metadata (remote_metadata_reader reply, uint64_t device_key,
 }
 
 static cl_int
+decode_argument_string (const char *wire, char **value)
+{
+  if (!wire[0] || !memchr (wire, 0, MAX_PACKED_STRING_LEN))
+    return CL_SUCCESS;
+  *value = strdup (wire);
+  return *value ? CL_SUCCESS : CL_OUT_OF_HOST_MEMORY;
+}
+
+static cl_int
 decode_argument (remote_metadata_reader *reader, pocl_argument_info *arg)
 {
   ArgumentInfo_t wire;
@@ -2842,12 +2851,10 @@ decode_argument (remote_metadata_reader *reader, pocl_argument_info *arg)
             ? POCL_ARG_TYPE_QUALIFIER_UNAVAILABLE : wire.type_qualifier;
   if (wire.type == Local)
     arg->address_qualifier = CL_KERNEL_ARG_ADDRESS_LOCAL;
-  if (wire.name[0] && !(arg->name = strndup (wire.name, sizeof (wire.name))))
-    return CL_OUT_OF_HOST_MEMORY;
-  if (wire.type_name[0]
-      && !(arg->type_name = strndup (wire.type_name, sizeof (wire.type_name))))
-    return CL_OUT_OF_HOST_MEMORY;
-  return CL_SUCCESS;
+  cl_int err = decode_argument_string (wire.name, &arg->name);
+  if (err != CL_SUCCESS)
+    return err;
+  return decode_argument_string (wire.type_name, &arg->type_name);
 }
 
 typedef struct

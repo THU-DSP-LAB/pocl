@@ -79,22 +79,30 @@ build_spirv (cl_program program, cl_uint count, const cl_device_id *devices)
 }
 
 static void
-verify_type_name (cl_program program, cl_bool known)
+verify_spirv_metadata (cl_program program, cl_bool known_type)
 {
   cl_int err;
   cl_kernel kernel = clCreateKernel (program, "mixed", &err);
   CHECK (err);
   const cl_uint value_arg = 1;
+  const cl_uint input_arg = 2;
   char type[32];
   err = clGetKernelArgInfo (kernel, value_arg, CL_KERNEL_ARG_TYPE_NAME,
                             sizeof (type), type, NULL);
-  if (known)
+  if (known_type)
     {
       CHECK (err);
       REQUIRE (strcmp (type, "int") == 0);
     }
   else
     REQUIRE (err == CL_KERNEL_ARG_INFO_NOT_AVAILABLE);
+
+  cl_kernel_arg_type_qualifier qualifiers;
+  CHECK (clGetKernelArgInfo (kernel, input_arg, CL_KERNEL_ARG_TYPE_QUALIFIER,
+                             sizeof (qualifiers), &qualifiers, NULL));
+  const cl_kernel_arg_type_qualifier expected
+      = CL_KERNEL_ARG_TYPE_RESTRICT | CL_KERNEL_ARG_TYPE_VOLATILE;
+  REQUIRE ((qualifiers & expected) == expected);
   CHECK (clReleaseKernel (kernel));
 }
 
@@ -108,18 +116,34 @@ test_spirv_builds (const fixture *test, const binary *il, cl_uint first)
       = clCreateProgramWithIL (test->context, il->data, il->size, &err);
   CHECK (err);
   build_spirv (program, DEVICES, order);
-  verify_type_name (program, CL_TRUE);
+  verify_spirv_metadata (program, CL_TRUE);
   CHECK (clReleaseProgram (program));
   printf ("joint %s first passed\n", first == LLVM ? "LLVM" : "Remote");
 
   program = clCreateProgramWithIL (test->context, il->data, il->size, &err);
   CHECK (err);
   build_spirv (program, 1, &order[0]);
-  verify_type_name (program, first == LLVM);
+  verify_spirv_metadata (program, first == LLVM);
   build_spirv (program, 1, &order[1]);
-  verify_type_name (program, CL_TRUE);
+  verify_spirv_metadata (program, CL_TRUE);
   CHECK (clReleaseProgram (program));
   printf ("incremental %s first passed\n", first == LLVM ? "LLVM" : "Remote");
+}
+
+static void
+verify_retained_source_argument (cl_program program)
+{
+  cl_int err;
+  cl_kernel kernel = clCreateKernel (program, "mixed", &err);
+  CHECK (err);
+  char value[32];
+  CHECK (clGetKernelArgInfo (kernel, 0, CL_KERNEL_ARG_TYPE_NAME,
+                             sizeof (value), value, NULL));
+  REQUIRE (strcmp (value, "int") == 0);
+  CHECK (clGetKernelArgInfo (kernel, 0, CL_KERNEL_ARG_NAME, sizeof (value),
+                             value, NULL));
+  REQUIRE (strcmp (value, "value") == 0);
+  CHECK (clReleaseKernel (kernel));
 }
 
 static void
@@ -145,6 +169,7 @@ test_mismatch (const fixture *test, cl_uint first)
   CHECK (clGetProgramBuildInfo (program, a, CL_PROGRAM_BUILD_STATUS,
                                 sizeof (retained), &retained, NULL));
   REQUIRE (retained == CL_BUILD_SUCCESS);
+  verify_retained_source_argument (program);
   CHECK (clReleaseProgram (program));
   printf ("known type mismatch %s first rejected\n",
           first == LLVM ? "LLVM" : "Remote");

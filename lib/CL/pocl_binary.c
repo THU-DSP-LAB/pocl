@@ -509,12 +509,7 @@ pocl_binary_serialize_kernel_to_buffer(cl_program program,
       BUFFER_STORE(ai->type, uint32_t);
       BUFFER_STORE (ai->type_size, uint32_t);
       if (has_meta & POCL_HAS_KERNEL_ARG_NAME)
-        {
-          if (ai->name)
-            BUFFER_STORE_STR (ai->name);
-          else
-            BUFFER_STORE (0, uint32_t);
-        }
+        BUFFER_STORE_STR (ai->name ? ai->name : "");
       else
       {
         char temp[2];

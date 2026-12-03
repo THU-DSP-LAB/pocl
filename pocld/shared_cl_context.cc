@@ -457,17 +457,10 @@ cl::CommandQueue *SharedCLContext::findCommandQueue(uint32_t id) {
 
 void SharedCLContext::updateKernelArgMDFromSPIRV(
     ArgumentInfo_t &MD, const SPIRVParser::OCLArgTypeInfo &AInfo) {
-  // This is largely a copy-paste from pocl_level0_setup_metadata(),
-  // with mainly the destination datatype is changed.
-
   cl_kernel_arg_address_qualifier Addr;
   cl_kernel_arg_access_qualifier Access;
   Addr = CL_KERNEL_ARG_ADDRESS_PRIVATE;
   Access = CL_KERNEL_ARG_ACCESS_NONE;
-  strncpy(MD.name, AInfo.HasName ? AInfo.Name.c_str() : "",
-          MAX_PACKED_STRING_LEN);
-  MD.name[MAX_PACKED_STRING_LEN - 1] = 0;
-  MD.type_name[0] = 0;
 
   switch (AInfo.Type) {
   case SPIRVParser::OCLType::POD: {
@@ -528,16 +521,21 @@ void SharedCLContext::updateKernelArgMDFromSPIRV(
   }
   MD.address_qualifier = Addr;
   MD.access_qualifier = Access;
-  MD.type_qualifier = CL_KERNEL_ARG_TYPE_NONE;
-  if (AInfo.Attrs.Constant) {
-    MD.type_qualifier |= CL_KERNEL_ARG_TYPE_CONST;
-  }
-  if (AInfo.Attrs.Restrict) {
-    MD.type_qualifier |= CL_KERNEL_ARG_TYPE_RESTRICT;
-  }
-  if (AInfo.Attrs.Volatile) {
-    MD.type_qualifier |= CL_KERNEL_ARG_TYPE_VOLATILE;
-  }
+}
+
+static void storePackedArgString(char *Destination, const std::string &Value) {
+  if (Value.size() < MAX_PACKED_STRING_LEN)
+    std::memcpy(Destination, Value.c_str(), Value.size() + 1);
+  else
+    Destination[0] = '\0';
+}
+
+static uint32_t queryArgTypeQualifier(const cl::Kernel &Kernel, cl_uint Index) {
+  cl_int Err = CL_SUCCESS;
+  auto Qualifier = Kernel.getArgInfo<CL_KERNEL_ARG_TYPE_QUALIFIER>(Index, &Err);
+  if (Err != CL_SUCCESS || Qualifier >= POCL_REMOTE_TYPE_QUALIFIER_UNAVAILABLE)
+    return POCL_REMOTE_TYPE_QUALIFIER_UNAVAILABLE;
+  return static_cast<uint32_t>(Qualifier);
 }
 
 #define FIND_QUEUE                                                             \
@@ -1905,7 +1903,17 @@ int SharedCLContext::buildOrLinkProgram(
     for (cl_uint arg_index = 0; arg_index < temp_kernel.num_args; ++arg_index) {
       ArgumentInfo_t &temp_arg = program->kernel_meta[i].arg_meta[arg_index];
 
+      std::string arg_name =
+          kernels[i].getArgInfo<CL_KERNEL_ARG_NAME>(arg_index, &ArgErr);
+      bool HaveArgName = (ArgErr == CL_SUCCESS && !arg_name.empty());
+      if (HaveArgName)
+        storePackedArgString(temp_arg.name, arg_name);
+      temp_arg.type_qualifier = queryArgTypeQualifier(kernels[i], arg_index);
+
       if (is_spirv) {
+        // The parser supplies the ABI classification. Reflect names and type
+        // qualifiers from the executable because SPIR-V decorations and the
+        // compiler's OpenCL argument metadata can differ.
         updateKernelArgMDFromSPIRV(temp_arg,
                                    KernelInfoMap[kernel_name]->ArgTypeInfo[arg_index]);
         continue;
@@ -1925,26 +1933,11 @@ int SharedCLContext::buildOrLinkProgram(
       if (!HaveAddressQualifier)
         temp_arg.address_qualifier = 0;
 
-      temp_arg.type_qualifier =
-          kernels[i].getArgInfo<CL_KERNEL_ARG_TYPE_QUALIFIER>(arg_index,
-                                                              &ArgErr);
-      if (ArgErr != CL_SUCCESS)
-        temp_arg.type_qualifier = POCL_REMOTE_TYPE_QUALIFIER_UNAVAILABLE;
-
       std::string arg_typename =
           kernels[i].getArgInfo<CL_KERNEL_ARG_TYPE_NAME>(arg_index, &ArgErr);
       bool HaveArgType = (ArgErr == CL_SUCCESS && !arg_typename.empty());
-      if (HaveArgType) {
-        std::strncpy(temp_arg.type_name, arg_typename.c_str(),
-                     MAX_PACKED_STRING_LEN);
-      }
-
-      std::string arg_name =
-          kernels[i].getArgInfo<CL_KERNEL_ARG_NAME>(arg_index, &ArgErr);
-      bool HaveArgName = (ArgErr == CL_SUCCESS && !arg_name.empty());
-      if (HaveArgName) {
-        std::strncpy(temp_arg.name, arg_name.c_str(), MAX_PACKED_STRING_LEN);
-      }
+      if (HaveArgType)
+        storePackedArgString(temp_arg.type_name, arg_typename);
 
       // TODO this is hackish, but what else can we do here
       temp_arg.type = PoclRemoteArgType::POD;
