@@ -55,7 +55,12 @@ create_device_kernels (cl_program program, cl_kernel kernel)
         continue;
       status = device->ops->create_kernel (device, program, kernel, slot);
       if (status != CL_SUCCESS)
-        break;
+        {
+          POCL_MSG_ERR ("Device %s failed to create kernel %s (%d)\n",
+                        device->short_name, kernel->name, status);
+          status = CL_OUT_OF_RESOURCES;
+          break;
+        }
       created[count++] = slot;
     }
   if (status != CL_SUCCESS)
