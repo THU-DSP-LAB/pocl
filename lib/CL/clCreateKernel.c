@@ -37,15 +37,38 @@
 #include "pocl_util.h"
 #include "utlist.h"
 
-static void
-release_created_slots (cl_program program, cl_kernel kernel, size_t count)
+static cl_int
+create_device_kernels (cl_program program, cl_kernel kernel)
 {
-  for (size_t slot = 0; slot < count; ++slot)
+  cl_uint *created = malloc (program->num_devices * sizeof (*created));
+  if (!created)
+    return CL_OUT_OF_HOST_MEMORY;
+  cl_uint count = 0;
+  cl_int status = CL_SUCCESS;
+
+  POCL_LOCK_OBJ (program);
+  for (cl_uint slot = 0; slot < program->num_devices; ++slot)
     {
       cl_device_id device = program->devices[slot];
-      if (kernel->data[slot] && device->ops->free_kernel)
-        device->ops->free_kernel (device, program, kernel, slot);
+      if (!pocl_program_device_executable (program, slot)
+          || !device->ops->create_kernel || !*device->available)
+        continue;
+      status = device->ops->create_kernel (device, program, kernel, slot);
+      if (status != CL_SUCCESS)
+        break;
+      created[count++] = slot;
     }
+  if (status != CL_SUCCESS)
+    while (count)
+      {
+        cl_uint slot = created[--count];
+        cl_device_id device = program->devices[slot];
+        if (device->ops->free_kernel)
+          device->ops->free_kernel (device, program, kernel, slot);
+      }
+  POCL_UNLOCK_OBJ (program);
+  free (created);
+  return status;
 }
 
 CL_API_ENTRY cl_kernel CL_API_CALL
@@ -121,24 +144,10 @@ POname(clCreateKernel)(cl_program program,
       assert (offset == kernel->meta->total_argument_storage_size);
     }
 
-  for (i = 0; i < program->num_devices; ++i)
-    {
-      if (!pocl_program_device_executable (program, i))
-        continue;
-      cl_device_id device = program->devices[i];
-      if (device->ops->create_kernel && *(device->available) == CL_TRUE)
-        {
-          POCL_LOCK_OBJ (program);
-          int r = device->ops->create_kernel (device, program, kernel, i);
-          if (r != CL_SUCCESS)
-            release_created_slots (program, kernel, i);
-          POCL_UNLOCK_OBJ (program);
-          POCL_GOTO_ERROR_ON ((r != CL_SUCCESS), CL_OUT_OF_RESOURCES,
-                              "could not create device-specific data "
-                              "for kernel %s\n",
-                              kernel->name);
-        }
-    }
+  errcode = create_device_kernels (program, kernel);
+  POCL_GOTO_ERROR_ON (errcode != CL_SUCCESS, errcode,
+                      "could not create device-specific data for kernel %s\n",
+                      kernel->name);
 
   TP_CREATE_KERNEL (kernel->context->id, kernel->id, kernel->name);
 
