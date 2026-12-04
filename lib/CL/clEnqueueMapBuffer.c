@@ -48,6 +48,8 @@ pocl_enqueue_map_buffer(cl_command_queue command_queue,
   cl_int errcode = CL_SUCCESS;
   cl_device_id device = NULL;
   mem_mapping_t *mapping_info = NULL;
+  void *mapped_address = NULL;
+  cl_mem_flags buffer_flags = 0;
   unsigned i;
   _cl_command_node *cmd = NULL;
   cl_event completion;
@@ -62,6 +64,7 @@ pocl_enqueue_map_buffer(cl_command_queue command_queue,
                         CL_DEVICE_NOT_AVAILABLE);
 
   POCL_GOTO_ERROR_COND ((!IS_CL_OBJECT_VALID (buffer)), CL_INVALID_MEM_OBJECT);
+  buffer_flags = buffer->flags;
 
   POCL_GOTO_ON_SUB_MISALIGN (buffer, command_queue);
 
@@ -158,13 +161,9 @@ pocl_enqueue_map_buffer(cl_command_queue command_queue,
   POCL_MSG_PRINT_MEMORY ("Buffer %p New Mapping: host_ptr %p offset %zu\n",
                          buffer, mapping_info->host_ptr, mapping_info->offset);
 
-  void *mapped_address = mapping_info->host_ptr;
+  mapped_address = mapping_info->host_ptr;
   errcode = pocl_enqueue_command_with_wait (cmd, blocking_map, event);
-
-  if (errcode_ret)
-    *errcode_ret = errcode;
-
-  return errcode == CL_SUCCESS ? mapped_address : NULL;
+  goto FINISH;
 
 ERROR:
   if (must_release)
@@ -181,10 +180,17 @@ ERROR:
     }
   POCL_MEM_FREE (mapping_info);
   pocl_discard_alias_migrations (usage);
+
+FINISH:
+  /* Host-pointer buffers cannot report CL_MAP_FAILURE. */
+  if (errcode == CL_FAILED
+      || (errcode == CL_MAP_FAILURE
+          && (buffer_flags & (CL_MEM_USE_HOST_PTR | CL_MEM_ALLOC_HOST_PTR))))
+    errcode = CL_OUT_OF_RESOURCES;
   if (errcode_ret)
     *errcode_ret = errcode;
 
-  return NULL;
+  return errcode == CL_SUCCESS ? mapped_address : NULL;
 }
 CL_API_ENTRY void * CL_API_CALL
 POname(clEnqueueMapBuffer)(cl_command_queue command_queue,

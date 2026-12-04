@@ -2143,11 +2143,7 @@ pocl_enqueue_command_with_wait (_cl_command_node *node, cl_bool blocking,
   if (status < CL_COMPLETE && event->failed_dependency)
     status = CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST;
   else if (status == CL_FAILED)
-    {
-      /* The backend's generic failure is not an OpenCL API error code. */
-      status = event->command_type == CL_COMMAND_MAP_BUFFER ? CL_MAP_FAILURE
-                                                           : CL_OUT_OF_RESOURCES;
-    }
+    status = CL_OUT_OF_RESOURCES;
   POCL_UNLOCK_OBJ (event);
   POCL_DESTROY_COND (wait.condition);
 
