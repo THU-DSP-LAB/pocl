@@ -231,10 +231,16 @@ typedef struct
 /* For clEnqueueNativeKernel(). */
 typedef struct
 {
+  cl_mem buffer;
+  size_t arg_offset;
+} pocl_native_buffer_binding;
+
+typedef struct
+{
   void *args;
-  size_t cb_args;
-  /* The argument buffers are stored in _cl_command's migr_info list. */
-  void **arg_locs;
+  /* The command's migration info retains the buffers in these bindings. */
+  cl_uint num_bindings;
+  pocl_native_buffer_binding *bindings;
   void(CL_CALLBACK *user_func) (void *);
 } _cl_command_native;
 

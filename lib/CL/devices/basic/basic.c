@@ -450,24 +450,18 @@ pocl_basic_run (void *data, _cl_command_node *cmd)
 void
 pocl_basic_run_native (void *data, _cl_command_node *cmd)
 {
-  cl_event ev = cmd->sync.event.event;
-  cl_device_id dev = cmd->device;
-  size_t i = 0;
-  pocl_buffer_migration_info *mig = NULL;
-  LL_FOREACH (cmd->migr_infos, mig)
-  {
-    void *arg_loc = cmd->command.native.arg_locs[i];
-    void *buf_addr = mig->buffer->device_ptrs[dev->global_mem_id].mem_ptr;
-    if (dev->address_bits == 32)
-      *((uint32_t *)arg_loc) = (uint32_t)(((uintptr_t)buf_addr) & 0xFFFFFFFF);
-    else
-      *((uint64_t *)arg_loc) = (uint64_t)(uintptr_t)buf_addr;
-    ++i;
+  const _cl_command_native *native = &cmd->command.native;
+  for (cl_uint i = 0; i < native->num_bindings; ++i)
+    {
+      const pocl_native_buffer_binding *binding = &native->bindings[i];
+      /* Sub-buffer device pointers already include the backing offset. */
+      void *address
+          = binding->buffer->device_ptrs[cmd->device->global_mem_id].mem_ptr;
+      memcpy ((char *)native->args + binding->arg_offset, &address,
+              sizeof (address));
     }
 
-  cmd->command.native.user_func(cmd->command.native.args);
-
-  POCL_MEM_FREE (cmd->command.native.arg_locs);
+  native->user_func (native->args);
 }
 
 cl_int

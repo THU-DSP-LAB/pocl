@@ -1852,6 +1852,7 @@ static void pocl_free_event_node (_cl_command_node *node, cl_int status)
       break;
 
     case CL_COMMAND_NATIVE_KERNEL:
+      POCL_MEM_FREE (node->command.native.bindings);
       POCL_MEM_FREE (node->command.native.args);
       break;
 

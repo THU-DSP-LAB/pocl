@@ -90,6 +90,21 @@ add_test_pocl(NAME "runtime/clGetDeviceInfo" COMMAND "test_clGetDeviceInfo" WORK
 
 add_test(NAME "runtime/clEnqueueNativeKernel" COMMAND "test_clEnqueueNativeKernel")
 
+if(ENABLE_HOST_CPU_DEVICES)
+  add_executable(test_native_kernel_bindings test_native_kernel_bindings.c)
+  set_target_properties(test_native_kernel_bindings PROPERTIES C_STANDARD 11
+                        C_STANDARD_REQUIRED ON)
+  target_link_libraries(test_native_kernel_bindings ${POCLU_LINK_OPTIONS} ${PTHREAD_LIBRARY})
+  add_symlink_to_built_opencl_dynlib(test_native_kernel_bindings)
+  foreach(CPU_DEVICE cpu cpu-minimal)
+    add_test(NAME "runtime/native_kernel_bindings/${CPU_DEVICE}"
+             COMMAND test_native_kernel_bindings)
+    set_tests_properties("runtime/native_kernel_bindings/${CPU_DEVICE}"
+      PROPERTIES ENVIRONMENT "POCL_DEVICES=${CPU_DEVICE}"
+                 LABELS cpu TIMEOUT 30)
+  endforeach()
+endif()
+
 add_test_pocl(NAME "runtime/clGetEventInfo" COMMAND "test_clGetEventInfo" WORKITEM_HANDLER "loopvec")
 
 add_test_pocl(NAME "runtime/clCreateProgramWithBinary" COMMAND "test_clCreateProgramWithBinary" WORKITEM_HANDLER "loopvec")
