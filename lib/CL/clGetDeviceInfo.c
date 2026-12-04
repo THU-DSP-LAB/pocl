@@ -384,7 +384,7 @@ POname(clGetDeviceInfo)(cl_device_id   device,
   case CL_DEVICE_GENERIC_ADDRESS_SPACE_SUPPORT:
     POCL_RETURN_GETINFO (cl_bool, device->generic_as_support);
   case CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES:
-    POCL_RETURN_GETINFO (cl_uint, 0);
+    POCL_RETURN_GETINFO (cl_device_device_enqueue_capabilities, 0);
   case CL_DEVICE_PIPE_SUPPORT:
     POCL_RETURN_GETINFO (cl_bool, device->pipe_support);
   case CL_DEVICE_PREFERRED_WORK_GROUP_SIZE_MULTIPLE:

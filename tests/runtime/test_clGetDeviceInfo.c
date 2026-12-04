@@ -23,6 +23,34 @@ check_fp16_query_consistency (cl_device_id device)
   return CL_SUCCESS;
 }
 
+#if CL_VERSION_3_0
+static int
+check_device_enqueue_query (cl_device_id device)
+{
+  const cl_device_device_enqueue_capabilities known_capabilities
+      = CL_DEVICE_QUEUE_SUPPORTED | CL_DEVICE_QUEUE_REPLACEABLE_DEFAULT;
+  cl_device_device_enqueue_capabilities capabilities
+      = ~(cl_device_device_enqueue_capabilities)0;
+  size_t size = 0;
+  cl_int err = clGetDeviceInfo (device, CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES,
+                               0, NULL, &size);
+  CHECK_OPENCL_ERROR_IN ("clGetDeviceInfo(CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES)");
+  TEST_ASSERT (size == sizeof (capabilities));
+
+  size = 0;
+  err = clGetDeviceInfo (device, CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES,
+                         sizeof (capabilities), &capabilities, &size);
+  CHECK_OPENCL_ERROR_IN ("clGetDeviceInfo(CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES)");
+  TEST_ASSERT (size == sizeof (capabilities));
+  TEST_ASSERT ((capabilities & ~known_capabilities) == 0);
+
+  err = clGetDeviceInfo (device, CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES,
+                         sizeof (capabilities) - 1, &capabilities, NULL);
+  TEST_ASSERT (err == CL_INVALID_VALUE);
+  return CL_SUCCESS;
+}
+#endif
+
 int
 main(void)
 {
@@ -76,6 +104,7 @@ main(void)
       CHECK_OPENCL_ERROR_IN ("clGetDeviceInfo");
       if (strncmp (device_version, "OpenCL 3.0", 9) == 0)
         {
+          TEST_ASSERT (check_device_enqueue_query (devices[j]) == CL_SUCCESS);
 
           /* OpenCL 3.0 queries */
           cl_device_atomic_capabilities atomic_memory_capability;
