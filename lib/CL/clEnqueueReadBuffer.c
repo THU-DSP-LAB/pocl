@@ -137,6 +137,7 @@ POname (clEnqueueReadBuffer) (cl_command_queue command_queue,
 {
   cl_int errcode;
   _cl_command_node *cmd = NULL;
+  cl_event completion;
 
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (command_queue)),
                           CL_INVALID_COMMAND_QUEUE);
@@ -146,15 +147,12 @@ POname (clEnqueueReadBuffer) (cl_command_queue command_queue,
 
   errcode = pocl_read_buffer_common (NULL, command_queue, buffer, offset, size,
                                      ptr, num_events_in_wait_list,
-                                     event_wait_list, event, NULL, NULL, &cmd);
+                                     event_wait_list,
+                                     blocking_read ? &completion : event,
+                                     NULL, NULL, &cmd);
   if (errcode != CL_SUCCESS)
     return errcode;
 
-  pocl_command_enqueue (command_queue, cmd);
-
-  if (blocking_read)
-    POname(clFinish) (command_queue);
-
-  return CL_SUCCESS;
+  return pocl_enqueue_command_with_wait (cmd, blocking_read, event);
 }
 POsym(clEnqueueReadBuffer)

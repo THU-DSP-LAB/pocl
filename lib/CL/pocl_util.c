@@ -309,6 +309,7 @@ pocl_create_event (cl_event *event,
   /* Events may be recycled from the mem-manager free list without a memset,
      so explicitly clear this flag here. */
   (*event)->failed_dependency = 0;
+  (*event)->blocking_wait = NULL;
   (*event)->replay_profile = NULL;
 
   if (command_type == CL_COMMAND_USER)
@@ -1857,7 +1858,8 @@ static void pocl_free_event_node (_cl_command_node *node, cl_int status)
       break;
 
     case CL_COMMAND_MAP_BUFFER:
-      if (!node->command.map.buffer->mem_host_ptr_is_svm)
+      if (!node->command.map.blocking
+          && !node->command.map.buffer->mem_host_ptr_is_svm)
         break;
       POCL_FALLTHROUGH;
     case CL_COMMAND_MAP_IMAGE:
@@ -2089,6 +2091,68 @@ pocl_run_finished_event_notifications (
   POCL_UNLOCK_OBJ (state->queue);
 }
 
+struct pocl_blocking_command_wait
+{
+  pocl_cond_t condition;
+  cl_bool done;
+};
+
+static void
+pocl_notify_blocking_wait (cl_event event)
+{
+  if (POCL_ATOMIC_LOAD (event->blocking_wait) == NULL)
+    return;
+  POCL_LOCK_OBJ (event);
+  struct pocl_blocking_command_wait *wait = event->blocking_wait;
+  wait->done = CL_TRUE;
+  POCL_SIGNAL_COND (wait->condition);
+  POCL_UNLOCK_OBJ (event);
+}
+
+cl_int
+pocl_enqueue_command_with_wait (_cl_command_node *node, cl_bool blocking,
+                                cl_event *destination)
+{
+  cl_event event = node->sync.event.event;
+  cl_command_queue queue = event->queue;
+  if (!blocking)
+    {
+      pocl_command_enqueue (queue, node);
+      return CL_SUCCESS;
+    }
+
+  struct pocl_blocking_command_wait wait;
+  POCL_INIT_COND (wait.condition);
+  wait.done = CL_FALSE;
+  POCL_ATOMIC_STORE (event->blocking_wait, &wait);
+  pocl_command_enqueue (queue, node);
+
+  /* Drive backends with an explicit event wait as clWaitForEvents does. The
+   * common notification handles backends that have no per-event wait hook. */
+  cl_device_id device = queue->device;
+  if (device->ops->flush != NULL)
+    device->ops->flush (device, queue);
+  if (device->ops->wait_event != NULL)
+    device->ops->wait_event (device, event);
+
+  POCL_LOCK_OBJ (event);
+  while (!wait.done)
+    POCL_WAIT_COND (wait.condition, event->pocl_lock);
+  POCL_ATOMIC_STORE (event->blocking_wait, NULL);
+  cl_int status = event->status;
+  if (status < CL_COMPLETE
+      && (event->failed_dependency || status == CL_FAILED))
+    status = CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST;
+  POCL_UNLOCK_OBJ (event);
+  POCL_DESTROY_COND (wait.condition);
+
+  if (status == CL_SUCCESS && destination != NULL)
+    *destination = event;
+  else
+    POname (clReleaseEvent) (event);
+  return status;
+}
+
 /* Status can be complete or failed (<0). */
 void
 pocl_update_event_finished (cl_int status, const char *func, unsigned line,
@@ -2102,6 +2166,7 @@ pocl_update_event_finished (cl_int status, const char *func, unsigned line,
     return;
 
   pocl_cleanup_finished_command (event, &state);
+  pocl_notify_blocking_wait (event);
   state.ops->broadcast (event);
   pocl_publish_semaphore_wakeups (state.semaphore_wakeups);
 

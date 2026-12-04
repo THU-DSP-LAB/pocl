@@ -90,6 +90,31 @@ add_test_pocl(NAME "runtime/clGetDeviceInfo" COMMAND "test_clGetDeviceInfo" WORK
 
 add_test(NAME "runtime/clEnqueueNativeKernel" COMMAND "test_clEnqueueNativeKernel")
 
+if(ENABLE_HOST_CPU_DEVICES OR (ENABLE_CUDA AND GPIDL_CUDA_FUNCTIONAL_MODEL))
+  add_executable(test_blocking_buffer_events test_blocking_buffer_events.c)
+  set_target_properties(test_blocking_buffer_events PROPERTIES C_STANDARD 11
+                        C_STANDARD_REQUIRED ON)
+  target_link_libraries(test_blocking_buffer_events PRIVATE
+    ${POCLU_LINK_OPTIONS} ${PTHREAD_LIBRARY})
+  add_symlink_to_built_opencl_dynlib(test_blocking_buffer_events)
+  set(blocking_test_devices)
+  if(ENABLE_HOST_CPU_DEVICES)
+    list(APPEND blocking_test_devices cpu cpu-minimal)
+  endif()
+  if(ENABLE_CUDA AND GPIDL_CUDA_FUNCTIONAL_MODEL)
+    list(APPEND blocking_test_devices cuda)
+  endif()
+  foreach(device IN LISTS blocking_test_devices)
+    foreach(ordering IN ITEMS in-order out-of-order)
+      add_test(NAME "runtime/blocking_buffer_events/${device}/${ordering}"
+               COMMAND test_blocking_buffer_events ${ordering})
+      set_tests_properties("runtime/blocking_buffer_events/${device}/${ordering}"
+        PROPERTIES ENVIRONMENT "POCL_DEVICES=${device};POCL_CUDA_DISABLE_QUEUE_THREADS=0"
+                   TIMEOUT 30)
+    endforeach()
+  endforeach()
+endif()
+
 if(ENABLE_HOST_CPU_DEVICES)
   add_executable(test_native_kernel_bindings test_native_kernel_bindings.c)
   set_target_properties(test_native_kernel_bindings PROPERTIES C_STANDARD 11

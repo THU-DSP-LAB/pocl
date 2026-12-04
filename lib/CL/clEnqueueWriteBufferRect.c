@@ -179,6 +179,7 @@ POname (clEnqueueWriteBufferRect) (cl_command_queue command_queue,
 {
   cl_int errcode;
   _cl_command_node *cmd = NULL;
+  cl_event completion;
 
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (command_queue)),
                           CL_INVALID_COMMAND_QUEUE);
@@ -186,15 +187,11 @@ POname (clEnqueueWriteBufferRect) (cl_command_queue command_queue,
   errcode = pocl_write_buffer_rect_common (
       NULL, command_queue, buffer, buffer_origin, host_origin, region,
       buffer_row_pitch, buffer_slice_pitch, host_row_pitch, host_slice_pitch,
-      ptr, num_events_in_wait_list, event_wait_list, event, NULL, NULL, &cmd);
+      ptr, num_events_in_wait_list, event_wait_list,
+      blocking_write ? &completion : event, NULL, NULL, &cmd);
   if (errcode != CL_SUCCESS)
     return errcode;
 
-  pocl_command_enqueue (command_queue, cmd);
-
-  if (blocking_write)
-    POname (clFinish) (command_queue);
-
-  return CL_SUCCESS;
+  return pocl_enqueue_command_with_wait (cmd, blocking_write, event);
 }
 POsym(clEnqueueWriteBufferRect)

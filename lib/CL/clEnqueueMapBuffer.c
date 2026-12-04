@@ -50,6 +50,7 @@ pocl_enqueue_map_buffer(cl_command_queue command_queue,
   mem_mapping_t *mapping_info = NULL;
   unsigned i;
   _cl_command_node *cmd = NULL;
+  cl_event completion;
   pocl_buffer_migration_info *usage = NULL;
   /* need to release the memobject before returning? */
   int must_release = 0;
@@ -118,7 +119,7 @@ pocl_enqueue_map_buffer(cl_command_queue command_queue,
   POCL_RETAIN_OBJECT_UNLOCKED (buffer);
   must_release = 1;
 
-  mapping_info->map_pending = buffer->mem_host_ptr_is_svm;
+  mapping_info->map_pending = blocking_map || buffer->mem_host_ptr_is_svm;
 
   /* Because cl_mems are per-context, PoCL delays allocation of
    * cl_mem backing memory until it knows which device will need it,
@@ -145,29 +146,25 @@ pocl_enqueue_map_buffer(cl_command_queue command_queue,
   errcode = pocl_append_buffer_usage (&usage, buffer, rdonly);
   if (errcode == CL_SUCCESS)
     errcode = pocl_create_map_buffer_command (
-        &cmd, command_queue, event_type, event, num_events_in_wait_list,
-        event_wait_list, usage);
+        &cmd, command_queue, event_type, blocking_map ? &completion : event,
+        num_events_in_wait_list, event_wait_list, usage);
   if (errcode != CL_SUCCESS)
     goto ERROR;
 
   cmd->command.map.mapping = mapping_info;
   cmd->command.map.buffer = buffer;
+  cmd->command.map.blocking = blocking_map;
 
   POCL_MSG_PRINT_MEMORY ("Buffer %p New Mapping: host_ptr %p offset %zu\n",
                          buffer, mapping_info->host_ptr, mapping_info->offset);
 
   void *mapped_address = mapping_info->host_ptr;
-  pocl_command_enqueue (command_queue, cmd);
-
-  if (blocking_map)
-    {
-      POname (clFinish) (command_queue);
-    }
+  errcode = pocl_enqueue_command_with_wait (cmd, blocking_map, event);
 
   if (errcode_ret)
-    *errcode_ret = CL_SUCCESS;
+    *errcode_ret = errcode;
 
-  return mapped_address;
+  return errcode == CL_SUCCESS ? mapped_address : NULL;
 
 ERROR:
   if (must_release)

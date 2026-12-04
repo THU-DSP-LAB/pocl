@@ -323,6 +323,7 @@ typedef struct
 {
   mem_mapping_t *mapping;
   cl_mem buffer;
+  cl_bool blocking;
 } _cl_command_map;
 
 /* For clEnqueueUnMapMemObject(). */

@@ -2277,6 +2277,9 @@ struct _cl_event {
   /* The execution status of the command this event is monitoring. */
   cl_int status;
 
+  /* Private completion notification for an in-progress blocking enqueue. */
+  struct pocl_blocking_command_wait *blocking_wait;
+
   /* Set to 1 when one of this command's wait-list dependencies has failed
    * (finished with a negative status) and therefore this command must not run
    * but must instead be terminated with the error cascade (OpenCL spec: a

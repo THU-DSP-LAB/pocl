@@ -169,6 +169,9 @@ cl_int pocl_create_command_migrate (
 
 void pocl_command_enqueue (cl_command_queue command_queue,
                           _cl_command_node *node);
+/* Blocking callers supply a private event output when creating the command. */
+cl_int pocl_enqueue_command_with_wait (_cl_command_node *node, cl_bool blocking,
+                                      cl_event *destination);
 
 POCL_EXPORT
 int pocl_alloc_or_retain_mem_host_ptr (cl_mem mem);

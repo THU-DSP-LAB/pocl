@@ -587,11 +587,23 @@ pocl_basic_notify (cl_device_id device, cl_event event, cl_event finished)
   pocl_basic_data_t *d = (pocl_basic_data_t *)device->data;
   _cl_command_node * volatile node = event->command;
 
-  /* Fail the command if the notifier finished failed, or if any wait-list
-   * dependency has already failed (recorded on the event). In either case the
-   * command MUST NOT execute, so there is no point checking readiness first. */
-  if (finished->status < CL_COMPLETE || event->failed_dependency)
+  /* Before submit, broadcast records a dependency failure for submit
+   * to handle after the command enters the queue. */
+  if (node->state != POCL_COMMAND_READY)
     {
+      POCL_MSG_PRINT_EVENTS (
+        "basic: command related to the notified event %" PRIu64 " not ready\n",
+        event->id);
+      return;
+    }
+
+  if (finished != NULL && event->status == CL_QUEUED
+      && (finished->status < CL_COMPLETE || event->failed_dependency))
+    {
+      node->state = POCL_COMMAND_FAILED;
+      POCL_LOCK (d->cq_lock);
+      CDL_DELETE (d->command_list, node);
+      POCL_UNLOCK (d->cq_lock);
       /* Unlock the finished event in order to prevent a lock order violation
        * with the command queue that will be locked during
        * pocl_update_event_failed.
@@ -602,14 +614,6 @@ pocl_basic_notify (cl_device_id device, cl_event event, cl_event finished)
        * the finished/notifier and event/wait events.
        */
       pocl_lock_events_inorder (finished, event);
-      return;
-    }
-
-  if (node->state != POCL_COMMAND_READY)
-    {
-      POCL_MSG_PRINT_EVENTS (
-        "basic: command related to the notified event %" PRIu64 " not ready\n",
-        event->id);
       return;
     }
 
