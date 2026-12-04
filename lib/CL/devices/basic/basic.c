@@ -515,9 +515,21 @@ basic_command_scheduler (pocl_basic_data_t *d)
 void
 pocl_basic_submit (_cl_command_node *node, cl_command_queue cq)
 {
+  cl_event event = node->sync.event.event;
+
+  /* Claim the failed command before dropping the event lock. A concurrent
+   * dependency notification may otherwise try to retire it again. */
+  if (event->failed_dependency)
+    {
+      node->state = POCL_COMMAND_FAILED;
+      POCL_UNLOCK_OBJ (event);
+      POCL_UPDATE_EVENT_FAILED (CL_FAILED, event);
+      return;
+    }
+
   pocl_basic_data_t *d = node->device->data;
 
-  if (node != NULL && node->type == CL_COMMAND_NDRANGE_KERNEL)
+  if (node->type == CL_COMMAND_NDRANGE_KERNEL)
     {
       cl_kernel kernel = node->command.run.kernel;
       cl_program program = kernel->program;
@@ -527,9 +539,10 @@ pocl_basic_submit (_cl_command_node *node, cl_command_queue cq)
             = pocl_check_kernel_dlhandle_cache (node, CL_TRUE, CL_TRUE);
           if (handle == NULL)
             {
-              pocl_update_event_running_unlocked (node->sync.event.event);
-              POCL_UNLOCK_OBJ (node->sync.event.event);
-              POCL_UPDATE_EVENT_FAILED (CL_FAILED, node->sync.event.event);
+              node->state = POCL_COMMAND_FAILED;
+              pocl_update_event_running_unlocked (event);
+              POCL_UNLOCK_OBJ (event);
+              POCL_UPDATE_EVENT_FAILED (CL_FAILED, event);
               return;
             }
           node->command.run.device_data = handle;
@@ -538,22 +551,10 @@ pocl_basic_submit (_cl_command_node *node, cl_command_queue cq)
 
   node->state = POCL_COMMAND_READY;
 
-  /* If a wait-list dependency has failed, this command must not run: fail it via
-   * the error cascade. There is no point waiting for it to become otherwise
-   * ready first. pocl_update_event_failed takes the cq + event locks itself, so
-   * unlock the event we hold and return without unlocking again. */
-  if (node->sync.event.event->failed_dependency)
-    {
-      POCL_UNLOCK_OBJ (node->sync.event.event);
-      pocl_update_event_failed (CL_FAILED, NULL, 0, node->sync.event.event,
-                                NULL);
-      return;
-    }
-
   POCL_LOCK (d->cq_lock);
   pocl_command_push(node, &d->ready_list, &d->command_list);
 
-  POCL_UNLOCK_OBJ (node->sync.event.event);
+  POCL_UNLOCK_OBJ (event);
   basic_command_scheduler (d);
   POCL_UNLOCK (d->cq_lock);
 
@@ -600,6 +601,7 @@ pocl_basic_notify (cl_device_id device, cl_event event, cl_event finished)
   if (finished != NULL && event->status == CL_QUEUED
       && (finished->status < CL_COMPLETE || event->failed_dependency))
     {
+      /* READY and QUEUED together mean submit installed the pending node. */
       node->state = POCL_COMMAND_FAILED;
       POCL_LOCK (d->cq_lock);
       CDL_DELETE (d->command_list, node);

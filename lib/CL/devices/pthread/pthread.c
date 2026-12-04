@@ -215,24 +215,25 @@ pocl_pthread_run (void *data, _cl_command_node *cmd)
 void
 pocl_pthread_submit (_cl_command_node *node, cl_command_queue cq)
 {
-  node->state = POCL_COMMAND_READY;
-  /* If a wait-list dependency has failed, this command must not run: fail it via
-   * the error cascade. There is no point waiting for it to become otherwise
-   * ready first. pocl_update_event_failed takes the cq + event locks itself, so
-   * unlock the event we hold and return without unlocking again. */
-  if (node->sync.event.event->failed_dependency)
+  cl_event event = node->sync.event.event;
+
+  /* Claim the failed command before dropping the event lock. A concurrent
+   * dependency notification may otherwise try to retire it again. */
+  if (event->failed_dependency)
     {
-      POCL_UNLOCK_OBJ (node->sync.event.event);
-      pocl_update_event_failed (CL_FAILED, NULL, 0, node->sync.event.event,
-                                NULL);
+      node->state = POCL_COMMAND_FAILED;
+      POCL_UNLOCK_OBJ (event);
+      POCL_UPDATE_EVENT_FAILED (CL_FAILED, event);
       return;
     }
-  if (pocl_command_is_ready (node->sync.event.event))
+
+  node->state = POCL_COMMAND_READY;
+  if (pocl_command_is_ready (event))
     {
-      pocl_update_event_submitted (node->sync.event.event);
+      pocl_update_event_submitted (event);
       pthread_scheduler_push_command (node);
     }
-  POCL_UNLOCK_OBJ (node->sync.event.event);
+  POCL_UNLOCK_OBJ (event);
   return;
 }
 

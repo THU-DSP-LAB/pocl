@@ -24,6 +24,7 @@ enum
   MAP_BYTES = 7,
   PARKED_VALUE = 0x83,
   GUARD_VALUE = 0xe1,
+  MAP_GATE_COUNT = 2,
 };
 
 static const size_t buffer_origin[] = { 2, 1, 0 };
@@ -40,11 +41,18 @@ typedef enum
   OPERATION_COUNT,
 } operation;
 
+enum
+{
+  TEST_BUFFER_COUNT = 1 + 3 * OPERATION_COUNT + MAP_GATE_COUNT + 1,
+};
+
 typedef struct
 {
   cl_context context;
   cl_command_queue queue;
   cl_event pending;
+  cl_mem buffers[TEST_BUFFER_COUNT];
+  size_t buffer_count;
   int unordered;
 } test_env;
 
@@ -60,11 +68,18 @@ typedef struct
 typedef struct
 {
   transfer op;
+  cl_event gates[MAP_GATE_COUNT];
   cl_int status;
   cl_event event;
   void *mapping;
   atomic_int finished;
 } map_call;
+
+typedef struct
+{
+  cl_event event;
+  atomic_int start;
+} gate_update;
 
 static const cl_command_type command_types[] = {
   CL_COMMAND_READ_BUFFER,      CL_COMMAND_WRITE_BUFFER,
@@ -127,12 +142,14 @@ check_event (cl_event event, operation type)
 }
 
 static cl_mem
-make_buffer (cl_context context, void *data)
+make_buffer (test_env *env, void *data)
 {
   cl_int status;
-  const cl_mem buffer = clCreateBuffer (context, CL_MEM_COPY_HOST_PTR,
+  const cl_mem buffer = clCreateBuffer (env->context, CL_MEM_COPY_HOST_PTR,
                                         BUFFER_BYTES, data, &status);
   CHECK_CL (status);
+  TEST_ASSERT (env->buffer_count < TEST_BUFFER_COUNT);
+  env->buffers[env->buffer_count++] = buffer;
   return buffer;
 }
 
@@ -186,7 +203,7 @@ map_count (cl_mem buffer)
 }
 
 static void
-check_transfer (const test_env *env, operation type, int want_event)
+check_transfer (test_env *env, operation type, int want_event)
 {
   unsigned char initial[BUFFER_BYTES];
   unsigned char host[BUFFER_BYTES];
@@ -198,7 +215,7 @@ check_transfer (const test_env *env, operation type, int want_event)
   else
     memset (host, GUARD_VALUE, sizeof (host));
 
-  const cl_mem buffer = make_buffer (env->context, initial);
+  const cl_mem buffer = make_buffer (env, initial);
   const transfer op = { env->queue, buffer, NULL, host, type };
   void *mapping = NULL;
   cl_event done = NULL;
@@ -224,15 +241,14 @@ check_transfer (const test_env *env, operation type, int want_event)
     }
   if (env->pending)
     TEST_ASSERT (execution_status (env->pending) > CL_COMPLETE);
-  CHECK_CL (clReleaseMemObject (buffer));
 }
 
 static void
-check_failed_transfer (const test_env *env, operation type, cl_event failed)
+check_failed_transfer (test_env *env, operation type, cl_event failed)
 {
   unsigned char initial[BUFFER_BYTES] = { 0 };
   unsigned char host[BUFFER_BYTES] = { 0 };
-  const cl_mem buffer = make_buffer (env->context, initial);
+  const cl_mem buffer = make_buffer (env, initial);
   const transfer op = { env->queue, buffer, failed, host, type };
   cl_event done = NULL;
   void *mapping = NULL;
@@ -250,7 +266,6 @@ check_failed_transfer (const test_env *env, operation type, cl_event failed)
       CHECK_CL (map_status);
       check_map (&op, initial, mapping);
     }
-  CHECK_CL (clReleaseMemObject (buffer));
 }
 
 static cl_event
@@ -263,21 +278,35 @@ new_gate (cl_context context)
 }
 
 static void *
+complete_gate (void *data)
+{
+  const gate_update *update = data;
+  while (!atomic_load (&update->start))
+    sched_yield ();
+  CHECK_CL (clSetUserEventStatus (update->event, CL_COMPLETE));
+  return NULL;
+}
+
+static void *
 wait_on_map (void *data)
 {
   map_call *call = data;
-  call->status = submit_transfer (&call->op, &call->event, &call->mapping);
+  call->mapping = clEnqueueMapBuffer (
+    call->op.queue, call->op.buffer, CL_TRUE, CL_MAP_READ, MAP_OFFSET,
+    MAP_BYTES, MAP_GATE_COUNT, call->gates, &call->event, &call->status);
   atomic_store (&call->finished, 1);
   return NULL;
 }
 
 static void
-check_waiting_map (const test_env *env, cl_int gate_status)
+check_waiting_map (test_env *env, cl_int gate_status)
 {
-  cl_event gate = new_gate (env->context);
   unsigned char expected[BUFFER_BYTES] = { 0 };
-  const cl_mem buffer = make_buffer (env->context, expected);
-  map_call call = { .op = { env->queue, buffer, gate, NULL, MAP } };
+  const cl_mem buffer = make_buffer (env, expected);
+  map_call call = {
+    .op = { env->queue, buffer, NULL, NULL, MAP },
+    .gates = { new_gate (env->context), new_gate (env->context) },
+  };
   pthread_t waiter;
   TEST_ASSERT (pthread_create (&waiter, NULL, wait_on_map, &call) == 0);
   while (map_count (buffer) == 0)
@@ -286,7 +315,22 @@ check_waiting_map (const test_env *env, cl_int gate_status)
       sched_yield ();
     }
   TEST_ASSERT (atomic_load (&call.finished) == 0);
-  CHECK_CL (clSetUserEventStatus (gate, gate_status));
+  if (gate_status == CL_COMPLETE)
+    {
+      CHECK_CL (clSetUserEventStatus (call.gates[0], CL_COMPLETE));
+      TEST_ASSERT (atomic_load (&call.finished) == 0);
+      CHECK_CL (clSetUserEventStatus (call.gates[1], CL_COMPLETE));
+    }
+  else
+    {
+      gate_update update = { .event = call.gates[1] };
+      pthread_t notifier;
+      TEST_ASSERT (pthread_create (&notifier, NULL, complete_gate, &update)
+                   == 0);
+      atomic_store (&update.start, 1);
+      CHECK_CL (clSetUserEventStatus (call.gates[0], gate_status));
+      TEST_ASSERT (pthread_join (notifier, NULL) == 0);
+    }
   TEST_ASSERT (pthread_join (waiter, NULL) == 0);
   if (gate_status == CL_COMPLETE)
     {
@@ -302,8 +346,40 @@ check_waiting_map (const test_env *env, cl_int gate_status)
       TEST_ASSERT (call.event == NULL && call.mapping == NULL);
       TEST_ASSERT (map_count (buffer) == 0);
     }
-  CHECK_CL (clReleaseEvent (gate));
-  CHECK_CL (clReleaseMemObject (buffer));
+  for (size_t i = 0; i < MAP_GATE_COUNT; ++i)
+    CHECK_CL (clReleaseEvent (call.gates[i]));
+}
+
+static void
+check_admission_failure (test_env *env)
+{
+  unsigned char expected[BUFFER_BYTES] = { 0 };
+  const cl_mem buffer = make_buffer (env, expected);
+  const cl_event gates[] = { new_gate (env->context), new_gate (env->context) };
+  CHECK_CL (clSetUserEventStatus (gates[0], CL_OUT_OF_RESOURCES));
+  gate_update update = { .event = gates[1] };
+  pthread_t notifier;
+  TEST_ASSERT (pthread_create (&notifier, NULL, complete_gate, &update) == 0);
+
+  const unsigned char unwanted = PARKED_VALUE;
+  cl_event fill;
+  atomic_store (&update.start, 1);
+  CHECK_CL (clEnqueueFillBuffer (env->queue, buffer, &unwanted,
+                                 sizeof (unwanted), 0, BUFFER_BYTES,
+                                 sizeof (gates) / sizeof (gates[0]), gates,
+                                 &fill));
+  TEST_ASSERT (pthread_join (notifier, NULL) == 0);
+  TEST_ASSERT (clWaitForEvents (1, &fill)
+               == CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST);
+  TEST_ASSERT (execution_status (fill) < CL_COMPLETE);
+  CHECK_CL (clReleaseEvent (fill));
+  CHECK_CL (clReleaseEvent (gates[0]));
+  CHECK_CL (clReleaseEvent (gates[1]));
+
+  unsigned char observed[BUFFER_BYTES];
+  CHECK_CL (clEnqueueReadBuffer (env->queue, buffer, CL_TRUE, 0,
+                                 sizeof (observed), observed, 0, NULL, NULL));
+  TEST_ASSERT (memcmp (observed, expected, sizeof (expected)) == 0);
 }
 
 static test_env
@@ -337,7 +413,7 @@ check_blocking_transfers (test_env env)
   if (env.unordered)
     {
       gate = new_gate (env.context);
-      other = make_buffer (env.context, zeros);
+      other = make_buffer (&env, zeros);
       const unsigned char parked = PARKED_VALUE;
       CHECK_CL (clEnqueueFillBuffer (env.queue, other, &parked,
                                      sizeof (parked), 0, BUFFER_BYTES, 1,
@@ -359,6 +435,7 @@ check_blocking_transfers (test_env env)
 
   check_waiting_map (&env, CL_COMPLETE);
   check_waiting_map (&env, CL_OUT_OF_RESOURCES);
+  check_admission_failure (&env);
 
   if (gate != NULL)
     {
@@ -371,8 +448,10 @@ check_blocking_transfers (test_env env)
         TEST_ASSERT (observed[i] == PARKED_VALUE);
       CHECK_CL (clReleaseEvent (env.pending));
       CHECK_CL (clReleaseEvent (gate));
-      CHECK_CL (clReleaseMemObject (other));
     }
+  CHECK_CL (clFinish (env.queue));
+  for (size_t i = 0; i < env.buffer_count; ++i)
+    CHECK_CL (clReleaseMemObject (env.buffers[i]));
   CHECK_CL (clReleaseCommandQueue (env.queue));
   CHECK_CL (clReleaseContext (env.context));
   printf ("verified %s blocking buffer events and readback\n",
