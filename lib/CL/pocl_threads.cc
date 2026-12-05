@@ -126,21 +126,20 @@ void pocl_mutex_destroy(pocl_lock_t *L) {
 #endif
 }
 
-int
-pocl_try_cond_init (pocl_cond_t *condition)
+pocl_cond_creation
+pocl_try_create_condition (void)
 {
   try
     {
-      *condition = new _pocl_cond_t;
-      return 0;
+      return { new _pocl_cond_t, 0 };
     }
   catch (const std::bad_alloc &)
     {
-      return ENOMEM;
+      return { nullptr, ENOMEM };
     }
   catch (const std::system_error &failure)
     {
-      return failure.code ().value ();
+      return { nullptr, failure.code ().value () };
     }
 }
 

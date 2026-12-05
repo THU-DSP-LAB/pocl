@@ -455,14 +455,6 @@ pocl_retire_command (const pocl_terminal_request request)
 }
 
 
-/* ABI entry used by the existing device update macros. */
-void
-pocl_update_event_finished (cl_int status, const char *func, unsigned line,
-                            cl_event event, const char *msg)
-{
-  pocl_retire_command ((pocl_terminal_request){ event, status, func, line, msg });
-}
-
 void
 pocl_update_event_failed (cl_int status,
                           const char *func,
@@ -472,7 +464,7 @@ pocl_update_event_failed (cl_int status,
 {
   /* Should only be used with error statuses. */
   assert (status < 0);
-  pocl_update_event_finished (status, func, line, event, msg);
+  pocl_retire_command ((pocl_terminal_request){ event, status, func, line, msg });
 }
 
 
@@ -480,5 +472,5 @@ void
 pocl_update_event_complete (const char *func, unsigned line,
                             cl_event event, const char *msg)
 {
-  pocl_update_event_finished (CL_COMPLETE, func, line, event, msg);
+  pocl_retire_command ((pocl_terminal_request){ event, CL_COMPLETE, func, line, msg });
 }

@@ -42,7 +42,13 @@ cl_int
 pocl_finish_autonomous_queue (cl_command_queue queue)
 {
   struct pocl_queue_finish_frontier frontier = { 0 };
-  const int initialized = POCL_TRY_INIT_COND (frontier.wakeup);
+#if defined(ENABLE_LLVM_PLATFORM_SUPPORT) && !defined(BUILDING_POCLD)
+  const pocl_cond_creation created = pocl_try_create_condition ();
+  frontier.wakeup = created.condition;
+  const int initialized = created.error;
+#else
+  const int initialized = pthread_cond_init (&frontier.wakeup, NULL);
+#endif
   if (initialized != 0)
     return initialized == ENOMEM ? CL_OUT_OF_HOST_MEMORY : CL_OUT_OF_RESOURCES;
 

@@ -91,8 +91,6 @@ pocl_create_event (cl_event *event,
   /* Events may be recycled from the mem-manager free list without a memset,
      so explicitly clear this flag here. */
   (*event)->failed_dependency = 0;
-  (*event)->completion_in_progress = CL_FALSE;
-  (*event)->graph_implicit_migration = CL_FALSE;
   (*event)->blocking_wait = NULL;
   (*event)->replay_profile = NULL;
 
@@ -220,7 +218,7 @@ create_event_sync (cl_event notifier_event, cl_event waiting_event,
      We do not create a sync edge (the notifier has already broadcast and won't
      do so again, so the normal broadcast->notify failure path can't fire), and
      we cannot fail the waiting event inline because we hold the command-queue
-     lock here (would deadlock in pocl_update_event_finished). Instead we record
+     lock here (event retirement takes the queue lock). Instead we record
      the broken dependency on the waiting event; the device submit path checks
      this flag and fails the command via the error cascade. */
   if (notifier_event->status < 0)
@@ -288,27 +286,30 @@ pocl_commit_event_sync (cl_event notifier_event, cl_event waiting_event,
 
 
 /* call with brc_event UNLOCKED. */
+/* The caller owns the target event lock and keeps the notifier live. */
+static void
+pocl_remove_wait_edge (cl_event target, cl_event notifier)
+{
+  event_node *edge;
+  LL_FOREACH (target->wait_list, edge)
+    if (edge->event == notifier)
+      {
+        LL_DELETE (target->wait_list, edge);
+        pocl_mem_manager_free_event_node (edge);
+        return;
+      }
+}
+
 void
 pocl_broadcast (cl_event brc_event)
 {
   event_node *target;
-  event_node *tmp;
 
   POCL_LOCK_OBJ (brc_event);
   while ((target = brc_event->notify_list))
     {
       POCL_LOCK_OBJ (target->event);
-
-      /* remove event from wait list */
-      LL_FOREACH (target->event->wait_list, tmp)
-        {
-          if (tmp->event == brc_event)
-            {
-              LL_DELETE (target->event->wait_list, tmp);
-              pocl_mem_manager_free_event_node (tmp);
-              break;
-            }
-        }
+      pocl_remove_wait_edge (target->event, brc_event);
 
       /* If the notifier finished in a failed (negative) status, the target
        * command must NOT run: per the OpenCL spec a command whose wait-list
