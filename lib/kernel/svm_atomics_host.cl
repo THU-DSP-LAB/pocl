@@ -122,10 +122,12 @@ void _CL_OVERLOADABLE QUAL(__pocl_atomic_flag_clear) ( volatile Q atomic_int  *o
 #  define ATOMIC_TYPE atomic_int
 #  define NONATOMIC_TYPE int
 #  define POCL_SIGNED_INTEGER
+#  define POCL_GPIDL_ATOMIC_FLAG_WORD
 #  include "svm_atomics_host.cl"
 #  undef ATOMIC_TYPE
 #  undef NONATOMIC_TYPE
 #  undef POCL_SIGNED_INTEGER
+#  undef POCL_GPIDL_ATOMIC_FLAG_WORD
 
 #  define ATOMIC_TYPE atomic_uint
 #  define NONATOMIC_TYPE uint

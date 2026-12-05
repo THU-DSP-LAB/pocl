@@ -58,6 +58,25 @@ POCL_DEFINE_SCOPED_RMW (__pocl_atomic_fetch_max, __pocl_gpidl_atomic_v1_umax)
 #endif
 #undef POCL_DEFINE_SCOPED_RMW
 
+#ifdef POCL_GPIDL_ATOMIC_FLAG_WORD
+bool _CL_OVERLOADABLE
+QUAL (__pocl_atomic_flag_test_and_set) (volatile Q ATOMIC_TYPE *object,
+                                        memory_order order, memory_scope scope)
+{
+  return __pocl_gpidl_atomic_v1_exchange (
+             object, 1, POCL_ATOMIC_CONTROL (order, memory_order_relaxed, scope))
+         != 0;
+}
+
+void _CL_OVERLOADABLE
+QUAL (__pocl_atomic_flag_clear) (volatile Q ATOMIC_TYPE *object,
+                                 memory_order order, memory_scope scope)
+{
+  __pocl_gpidl_atomic_v1_store (
+      object, 0, POCL_ATOMIC_CONTROL (order, memory_order_relaxed, scope));
+}
+#endif
+
 /* Hardware returns the old value with strong CAS semantics. OpenCL weak CAS
  * permits spurious failure, so the same primitive also implements weak. */
 #define POCL_DEFINE_SCOPED_CAS(KIND)                                          \
