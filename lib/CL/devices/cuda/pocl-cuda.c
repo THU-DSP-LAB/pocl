@@ -200,8 +200,8 @@ typedef struct pocl_cuda_event_data_s
 
 typedef enum
 {
-  CUDA_HOST_ATOMICS_LEGACY = 0,
-  CUDA_HOST_ATOMICS_REGISTERED_V1 = 1
+  CUDA_OPENCL_SVM_ATOMICS_NONE = 0,
+  CUDA_OPENCL_SVM_ATOMICS_V1 = 1
 } pocl_cuda_registered_host_atomics;
 
 typedef struct pocl_cuda_device_data_s
@@ -234,7 +234,6 @@ typedef struct pocl_cuda_device_data_s
 
   /* Owns optional extension names and, for software images, compiler names. */
   char *optional_extensions;
-  char *atomic_compiler_features;
 } pocl_cuda_device_data_t;
 
 extern uint64_t pocl_num_devices;

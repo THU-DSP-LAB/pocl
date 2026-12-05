@@ -5,7 +5,7 @@ pocl_cuda_svm_alloc (cl_device_id dev, cl_svm_mem_flags flags, size_t size)
   const pocl_cuda_device_data_t *data = dev->data;
   if ((flags & CL_MEM_SVM_ATOMICS)
       && (!(dev->svm_caps & CL_DEVICE_SVM_ATOMICS)
-          || data->registered_host_atomics != CUDA_HOST_ATOMICS_REGISTERED_V1))
+          || data->registered_host_atomics != CUDA_OPENCL_SVM_ATOMICS_V1))
     {
       POCL_MSG_ERR ("The CUDA context does not support registered SVM atomics.\n");
       return NULL;

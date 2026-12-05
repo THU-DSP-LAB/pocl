@@ -235,7 +235,6 @@ pocl_cuda_uninit (unsigned j, cl_device_id device)
     }
 
   POCL_MEM_FREE (data->optional_extensions);
-  POCL_MEM_FREE (data->atomic_compiler_features);
   POCL_MEM_FREE (data);
   device->data = NULL;
 

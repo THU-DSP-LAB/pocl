@@ -22,6 +22,20 @@ enum {
   CUDA_CLOCK_DEVICE_FEATURE " " CUDA_CLOCK_GROUP_FEATURE " " CUDA_CLOCK_SUBGROUP_FEATURE
 #define GPIDL_GENERIC_C_FEATURES GPIDL_OPTIONAL_C_FEATURES \
   " __opencl_c_program_scope_global_variables __opencl_c_generic_address_space"
+#define GPIDL_REGISTERED_SVM_C_FEATURES GPIDL_GENERIC_C_FEATURES \
+  " __opencl_c_atomic_order_acq_rel __opencl_c_atomic_order_seq_cst" \
+  " __opencl_c_atomic_scope_device __opencl_c_atomic_scope_all_devices"
+
+static const char *
+pocl_cuda_opencl_svm_features (const struct _cl_device_id *device)
+{
+  const bool fp16 = device->half_fp_config != 0;
+  if (device->pipe_support)
+    return fp16 ? GPIDL_REGISTERED_SVM_C_FEATURES " __opencl_c_fp16 __opencl_c_pipes"
+                : GPIDL_REGISTERED_SVM_C_FEATURES " __opencl_c_pipes";
+  return fp16 ? GPIDL_REGISTERED_SVM_C_FEATURES " __opencl_c_fp16"
+              : GPIDL_REGISTERED_SVM_C_FEATURES;
+}
 
 typedef struct
 {
@@ -169,6 +183,7 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
                           | CL_DEVICE_INTEGER_DOT_PRODUCT_INPUT_4x8BIT_PACKED_KHR;
 }
 #undef GPIDL_GENERIC_C_FEATURES
+#undef GPIDL_REGISTERED_SVM_C_FEATURES
 #undef GPIDL_OPTIONAL_C_FEATURES
 #undef GPIDL_SBT_C_FEATURES
 #undef GPIDL_OPTIONAL_EXTENSIONS

@@ -390,13 +390,12 @@ pocl_cuda_finish_device_profile (cl_device_id dev, pocl_cuda_device_data_t *data
       if (svm.status != CL_SUCCESS)
         return svm.status;
       dev->svm_caps = svm.capabilities;
-      if (svm.compiler_features != NULL)
+      if (svm.capabilities & CL_DEVICE_SVM_ATOMICS)
         {
           const cl_device_atomic_capabilities orders_and_scopes
               = CL_DEVICE_ATOMIC_ORDER_ACQ_REL | CL_DEVICE_ATOMIC_ORDER_SEQ_CST
                 | CL_DEVICE_ATOMIC_SCOPE_DEVICE | CL_DEVICE_ATOMIC_SCOPE_ALL_DEVICES;
-          data->atomic_compiler_features = svm.compiler_features;
-          dev->features = data->atomic_compiler_features;
+          dev->features = pocl_cuda_opencl_svm_features (dev);
           dev->atomic_memory_capabilities |= orders_and_scopes;
           dev->atomic_fence_capabilities |= orders_and_scopes;
         }

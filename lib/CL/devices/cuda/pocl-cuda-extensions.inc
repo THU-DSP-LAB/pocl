@@ -13,18 +13,29 @@ extern CUresult cuGPIDLContextGetRegisteredHostAtomicProfile (CUcontext context,
                                                              uint32_t *profile)
     __attribute__ ((weak));
 
+typedef struct
+{
+  CUresult status;
+  uint32_t version;
+} cuda_opencl_svm_atomic_reply;
+
+extern cuda_opencl_svm_atomic_reply cuGPIDLContextGetOpenCLSvmAtomicProfile (
+    CUcontext context) __attribute__ ((weak));
+
 static cl_int
 pocl_cuda_verify_atomic_provider (void)
 {
-  if (cuGPIDLContextGetRegisteredHostAtomicProfile == NULL)
+  const void *const legacy = (const void *)cuGPIDLContextGetRegisteredHostAtomicProfile;
+  const void *const active = (const void *)cuGPIDLContextGetOpenCLSvmAtomicProfile;
+  if (legacy == NULL && active == NULL)
     return CL_SUCCESS;
 
   Dl_info provider;
   POCL_RETURN_ERROR_ON (
-      !dladdr ((const void *)cuGPIDLContextGetRegisteredHostAtomicProfile,
-               &provider),
+      legacy == NULL || !dladdr (legacy, &provider),
       CL_INVALID_DEVICE, "Cannot identify the CUDA registered atomic provider\n");
   const void *const runtime[] = {
+    active != NULL ? active : legacy,
     (const void *)cuCtxCreate, (const void *)cuCtxDestroy,
     (const void *)cuMemAllocManaged, (const void *)cuMemFree,
   };
@@ -45,58 +56,65 @@ typedef struct
   pocl_cuda_registered_host_atomics profile;
 } registered_host_atomic_result;
 
-static registered_host_atomic_result
-pocl_cuda_probe_registered_host_atomics (CUcontext context)
+static cl_int
+pocl_cuda_validate_legacy_host_atomics (CUcontext context)
 {
   if (cuGPIDLContextGetRegisteredHostAtomicProfile == NULL)
     {
       POCL_MSG_PRINT_CUDA ("Registered host atomics: legacy CUDA driver\n");
-      return (registered_host_atomic_result){ CL_SUCCESS,
-                                             CUDA_HOST_ATOMICS_LEGACY };
+      return CL_SUCCESS;
     }
-  const registered_host_atomic_result invalid = { CL_INVALID_DEVICE,
-                                                   CUDA_HOST_ATOMICS_LEGACY };
-  uint32_t profile = CUDA_HOST_ATOMICS_LEGACY;
+  enum { HOST_ATOMICS_NONE = 0, HOST_ATOMICS_V1 = 1 };
+  uint32_t profile = HOST_ATOMICS_NONE;
   const CUresult result
       = cuGPIDLContextGetRegisteredHostAtomicProfile (context, &profile);
   if (CUDA_CHECK_ERROR (result, "cuGPIDLContextGetRegisteredHostAtomicProfile"))
-    return invalid;
-  POCL_RETURN_ERROR_ON (profile != CUDA_HOST_ATOMICS_LEGACY
-                            && profile != CUDA_HOST_ATOMICS_REGISTERED_V1,
-                        invalid,
+    return CL_INVALID_DEVICE;
+  POCL_RETURN_ERROR_ON (profile != HOST_ATOMICS_NONE && profile != HOST_ATOMICS_V1,
+                        CL_INVALID_DEVICE,
                         "Unknown registered host atomic profile %u\n", profile);
   POCL_MSG_PRINT_CUDA ("Registered host atomic profile: %u\n", profile);
-  return (registered_host_atomic_result){ CL_SUCCESS, profile };
+  return CL_SUCCESS;
+}
+
+static registered_host_atomic_result
+pocl_cuda_probe_registered_host_atomics (CUcontext context)
+{
+  if (cuGPIDLContextGetOpenCLSvmAtomicProfile == NULL)
+    return (registered_host_atomic_result){
+      pocl_cuda_validate_legacy_host_atomics (context), CUDA_OPENCL_SVM_ATOMICS_NONE
+    };
+
+  const cuda_opencl_svm_atomic_reply reply
+      = cuGPIDLContextGetOpenCLSvmAtomicProfile (context);
+  const registered_host_atomic_result invalid = {
+    CL_INVALID_DEVICE, CUDA_OPENCL_SVM_ATOMICS_NONE
+  };
+  if (CUDA_CHECK_ERROR (reply.status, "cuGPIDLContextGetOpenCLSvmAtomicProfile"))
+    return invalid;
+  POCL_RETURN_ERROR_ON (reply.version > CUDA_OPENCL_SVM_ATOMICS_V1, invalid,
+                        "Unknown OpenCL SVM atomic profile %u\n", reply.version);
+  POCL_MSG_PRINT_CUDA ("OpenCL SVM atomic profile: %u\n", reply.version);
+  return (registered_host_atomic_result){ CL_SUCCESS, reply.version };
 }
 
 typedef struct
 {
   cl_int status;
   cl_device_svm_capabilities capabilities;
-  char *compiler_features;
 } registered_svm_profile;
 
-static registered_svm_profile
-pocl_cuda_registered_atomic_language (const struct _cl_device_id *device,
-                                      const pocl_cuda_device_data_t *data)
+static cl_device_svm_capabilities
+pocl_cuda_registered_svm_capabilities (const struct _cl_device_id *device,
+                                       const pocl_cuda_device_data_t *data)
 {
   const cl_device_svm_capabilities fine
     = device->svm_caps | CL_DEVICE_SVM_FINE_GRAIN_BUFFER;
-  if (data->registered_host_atomics != CUDA_HOST_ATOMICS_REGISTERED_V1
+  if (data->registered_host_atomics != CUDA_OPENCL_SVM_ATOMICS_V1
       || !device->compiler_available || device->kernellib_name == NULL
       || strcmp (device->kernellib_name, GPIDL_CUDA_GENERIC_KERNEL_LIBRARY))
-    return (registered_svm_profile){ CL_SUCCESS, fine, NULL };
-
-  const char *parts[] = {
-    device->features,
-    " __opencl_c_atomic_order_acq_rel __opencl_c_atomic_order_seq_cst"
-    " __opencl_c_atomic_scope_device __opencl_c_atomic_scope_all_devices",
-  };
-  char *features = pocl_strcatdup_v (sizeof (parts) / sizeof (parts[0]), parts);
-  if (features == NULL)
-    return (registered_svm_profile){ CL_OUT_OF_HOST_MEMORY, fine, NULL };
-  return (registered_svm_profile){ CL_SUCCESS, fine | CL_DEVICE_SVM_ATOMICS,
-                                   features };
+    return fine;
+  return fine | CL_DEVICE_SVM_ATOMICS;
 }
 
 static registered_svm_profile
@@ -104,7 +122,7 @@ pocl_cuda_registered_svm_profile (const struct _cl_device_id *device,
                                  const pocl_cuda_device_data_t *data,
                                  cl_bool single_root)
 {
-  const registered_svm_profile coarse = { CL_SUCCESS, device->svm_caps, NULL };
+  const registered_svm_profile coarse = { CL_SUCCESS, device->svm_caps };
   if (!(device->svm_caps & CL_DEVICE_SVM_COARSE_GRAIN_BUFFER) || data->sm != 89
       || cuGPIDLDeviceIsSm89Sbt == NULL)
     return coarse;
@@ -116,11 +134,13 @@ pocl_cuda_registered_svm_profile (const struct _cl_device_id *device,
   int sm89_sbt = 0;
   CUresult result = cuGPIDLDeviceIsSm89Sbt (&sm89_sbt, data->device);
   if (CUDA_CHECK_ERROR (result, "cuGPIDLDeviceIsSm89Sbt for registered SVM"))
-    return (registered_svm_profile){ CL_INVALID_DEVICE, device->svm_caps, NULL };
+    return (registered_svm_profile){ CL_INVALID_DEVICE, device->svm_caps };
   if (sm89_sbt != 1)
     return coarse;
 
-  return pocl_cuda_registered_atomic_language (device, data);
+  return (registered_svm_profile){
+    CL_SUCCESS, pocl_cuda_registered_svm_capabilities (device, data)
+  };
 }
 #endif
 
