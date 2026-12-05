@@ -148,28 +148,32 @@ std::string assembly(const TargetOp &Target) {
   return Code;
 }
 
-Value *rmwOperand(IRBuilder<> &Builder, const MemoryOp &Access) {
-  const auto *Rmw = dyn_cast<AtomicRMWInst>(Access.IR);
-  // PTX has no atomic subtraction. Addition of the modulo-width negation
-  // preserves the integer RMW operation, including the signed minimum value.
-  if (Rmw && Rmw->getOperation() == AtomicRMWInst::Sub)
-    return Builder.CreateNeg(Access.ValueToWrite);
-  return Access.ValueToWrite;
+bool isSubtraction(const Instruction &Instruction) {
+  const auto *Rmw = dyn_cast<AtomicRMWInst>(&Instruction);
+  return Rmw && Rmw->getOperation() == AtomicRMWInst::Sub;
 }
 
-CallInst *emitInstruction(IRBuilder<> &Builder, TargetOp Target) {
+const char *registerClass(unsigned Width) { return Width == 64 ? "l" : "r"; }
+
+CallInst *emitInstruction(TargetOp Target) {
   const auto &Access = Target.Access;
+  IRBuilder<> Builder(Access.IR);
   const bool Store = isa<StoreInst>(Access.IR);
-  const char *Reg = Access.Type->getBitWidth() == 64 ? "l" : "r";
-  const bool GlobalAddress = Target.Space == "global";
-  const char *AddressReg = GlobalAddress ? "l" : "r";
-  auto *AddressTy = GlobalAddress ? Builder.getInt64Ty() : Builder.getInt32Ty();
+  const char *Reg = registerClass(Access.Type->getBitWidth());
+  const unsigned AddressWidth = Target.Space == "global" ? 64 : 32;
+  const char *AddressReg = registerClass(AddressWidth);
+  auto *AddressTy = Builder.getIntNTy(AddressWidth);
   auto *Address = Builder.CreatePtrToInt(Access.Address, AddressTy);
   SmallVector<Value *, 3> Operands{Address};
   if (Access.Compare)
     Operands.push_back(Access.Compare);
-  if (Access.ValueToWrite)
-    Operands.push_back(rmwOperand(Builder, Access));
+  auto *Operand = Access.ValueToWrite;
+  // PTX has no atomic subtraction. Preserve modulo-width arithmetic,
+  // including the signed minimum operand, before emitting the atomic add.
+  if (isSubtraction(*Access.IR))
+    Operand = Builder.CreateNeg(Operand);
+  if (Operand)
+    Operands.push_back(Operand);
   SmallVector<Type *, 3> Types;
   for (auto *Operand : Operands)
     Types.push_back(Operand->getType());
@@ -189,9 +193,9 @@ CallInst *emitInstruction(IRBuilder<> &Builder, TargetOp Target) {
 
 void emit(TargetOp Target) {
   auto &Access = Target.Access;
-  IRBuilder<> Builder(Access.IR);
-  Value *Value = emitInstruction(Builder, Target);
+  Value *Value = emitInstruction(Target);
   if (auto *CAS = dyn_cast<AtomicCmpXchgInst>(Access.IR)) {
+    IRBuilder<> Builder(Access.IR);
     auto *Success = Builder.CreateICmpEQ(Value, Access.Compare);
     Value =
         Builder.CreateInsertValue(PoisonValue::get(CAS->getType()), Value, 0);

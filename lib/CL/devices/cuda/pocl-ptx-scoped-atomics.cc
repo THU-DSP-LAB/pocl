@@ -200,7 +200,10 @@ struct Access {
   Variant Choice;
 };
 
-Value *materialize(IRBuilder<> &Builder, const Access &Request) {
+Value *materialize(IRBuilderBase::InsertPoint Destination,
+                   const Access &Request) {
+  IRBuilder<> Builder(Request.Atomic.Call->getContext());
+  Builder.restoreIP(Destination);
   const auto &[Atomic, Input, Choice] = Request;
   const auto Scope = scopedAtomicId(Builder.getContext(), Choice.Scope);
   const Align Alignment(Atomic.Type->getBitWidth() / 8);
@@ -284,7 +287,7 @@ AtomicArm createVariant(const Access &Request) {
   auto *Selected = BasicBlock::Create(Function->getContext(), "atomic.selected",
                                       Function, Merge);
   IRBuilder<> Operation(Selected);
-  auto *Value = materialize(Operation, Request);
+  auto *Value = materialize(Operation.saveIP(), Request);
   Operation.CreateBr(Merge);
   return {Selected, Value};
 }
@@ -334,7 +337,7 @@ bool lower(AtomicCall Atomic) {
   if (fullyKnown(Input)) {
     assert(Choices.size() == 1);
     replaceCall(*Atomic.Call,
-                materialize(Builder, {Atomic, Input, Choices.front()}));
+                materialize(Builder.saveIP(), {Atomic, Input, Choices.front()}));
   } else {
     lowerDynamic(Atomic, Input, Choices);
   }
