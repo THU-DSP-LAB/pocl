@@ -94,7 +94,8 @@ pocl_cuda_issue_buffer (_cl_command_node *node, CUstream stream)
     case CL_COMMAND_FILL_BUFFER:
       pocl_cuda_submit_memfill (
         stream, cmd->memfill.dst->device_ptrs[dev->global_mem_id].mem_ptr,
-        cmd->memfill.size, cmd->memfill.offset, cmd->memfill.pattern_size);
+        cmd->memfill.size, cmd->memfill.offset, cmd->memfill.pattern,
+        cmd->memfill.pattern_size);
       return true;
     default:
       return false;
