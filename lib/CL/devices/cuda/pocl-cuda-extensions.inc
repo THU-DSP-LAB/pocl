@@ -100,6 +100,26 @@ pocl_cuda_validate_recorded_kernel (cl_kernel kernel, unsigned device_i)
   return CL_SUCCESS;
 }
 
+static char *
+pocl_cuda_join_optional_extensions (const struct _cl_device_id *device)
+{
+  const char *extensions[] = {
+    device->extensions,
+    device->supported_spir_versions ? " cl_khr_spir" : "",
+    device->binary_semaphores ? " " CL_KHR_SEMAPHORE_EXTENSION_NAME : "",
+    device->opaque_fd_semaphores
+        ? " " CL_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME
+          " " CL_KHR_EXTERNAL_SEMAPHORE_OPAQUE_FD_EXTENSION_NAME
+        : "",
+    device->bda_single_device ? " " CL_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME : "",
+    device->cmdbuf_khr_1_0 ? " " CL_KHR_COMMAND_BUFFER_EXTENSION_NAME : "",
+    device->cmdbuf_mutable_dispatch_capabilities
+        ? " " CL_KHR_COMMAND_BUFFER_MUTABLE_DISPATCH_EXTENSION_NAME : "",
+  };
+  return pocl_strcatdup_v (
+      sizeof (extensions) / sizeof (extensions[0]), extensions);
+}
+
 static cl_int
 pocl_cuda_setup_optional_extensions (cl_device_id device,
                                      pocl_cuda_device_data_t *data)
@@ -132,21 +152,7 @@ pocl_cuda_setup_optional_extensions (cl_device_id device,
         return status;
     }
 
-  const char *extensions[] = {
-    device->extensions,
-    device->supported_spir_versions ? " cl_khr_spir" : "",
-    device->binary_semaphores ? " " CL_KHR_SEMAPHORE_EXTENSION_NAME : "",
-    device->opaque_fd_semaphores
-        ? " " CL_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME
-          " " CL_KHR_EXTERNAL_SEMAPHORE_OPAQUE_FD_EXTENSION_NAME
-        : "",
-    device->bda_single_device ? " " CL_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME : "",
-    device->cmdbuf_khr_1_0 ? " " CL_KHR_COMMAND_BUFFER_EXTENSION_NAME : "",
-    device->cmdbuf_mutable_dispatch_capabilities
-        ? " " CL_KHR_COMMAND_BUFFER_MUTABLE_DISPATCH_EXTENSION_NAME : "",
-  };
-  data->optional_extensions = pocl_strcatdup_v (
-      sizeof (extensions) / sizeof (extensions[0]), extensions);
+  data->optional_extensions = pocl_cuda_join_optional_extensions (device);
   if (data->optional_extensions == NULL)
     return CL_OUT_OF_HOST_MEMORY;
   device->extensions = data->optional_extensions;
