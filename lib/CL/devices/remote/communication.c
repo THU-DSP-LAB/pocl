@@ -44,6 +44,7 @@
 #include "CL/cl_ext.h"
 #include "CL/cl_platform.h"
 #include "common.h"
+#include "pocl-pci-bus-info.h"
 #include "pocl.h"
 #include "pocl_cl.h"
 #include "pocl_debug.h"
@@ -2372,6 +2373,30 @@ unpack_cl_name_version_list (const cl_name_version **dst, char *packed)
 
 #define D(x) device->x = devinfo->x
 
+static void
+pocl_remote_setup_pci_bus_info (cl_device_id device, char *extensions)
+{
+  device->has_pci_bus_info = CL_FALSE;
+  if (!pocl_pci_bus_info_extension_token (extensions))
+    return;
+
+  /* The general device info reply contains only the extension name. Fetch
+     its payload via the existing typed DeviceInfo request before publishing. */
+  cl_device_pci_bus_info_khr info = { 0 };
+  cl_int status = pocl_network_fetch_devinfo (
+      device, CL_DEVICE_PCI_BUS_INFO_KHR, sizeof (info), &info, NULL);
+  if (status != CL_SUCCESS || !pocl_pci_bus_info_is_valid (info))
+    {
+      POCL_MSG_WARN ("[Remote] No valid PCI address from %s (status %d)\n",
+                     device->short_name, status);
+      pocl_remove_pci_bus_info_extension (extensions);
+      return;
+    }
+
+  device->pci_bus_info = info;
+  device->has_pci_bus_info = CL_TRUE;
+}
+
 /**
  * Fetches the device info data.
  *
@@ -2409,26 +2434,30 @@ pocl_network_fetch_devinfo (cl_device_id device,
 
   CHECK_REPLY (DeviceInfo);
 
-  assert (netcmd->rep_extra_data != NULL);
-  assert (netcmd->reply.data_size >= sizeof (DeviceInfo_t));
+  if (netcmd->rep_extra_data == NULL
+      || netcmd->reply.data_size < sizeof (DeviceInfo_t))
+    {
+      free (netcmd->rep_extra_data);
+      POCL_RETURN_ERROR (CL_INVALID_VALUE, "Incomplete remote device info\n");
+    }
 
   devinfo = (DeviceInfo_t *)netcmd->rep_extra_data;
 
   if (specific_info != 0)
     {
-      if (devinfo->specific_info_size == 0)
-        return CL_INVALID_VALUE;
-
-      if (param_value != NULL)
+      size_t size = devinfo->specific_info_size;
+      if (size == 0 || size > sizeof (devinfo->specific_info_data)
+          || (param_value != NULL && param_value_size != size))
         {
-          if (param_value_size != devinfo->specific_info_size)
-            return CL_INVALID_VALUE;
-          memcpy (param_value, &devinfo->specific_info_data,
-                  devinfo->specific_info_size);
+          free (devinfo);
+          return CL_INVALID_VALUE;
         }
 
+      if (param_value != NULL)
+        memcpy (param_value, &devinfo->specific_info_data, size);
       if (param_value_size_ret != NULL)
-        *param_value_size_ret = devinfo->specific_info_size;
+        *param_value_size_ret = size;
+      free (devinfo);
       return CL_SUCCESS;
     }
 
@@ -2471,7 +2500,14 @@ pocl_network_fetch_devinfo (cl_device_id device,
   device->version = remote_dev_version;
   device->driver_version = GET_STRING (devinfo->driver_version);
   device->vendor = GET_STRING (devinfo->vendor);
-  device->extensions = GET_STRING (devinfo->extensions);
+  char *extensions = GET_STRING (devinfo->extensions);
+  if (extensions == NULL)
+    {
+      free (devinfo);
+      return CL_OUT_OF_HOST_MEMORY;
+    }
+  pocl_remote_setup_pci_bus_info (device, extensions);
+  device->extensions = extensions;
   pocl_setup_extensions_with_version (device);
   char *temp = GET_STRING (devinfo->opencl_c_all_versions);
   device->num_opencl_c_with_version

@@ -46,6 +46,7 @@
 #include "pocl_file_util.h"
 #include "pocl_image_util.h"
 #include "pocl_mem_management.h"
+#include "pocl-pci-bus-info.h"
 #include "pocl_shared.h"
 #include "pocl_spirv_utils.hh"
 #include "pocl_timing.h"
@@ -446,6 +447,31 @@ static void *pocl_proxy_queue_pthread (void *ptr);
     assert (err == CL_SUCCESS);                                               \
   }
 
+static void
+pocl_proxy_setup_pci_bus_info (cl_device_id device, cl_device_id backend)
+{
+  device->has_pci_bus_info = CL_FALSE;
+  if (!pocl_pci_bus_info_extension_token (device->extensions))
+    return;
+
+  cl_device_pci_bus_info_khr info{};
+  size_t size = 0;
+  cl_int status = clGetDeviceInfo (backend, CL_DEVICE_PCI_BUS_INFO_KHR,
+                                   sizeof (info), &info, &size);
+  if (status != CL_SUCCESS || size != sizeof (info)
+      || !pocl_pci_bus_info_is_valid (info))
+    {
+      POCL_MSG_WARN ("[Proxy] No valid PCI address from %s (status %d, size %zu)\n",
+                     device->short_name, status, size);
+      pocl_remove_pci_bus_info_extension ((char *)device->extensions);
+      return;
+    }
+
+  device->pci_bus_info = info;
+  device->has_pci_bus_info = CL_TRUE;
+  pocl_setup_extensions_with_version (device);
+}
+
 void
 pocl_proxy_get_device_info (cl_device_id device, proxy_device_data_t *d)
 {
@@ -471,6 +497,7 @@ pocl_proxy_get_device_info (cl_device_id device, proxy_device_data_t *d)
   // TODO strip extensions
 
   DIstring (extensions, CL_DEVICE_EXTENSIONS);
+  pocl_proxy_setup_pci_bus_info (device, id);
 
 #ifdef ENABLE_OPENGL_INTEROP
   if (strstr (device->extensions, "cl_khr_gl_sharing"))

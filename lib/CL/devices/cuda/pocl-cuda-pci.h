@@ -2,11 +2,8 @@
 #ifndef POCL_CUDA_PCI_H
 #define POCL_CUDA_PCI_H
 
-#include <CL/cl_ext.h>
-#include <stdbool.h>
-#include <stdint.h>
+#include "../pocl-pci-bus-info.h"
 #include <stdlib.h>
-#include <string.h>
 
 typedef struct
 {
@@ -17,7 +14,6 @@ typedef struct
 static inline pocl_cuda_pci_address
 pocl_cuda_parse_pci_address (const char *bdf)
 {
-  enum { PCI_DEVICE_NUMBER_MAX = 31, PCI_FUNCTION_NUMBER_MAX = 7 };
   static const struct
   {
     size_t max_digits;
@@ -26,8 +22,8 @@ pocl_cuda_parse_pci_address (const char *bdf)
   } fields[] = {
     { 8, UINT32_MAX, ':' },
     { 2, UINT8_MAX, ':' },
-    { 2, PCI_DEVICE_NUMBER_MAX, '.' },
-    { 1, PCI_FUNCTION_NUMBER_MAX, '\0' },
+    { 2, POCL_PCI_DEVICE_NUMBER_MAX, '.' },
+    { 1, POCL_PCI_FUNCTION_NUMBER_MAX, '\0' },
   };
 
   const char *field = bdf;

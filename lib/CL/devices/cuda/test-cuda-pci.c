@@ -50,8 +50,27 @@ test_invalid_addresses (void)
   return 0;
 }
 
+static int
+test_extension_filter (void)
+{
+  char extensions[] = "cl_khr_pci_bus_info_other cl_khr_pci_bus_info\t"
+                      "cl_khr_fp16 cl_khr_pci_bus_info";
+  char only_pci[] = "cl_khr_pci_bus_info";
+  pocl_remove_pci_bus_info_extension (extensions);
+  pocl_remove_pci_bus_info_extension (only_pci);
+  if (strcmp (extensions, "cl_khr_pci_bus_info_other cl_khr_fp16") != 0
+      || only_pci[0] != '\0'
+      || pocl_pci_bus_info_extension_token (extensions) != NULL)
+    {
+      fputs ("Incorrect PCI extension filtering\n", stderr);
+      return 1;
+    }
+  return 0;
+}
+
 int
 main (void)
 {
-  return test_valid_addresses () || test_invalid_addresses ();
+  return test_valid_addresses () || test_invalid_addresses ()
+         || test_extension_filter ();
 }
