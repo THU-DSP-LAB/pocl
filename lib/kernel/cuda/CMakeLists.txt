@@ -214,6 +214,7 @@ if(GPIDL_CUDA_FUNCTIONAL_MODEL AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
   set(gpidl_generic_lib "${CMAKE_CURRENT_BINARY_DIR}/kernel-nvptx64-sm70-ptx64-gpidl-generic.bc")
   set(pipe_source "${CMAKE_CURRENT_SOURCE_DIR}/pipe_ring.cl")
   set(pipe_bc "${CMAKE_CURRENT_BINARY_DIR}/gpidl_pipe_ring.bc")
+  compile_cl_to_bc("cuda/scoped_atomics.cl" "sm70-ptx64-BCs" GPIDL_ATOMIC_BC "")
   add_custom_command(OUTPUT "${pipe_bc}"
     COMMAND "${HOST_CLANG}" -cc1 -triple nvptx64-nvidia-cuda -target-cpu sm_70
             -cl-std=CL3.0 -cl-ext=+__opencl_c_generic_address_space
@@ -223,8 +224,9 @@ if(GPIDL_CUDA_FUNCTIONAL_MODEL AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
     VERBATIM)
   add_custom_command(OUTPUT "${gpidl_generic_lib}"
     COMMAND "${HOST_LLVM_LINK}" --suppress-warnings "${KERNEL_BC_SM70_PTX64}"
-            "${gpidl_generic_source}" "${pipe_bc}" -o "${gpidl_generic_lib}"
-    DEPENDS "${KERNEL_BC_SM70_PTX64}" "${gpidl_generic_source}" "${pipe_bc}"
+            "${gpidl_generic_source}" "${pipe_bc}" "--override=${GPIDL_ATOMIC_BC}"
+            -o "${gpidl_generic_lib}"
+    DEPENDS "${KERNEL_BC_SM70_PTX64}" "${gpidl_generic_source}" "${pipe_bc}" ${GPIDL_ATOMIC_BC}
     VERBATIM)
   add_custom_target(kernel_cuda_gpidl_generic DEPENDS "${gpidl_generic_lib}")
   list(APPEND KERNEL_TARGET_LIST kernel_cuda_gpidl_generic)

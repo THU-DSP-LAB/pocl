@@ -5,6 +5,7 @@
 #include "pocl-cuda-gpidl-profile.h"
 #include "pocl-ptx-gen-internal.h"
 #include "pocl-ptx-gen.h"
+#include "pocl-ptx-scoped-atomics.h"
 #include "pocl-cuda-printf-buffer.h"
 #include "pocl-ptx-printf.h"
 #include "pocl-ptx-rotate.h"
@@ -48,6 +49,15 @@ struct PtxTransformOptions {
   bool FlushDenorms;
   size_t PrintfCapacity;
 };
+
+void dumpNvvm(llvm::Module &Module, const char *Phase) {
+  if (pocl_get_bool_option("POCL_CUDA_DUMP_NVVM", 0)) {
+    std::string Text;
+    llvm::raw_string_ostream Stream(Text);
+    Module.print(Stream, nullptr);
+    POCL_MSG_PRINT_INFO("%s module:\n%s\n", Phase, Text.c_str());
+  }
+}
 
 bool verifyAtStep(llvm::Module *Module, const char *Step, bool Enabled) {
   return !Enabled || pocl::cuda::verifyModule(Module, Step);
@@ -123,15 +133,25 @@ int preparePtxModule(llvm::Module *Module, const PtxTransformOptions &Options,
       applyBackendTransforms(Module, Options) != CL_SUCCESS)
     return CL_BUILD_PROGRAM_FAILURE;
 
-  if (pocl_get_bool_option("POCL_CUDA_DUMP_NVVM", 0)) {
-    std::string ModuleText;
-    llvm::raw_string_ostream Stream(ModuleText);
-    Module->print(Stream, nullptr);
-    POCL_MSG_PRINT_INFO("NVVM module:\n%s\n", ModuleText.c_str());
-  }
+  dumpNvvm(*Module, "NVVM");
 
   *AlignmentMapPointer = AlignmentMap.release();
   return CL_SUCCESS;
+}
+
+bool lowerGpidlMemory(llvm::Module &Module) {
+  if (!pocl::cuda::materializeGpidlScopedAtomics(Module))
+    return false;
+  pocl::cuda::normalizeGpidlNullCasts(Module);
+  pocl::cuda::lowerGpidlNamedLocalPointers(Module);
+  pocl::cuda::partitionGpidlFlatMemory(Module);
+  if (!pocl::cuda::verifyModule(&Module, "partitionGpidlFlatMemory"))
+    return false;
+  dumpNvvm(Module, "GPIDL named-address NVVM");
+  if (!pocl::cuda::emitGpidlScopedAtomics(Module))
+    return false;
+  dumpNvvm(Module, "GPIDL final NVVM");
+  return pocl::cuda::verifyModule(&Module, "emitGpidlScopedAtomics");
 }
 
 } // namespace
@@ -160,14 +180,9 @@ int pocl_ptx_gen(const pocl_ptx_gen_options_t *Options) {
     if (preparePtxModule(Module, TransformOptions, Options->alignment_map) !=
         CL_SUCCESS)
       return CL_BUILD_PROGRAM_FAILURE;
-    if (std::strcmp(Device->kernellib_name,
-                    GPIDL_CUDA_GENERIC_KERNEL_LIBRARY) == 0) {
-      pocl::cuda::normalizeGpidlNullCasts(*Module);
-      pocl::cuda::lowerGpidlNamedLocalPointers(*Module);
-      pocl::cuda::partitionGpidlFlatMemory(*Module);
-      if (!pocl::cuda::verifyModule(Module, "partitionGpidlFlatMemory"))
-        return CL_BUILD_PROGRAM_FAILURE;
-    }
+    if (std::strcmp(Device->kernellib_name, GPIDL_CUDA_GENERIC_KERNEL_LIBRARY) == 0 &&
+        !lowerGpidlMemory(*Module))
+      return CL_BUILD_PROGRAM_FAILURE;
   }
 
   std::string Features =

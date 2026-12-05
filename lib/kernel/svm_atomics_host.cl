@@ -95,6 +95,7 @@
 
 #elif !defined(ATOMIC_TYPE)
 
+#ifndef POCL_GPIDL_SCOPED_ATOMICS
 bool _CL_OVERLOADABLE QUAL(__pocl_atomic_flag_test_and_set) ( volatile Q atomic_int  *object ,
   memory_order order,
   memory_scope scope)
@@ -116,6 +117,8 @@ void _CL_OVERLOADABLE QUAL(__pocl_atomic_flag_clear) ( volatile Q atomic_int  *o
   POCL_ATOMIC_POST_FENCE (order, scope);
 }
 
+#endif
+
 #  define ATOMIC_TYPE atomic_int
 #  define NONATOMIC_TYPE int
 #  include "svm_atomics_host.cl"
@@ -128,6 +131,7 @@ void _CL_OVERLOADABLE QUAL(__pocl_atomic_flag_clear) ( volatile Q atomic_int  *o
 #  undef ATOMIC_TYPE
 #  undef NONATOMIC_TYPE
 
+#ifndef POCL_GPIDL_SCOPED_ATOMICS
 #  define ATOMIC_TYPE atomic_float
 #  define NONATOMIC_TYPE float
 #  define NON_INTEGER
@@ -135,6 +139,7 @@ void _CL_OVERLOADABLE QUAL(__pocl_atomic_flag_clear) ( volatile Q atomic_int  *o
 #  undef NON_INTEGER
 #  undef ATOMIC_TYPE
 #  undef NONATOMIC_TYPE
+#endif
 
 #if defined(cl_khr_int64_base_atomics) && defined(cl_khr_int64_extended_atomics)
 
@@ -154,6 +159,7 @@ void _CL_OVERLOADABLE QUAL(__pocl_atomic_flag_clear) ( volatile Q atomic_int  *o
 
 #ifdef cl_khr_fp64
 
+#ifndef POCL_GPIDL_SCOPED_ATOMICS
 #  define ATOMIC_TYPE atomic_double
 #  define NONATOMIC_TYPE double
 #  define NON_INTEGER
@@ -161,8 +167,13 @@ void _CL_OVERLOADABLE QUAL(__pocl_atomic_flag_clear) ( volatile Q atomic_int  *o
 #  undef NON_INTEGER
 #  undef ATOMIC_TYPE
 #  undef NONATOMIC_TYPE
+#endif
 
 #endif
+
+#elif defined(POCL_GPIDL_SCOPED_ATOMICS)
+
+#include "cuda/scoped_atomics.inc"
 
 #else
 

@@ -1,0 +1,236 @@
+#include "pocl-ptx-scoped-atomics.h"
+
+#include "pocl_debug.h"
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/InlineAsm.h>
+#include <llvm/IR/InstIterator.h>
+#include <llvm/IR/Module.h>
+#include <optional>
+#include <vector>
+
+namespace pocl::cuda {
+namespace {
+
+using namespace llvm;
+
+constexpr unsigned Global = 1;
+constexpr unsigned Shared = 3;
+
+struct MemoryOp {
+  Instruction *IR;
+  Value *Address;
+  Value *ValueToWrite;
+  Value *Compare;
+  IntegerType *Type;
+  Align Alignment;
+  AtomicOrdering Success;
+  AtomicOrdering Failure;
+  SyncScope::ID Scope;
+};
+
+std::optional<MemoryOp> memoryOp(Instruction &Instruction) {
+  constexpr auto None = AtomicOrdering::NotAtomic;
+  if (auto *Load = dyn_cast<LoadInst>(&Instruction))
+    return MemoryOp{Load,
+                    Load->getPointerOperand(),
+                    nullptr,
+                    nullptr,
+                    dyn_cast<IntegerType>(Load->getType()),
+                    Load->getAlign(),
+                    Load->getOrdering(),
+                    None,
+                    Load->getSyncScopeID()};
+  if (auto *Store = dyn_cast<StoreInst>(&Instruction))
+    return MemoryOp{Store,
+                    Store->getPointerOperand(),
+                    Store->getValueOperand(),
+                    nullptr,
+                    dyn_cast<IntegerType>(Store->getValueOperand()->getType()),
+                    Store->getAlign(),
+                    Store->getOrdering(),
+                    None,
+                    Store->getSyncScopeID()};
+  if (auto *Add = dyn_cast<AtomicRMWInst>(&Instruction))
+    return MemoryOp{Add,
+                    Add->getPointerOperand(),
+                    Add->getValOperand(),
+                    nullptr,
+                    dyn_cast<IntegerType>(Add->getType()),
+                    Add->getAlign(),
+                    Add->getOrdering(),
+                    None,
+                    Add->getSyncScopeID()};
+  if (auto *CAS = dyn_cast<AtomicCmpXchgInst>(&Instruction))
+    return MemoryOp{CAS,
+                    CAS->getPointerOperand(),
+                    CAS->getNewValOperand(),
+                    CAS->getCompareOperand(),
+                    dyn_cast<IntegerType>(CAS->getCompareOperand()->getType()),
+                    CAS->getAlign(),
+                    CAS->getSuccessOrdering(),
+                    CAS->getFailureOrdering(),
+                    CAS->getSyncScopeID()};
+  return std::nullopt;
+}
+
+struct TargetOp {
+  MemoryOp Access;
+  StringRef Space;
+  StringRef Scope;
+};
+
+StringRef printedScope(AtomicScope Scope) {
+  switch (Scope) {
+  case AtomicScope::WorkGroup:
+    return "cta";
+  case AtomicScope::Device:
+    return "gpu";
+  case AtomicScope::System:
+    return "sys";
+  }
+  llvm_unreachable("unknown scoped atomic scope");
+}
+
+bool validate(const MemoryOp &Access) {
+  const auto Space = Access.Address->getType()->getPointerAddressSpace();
+  if (Space != Global && Space != Shared)
+    return false;
+  if (!Access.Type ||
+      (Access.Type->getBitWidth() != 32 && Access.Type->getBitWidth() != 64))
+    return false;
+  if (auto *Rmw = dyn_cast<AtomicRMWInst>(Access.IR);
+      Rmw && Rmw->getOperation() != AtomicRMWInst::Add)
+    return false;
+  return Access.Alignment.value() >= Access.Type->getBitWidth() / 8;
+}
+
+const char *ordering(bool Acquire, bool Release) {
+  if (Acquire)
+    return Release ? "acq_rel" : "acquire";
+  return Release ? "release" : "relaxed";
+}
+
+bool acquireOnSuccessOnly(const MemoryOp &Access) {
+  return Access.Compare && isAcquireOrStronger(Access.Success) &&
+         !isAcquireOrStronger(Access.Failure);
+}
+
+std::string assembly(const TargetOp &Target) {
+  const auto &Access = Target.Access;
+  const auto TypeBits = std::to_string(Access.Type->getBitWidth());
+  bool Acquire = isAcquireOrStronger(Access.Success) &&
+                 !isa<StoreInst>(Access.IR) && !acquireOnSuccessOnly(Access);
+  bool Release =
+      isReleaseOrStronger(Access.Success) && !isa<LoadInst>(Access.IR);
+  const std::string Qualifiers = (Twine(".") + ordering(Acquire, Release) +
+                                  "." + Target.Scope + "." + Target.Space)
+                                     .str();
+
+  std::string Code;
+  if (Access.Success == AtomicOrdering::SequentiallyConsistent)
+    Code = (Twine("fence.sc.") + Target.Scope + ";\n\t").str();
+
+  if (isa<LoadInst>(Access.IR))
+    return Code + "ld" + Qualifiers + ".b" + TypeBits + " $0, [$1];";
+  if (isa<StoreInst>(Access.IR))
+    return Code + "st" + Qualifiers + ".b" + TypeBits + " [$0], $1;";
+  if (isa<AtomicRMWInst>(Access.IR))
+    return Code + "atom" + Qualifiers + ".add.u" + TypeBits + " $0, [$1], $2;";
+
+  Code += "atom" + Qualifiers + ".cas.b" + TypeBits + " $0, [$1], $2, $3;";
+  if (acquireOnSuccessOnly(Access))
+    Code += "{ .reg .pred p; setp.eq.u" + TypeBits +
+            " p, $0, $2; @p fence.acq_rel." + Target.Scope.str() + "; }";
+  return Code;
+}
+
+CallInst *emitInstruction(IRBuilder<> &Builder, TargetOp Target) {
+  const auto &Access = Target.Access;
+  const bool Store = isa<StoreInst>(Access.IR);
+  const char *Reg = Access.Type->getBitWidth() == 64 ? "l" : "r";
+  const bool GlobalAddress = Target.Space == "global";
+  const char *AddressReg = GlobalAddress ? "l" : "r";
+  auto *AddressTy = GlobalAddress ? Builder.getInt64Ty() : Builder.getInt32Ty();
+  auto *Address = Builder.CreatePtrToInt(Access.Address, AddressTy);
+  SmallVector<Value *, 3> Operands{Address};
+  if (Access.Compare)
+    Operands.push_back(Access.Compare);
+  if (Access.ValueToWrite)
+    Operands.push_back(Access.ValueToWrite);
+  SmallVector<Type *, 3> Types;
+  for (auto *Operand : Operands)
+    Types.push_back(Operand->getType());
+
+  // The CAS result is used again by the conditional fence and must not
+  // overwrite its comparison operand. The clobber also orders ordinary IR.
+  std::string Regs = Store ? "" : (Twine("=&") + Reg + ",").str();
+  Regs += AddressReg;
+  for (size_t Index = 1; Index < Operands.size(); ++Index)
+    Regs += (Twine(",") + Reg).str();
+  Regs += ",~{memory}";
+  Type *RetTy = Store ? Builder.getVoidTy() : Access.Type;
+  auto *Signature = FunctionType::get(RetTy, Types, false);
+  return Builder.CreateCall(
+      InlineAsm::get(Signature, assembly(Target), Regs, true), Operands);
+}
+
+void emit(TargetOp Target) {
+  auto &Access = Target.Access;
+  IRBuilder<> Builder(Access.IR);
+  Value *Value = emitInstruction(Builder, Target);
+  if (auto *CAS = dyn_cast<AtomicCmpXchgInst>(Access.IR)) {
+    auto *Success = Builder.CreateICmpEQ(Value, Access.Compare);
+    Value =
+        Builder.CreateInsertValue(PoisonValue::get(CAS->getType()), Value, 0);
+    Value = Builder.CreateInsertValue(Value, Success, 1);
+  }
+  if (!Access.IR->getType()->isVoidTy())
+    Access.IR->replaceAllUsesWith(Value);
+  Access.IR->eraseFromParent();
+}
+
+std::optional<AtomicScope> knownScope(LLVMContext &Context,
+                                      SyncScope::ID Scope) {
+  for (auto Choice : AtomicScopes)
+    if (scopedAtomicId(Context, Choice) == Scope)
+      return Choice;
+  return std::nullopt;
+}
+
+bool collectFunction(Function &Function, std::vector<TargetOp> &Operations) {
+  for (auto &Instruction : instructions(Function)) {
+    auto Access = memoryOp(Instruction);
+    if (!Access)
+      continue;
+    const auto Scope = knownScope(Function.getContext(), Access->Scope);
+    if (!Scope)
+      continue;
+    if (!validate(*Access))
+      return false;
+    const bool IsShared =
+        Access->Address->getType()->getPointerAddressSpace() == Shared;
+    // An OpenCL local object is confined to one work-group, while the source
+    // scope still governs how the operation orders other synchronized memory.
+    Operations.push_back(
+        {*Access, IsShared ? "shared" : "global", printedScope(*Scope)});
+  }
+  return true;
+}
+
+} // namespace
+
+bool emitGpidlScopedAtomics(llvm::Module &Module) {
+  std::vector<TargetOp> Operations;
+  for (auto &Function : Module) {
+    if (!collectFunction(Function, Operations)) {
+      POCL_MSG_ERR("[CUDA] GPIDL scoped atomic requires a naturally aligned "
+                   "global or shared address\n");
+      return false;
+    }
+  }
+  for (auto Operation : Operations)
+    emit(Operation);
+  return true;
+}
+
+} // namespace pocl::cuda

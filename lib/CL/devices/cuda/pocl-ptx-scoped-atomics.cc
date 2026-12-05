@@ -1,0 +1,413 @@
+#include "pocl-ptx-scoped-atomics.h"
+
+#include "pocl_debug.h"
+#include <llvm/Analysis/ValueTracking.h>
+#include <llvm/Analysis/VectorUtils.h>
+#include <llvm/IR/Dominators.h>
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/InstIterator.h>
+#include <llvm/IR/Module.h>
+#include <llvm/Transforms/Utils/Cloning.h>
+#include <llvm/Transforms/Utils/PromoteMemToReg.h>
+#include <optional>
+#include <vector>
+
+namespace pocl::cuda {
+namespace {
+
+using namespace llvm;
+
+enum class Operation { Load, Store, Add, CompareExchange };
+
+struct Order {
+  unsigned Source;
+  AtomicOrdering IR;
+};
+
+constexpr std::array Orders = {
+    Order{0, AtomicOrdering::Monotonic}, Order{2, AtomicOrdering::Acquire},
+    Order{3, AtomicOrdering::Release}, Order{4, AtomicOrdering::AcquireRelease},
+    Order{5, AtomicOrdering::SequentiallyConsistent}};
+
+struct AtomicCall {
+  CallInst *Call;
+  Operation Kind;
+  IntegerType *Type;
+};
+
+struct Operands {
+  Value *Pointer;
+  Value *Compare;
+  Value *ValueToWrite;
+  Value *Success;
+  Value *Failure;
+  Value *Scope;
+};
+
+struct Variant {
+  AtomicScope Scope;
+  Order Success;
+  Order Failure;
+};
+
+StringRef overloadedName(StringRef Name) {
+  if (!Name.consume_front("_Z"))
+    return {};
+  unsigned Size = 0;
+  if (Name.consumeInteger(10, Size) || Size > Name.size())
+    return {};
+  return Name.take_front(Size);
+}
+
+std::optional<Operation> operation(StringRef Name) {
+  auto Base = overloadedName(Name);
+  if (!Base.consume_front("__pocl_gpidl_atomic_v1_"))
+    return std::nullopt;
+  return StringSwitch<std::optional<Operation>>(Base)
+      .Case("load", Operation::Load)
+      .Case("store", Operation::Store)
+      .Case("add", Operation::Add)
+      .Case("cas", Operation::CompareExchange)
+      .Default(std::nullopt);
+}
+
+bool checkPointer(const CallInst &Call) {
+  auto *Ptr = dyn_cast<PointerType>(Call.getArgOperand(0)->getType());
+  if (!Ptr)
+    return false;
+  const unsigned Space = Ptr->getAddressSpace();
+  return Space == 0 || Space == 1 || Space == 3;
+}
+
+Type *valueType(const CallInst &Call, Operation Kind) {
+  if (Kind == Operation::Load)
+    return Call.getType();
+  auto *Operand = Call.getArgOperand(1)->getType();
+  if (Kind != Operation::CompareExchange)
+    return Operand;
+  auto *Pair = dyn_cast<FixedVectorType>(Operand);
+  if (Pair && Pair->getNumElements() == 2)
+    return Pair->getElementType();
+  return nullptr;
+}
+
+bool validControl(Type *Type) {
+  auto *Vector = dyn_cast<FixedVectorType>(Type);
+  return Vector && Vector->getNumElements() == 4 &&
+         Vector->getElementType()->isIntegerTy(32);
+}
+
+bool validWidth(const IntegerType *Type) {
+  return Type && (Type->getBitWidth() == 32 || Type->getBitWidth() == 64);
+}
+
+std::optional<AtomicCall> describe(CallInst &Call, Operation Kind) {
+  const unsigned NumArgs = Kind == Operation::Load ? 2 : 3;
+  if (Call.arg_size() != NumArgs || !checkPointer(Call) ||
+      !validControl(Call.getArgOperand(NumArgs - 1)->getType()))
+    return std::nullopt;
+  auto *Element = dyn_cast_or_null<IntegerType>(valueType(Call, Kind));
+  if (!validWidth(Element))
+    return std::nullopt;
+  if (Kind == Operation::Store ? !Call.getType()->isVoidTy()
+                               : Call.getType() != Element)
+    return std::nullopt;
+  return AtomicCall{&Call, Kind, Element};
+}
+
+Value *field(IRBuilder<> &Builder, Value *Vector, unsigned Index) {
+  if (auto *Scalar = findScalarElement(Vector, Index))
+    return Scalar;
+  return Builder.CreateExtractElement(Vector, Index);
+}
+
+Operands unpack(IRBuilder<> &Builder, const AtomicCall &Atomic) {
+  auto &Call = *Atomic.Call;
+  Value *Compare = nullptr;
+  Value *Write = nullptr;
+  if (Atomic.Kind == Operation::CompareExchange) {
+    Compare = field(Builder, Call.getArgOperand(1), 0);
+    Write = field(Builder, Call.getArgOperand(1), 1);
+  } else if (Atomic.Kind != Operation::Load) {
+    Write = Call.getArgOperand(1);
+  }
+  auto *Control = Call.getArgOperand(Call.arg_size() - 1);
+  return {Call.getArgOperand(0),
+          Compare,
+          Write,
+          field(Builder, Control, 0),
+          field(Builder, Control, 1),
+          field(Builder, Control, 2)};
+}
+
+bool validCasOrders(AtomicOrdering Success, AtomicOrdering Failure) {
+  using A = AtomicOrdering;
+  if (Failure == A::Monotonic)
+    return true;
+  if (Failure == A::SequentiallyConsistent)
+    return Success == A::SequentiallyConsistent;
+  return Failure == A::Acquire && isAcquireOrStronger(Success);
+}
+
+bool validOrders(Operation Kind, Order Success, Order Failure) {
+  using A = AtomicOrdering;
+  if (Kind == Operation::CompareExchange)
+    return validCasOrders(Success.IR, Failure.IR);
+  if (Failure.IR != A::Monotonic)
+    return false;
+  if (Kind == Operation::Load)
+    return Success.IR != A::Release && Success.IR != A::AcquireRelease;
+  if (Kind == Operation::Store)
+    return Success.IR != A::Acquire && Success.IR != A::AcquireRelease;
+  return true;
+}
+
+Value *scopeMatches(IRBuilder<> &Builder, Value *Scope, AtomicScope Choice) {
+  auto *Match = Builder.CreateICmpEQ(
+      Scope, Builder.getInt32(static_cast<unsigned>(Choice)));
+  if (Choice != AtomicScope::WorkGroup)
+    return Match;
+  // PTX has no subgroup scope. CTA is the enclosing scope for subgroup
+  // operations, matching the existing CUDA fence scope for subgroups.
+  return Builder.CreateOr(Match,
+                          Builder.CreateICmpEQ(Scope, Builder.getInt32(4)));
+}
+
+Value *matches(IRBuilder<> &Builder, const Operands &Input, Variant Choice) {
+  auto *Scope = scopeMatches(Builder, Input.Scope, Choice.Scope);
+  auto *Success = Builder.CreateICmpEQ(Input.Success,
+                                       Builder.getInt32(Choice.Success.Source));
+  if (!Input.Compare)
+    return Builder.CreateAnd(Scope, Success);
+  auto *Failure = Builder.CreateICmpEQ(Input.Failure,
+                                       Builder.getInt32(Choice.Failure.Source));
+  return Builder.CreateAnd(Scope, Builder.CreateAnd(Success, Failure));
+}
+
+struct Access {
+  const AtomicCall &Atomic;
+  const Operands &Input;
+  Variant Choice;
+};
+
+Value *materialize(IRBuilder<> &Builder, const Access &Request) {
+  const auto &[Atomic, Input, Choice] = Request;
+  const auto Scope = scopedAtomicId(Builder.getContext(), Choice.Scope);
+  const Align Alignment(Atomic.Type->getBitWidth() / 8);
+  switch (Atomic.Kind) {
+  case Operation::Load: {
+    auto *Load =
+        Builder.CreateAlignedLoad(Atomic.Type, Input.Pointer, Alignment, true);
+    Load->setAtomic(Choice.Success.IR, Scope);
+    return Load;
+  }
+  case Operation::Store: {
+    auto *Store = Builder.CreateAlignedStore(Input.ValueToWrite, Input.Pointer,
+                                             Alignment, true);
+    Store->setAtomic(Choice.Success.IR, Scope);
+    return nullptr;
+  }
+  case Operation::Add: {
+    auto *Add = Builder.CreateAtomicRMW(AtomicRMWInst::Add, Input.Pointer,
+                                        Input.ValueToWrite, Alignment,
+                                        Choice.Success.IR, Scope);
+    Add->setVolatile(true);
+    return Add;
+  }
+  case Operation::CompareExchange: {
+    auto *CAS = Builder.CreateAtomicCmpXchg(
+        Input.Pointer, Input.Compare, Input.ValueToWrite, Alignment,
+        Choice.Success.IR, Choice.Failure.IR, Scope);
+    CAS->setVolatile(true);
+    return Builder.CreateExtractValue(CAS, 0);
+  }
+  }
+  llvm_unreachable("unknown scoped atomic operation");
+}
+
+bool mightBe(Value *Value, unsigned Expected) {
+  const auto *Constant = dyn_cast<ConstantInt>(Value);
+  return !Constant || Constant->equalsInt(Expected);
+}
+
+bool mightChooseScope(Value *Value, AtomicScope Scope) {
+  return mightBe(Value, static_cast<unsigned>(Scope)) ||
+         (Scope == AtomicScope::WorkGroup && mightBe(Value, 4));
+}
+
+struct OrderingPair {
+  Order Success;
+  Order Failure;
+};
+
+std::vector<OrderingPair> orderings(Operation Kind, const Operands &Input) {
+  std::vector<OrderingPair> Result;
+  for (Order Success : Orders)
+    for (Order Failure : Orders)
+      if (validOrders(Kind, Success, Failure) &&
+          mightBe(Input.Success, Success.Source) &&
+          mightBe(Input.Failure, Failure.Source))
+        Result.push_back({Success, Failure});
+  return Result;
+}
+
+std::vector<Variant> variants(Operation Kind, const Operands &Input) {
+  std::vector<Variant> Result;
+  const auto Orderings = orderings(Kind, Input);
+  for (auto Scope : AtomicScopes) {
+    if (!mightChooseScope(Input.Scope, Scope))
+      continue;
+    for (auto Pair : Orderings)
+      Result.push_back({Scope, Pair.Success, Pair.Failure});
+  }
+  return Result;
+}
+
+void createVariant(IRBuilder<> &Dispatch, PHINode *Result,
+                   const Access &Request) {
+  auto *Entry = Dispatch.GetInsertBlock();
+  auto *Function = Entry->getParent();
+  auto *Merge = Request.Atomic.Call->getParent();
+  auto *Selected = BasicBlock::Create(Function->getContext(), "atomic.selected",
+                                      Function, Merge);
+  auto *Next = BasicBlock::Create(Function->getContext(), "atomic.next",
+                                  Function, Merge);
+  Dispatch.CreateCondBr(matches(Dispatch, Request.Input, Request.Choice),
+                        Selected, Next);
+  IRBuilder<> Operation(Selected);
+  auto *Value = materialize(Operation, Request);
+  Operation.CreateBr(Merge);
+  if (Result)
+    Result->addIncoming(Value, Selected);
+  Dispatch.SetInsertPoint(Next);
+}
+
+bool lower(AtomicCall Atomic) {
+  auto &Call = *Atomic.Call;
+  IRBuilder<> Builder(&Call);
+  auto Input = unpack(Builder, Atomic);
+  const auto Choices = variants(Atomic.Kind, Input);
+  if (Choices.empty())
+    return false;
+  if (isa<ConstantInt>(Input.Scope) && isa<ConstantInt>(Input.Success) &&
+      (!Input.Compare || isa<ConstantInt>(Input.Failure))) {
+    for (auto Choice : Choices) {
+      if (cast<ConstantInt>(matches(Builder, Input, Choice))->isZero())
+        continue;
+      if (auto *Value = materialize(Builder, {Atomic, Input, Choice}))
+        Call.replaceAllUsesWith(Value);
+      Call.eraseFromParent();
+      return true;
+    }
+    return false;
+  }
+
+  auto *Entry = Call.getParent();
+  auto *Merge = Entry->splitBasicBlock(Call.getIterator(), "atomic.merge");
+  Entry->getTerminator()->eraseFromParent();
+  IRBuilder<> Dispatch(Entry);
+  auto *Result = Call.getType()->isVoidTy()
+                     ? nullptr
+                     : PHINode::Create(Call.getType(), Choices.size(),
+                                       "atomic.old", &Call);
+  for (auto Choice : Choices)
+    createVariant(Dispatch, Result, {Atomic, Input, Choice});
+  // OpenCL does not define behavior for invalid order/scope combinations.
+  Dispatch.CreateUnreachable();
+  if (Result)
+    Call.replaceAllUsesWith(Result);
+  Call.eraseFromParent();
+  return true;
+}
+
+bool inlineAtomicWrapper(Function &Wrapper) {
+  SmallVector<CallBase *, 8> Sites;
+  for (auto *User : Wrapper.users())
+    if (auto *Call = dyn_cast<CallBase>(User))
+      Sites.push_back(Call);
+  for (auto *Call : Sites) {
+    InlineFunctionInfo Info;
+    if (!InlineFunction(*Call, Info).isSuccess())
+      return false;
+  }
+  return true;
+}
+
+void promoteWrapperStorage(Function &Function) {
+  SmallVector<AllocaInst *, 16> Storage;
+  if (Function.empty())
+    return;
+  for (auto &Instruction : Function.getEntryBlock())
+    if (auto *Alloca = dyn_cast<AllocaInst>(&Instruction);
+        Alloca && isAllocaPromotable(Alloca))
+      Storage.push_back(Alloca);
+  if (!Storage.empty()) {
+    DominatorTree Tree(Function);
+    PromoteMemToReg(Storage, Tree);
+  }
+}
+
+bool hasAtomicCall(const Function &Function) {
+  return any_of(instructions(Function), [](const Instruction &Instruction) {
+    const auto *Call = dyn_cast<CallBase>(&Instruction);
+    return Call && Call->getCalledFunction() &&
+           operation(Call->getCalledFunction()->getName()).has_value();
+  });
+}
+
+bool specializeAtomicWrappers(Module &Module) {
+  // The two OpenCL library wrappers were built at -O0. Specialize only
+  // wrappers that carry the scoped ABI, not unrelated application functions.
+  for (StringRef Prefix : {"__pocl_atomic_", "_cl_atomic_"}) {
+    SmallVector<Function *, 8> Wrappers;
+    for (auto &Function : Module)
+      if (overloadedName(Function.getName()).starts_with(Prefix) &&
+          hasAtomicCall(Function))
+        Wrappers.push_back(&Function);
+    for (auto *Wrapper : Wrappers) {
+      if (!inlineAtomicWrapper(*Wrapper))
+        return false;
+      if (Wrapper->use_empty())
+        Wrapper->eraseFromParent();
+    }
+  }
+  return true;
+}
+
+} // namespace
+
+bool materializeGpidlScopedAtomics(llvm::Module &Module) {
+  if (!specializeAtomicWrappers(Module)) {
+    POCL_MSG_ERR(
+        "[CUDA] cannot inline the GPIDL scoped atomic library wrapper\n");
+    return false;
+  }
+  for (auto &Function : Module)
+    if (hasAtomicCall(Function))
+      promoteWrapperStorage(Function);
+
+  std::vector<AtomicCall> Calls;
+  for (auto &Function : Module) {
+    auto Kind = operation(Function.getName());
+    if (!Kind)
+      continue;
+    for (auto *User : Function.users()) {
+      auto *Call = dyn_cast<CallInst>(User);
+      auto Atomic = Call ? describe(*Call, *Kind) : std::nullopt;
+      if (!Atomic) {
+        POCL_MSG_ERR("[CUDA] invalid GPIDL scoped atomic library call\n");
+        return false;
+      }
+      Calls.push_back(*Atomic);
+    }
+  }
+  for (auto Atomic : Calls) {
+    if (!lower(Atomic)) {
+      POCL_MSG_ERR("[CUDA] invalid GPIDL scoped atomic order or scope\n");
+      return false;
+    }
+  }
+  return true;
+}
+
+} // namespace pocl::cuda

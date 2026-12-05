@@ -36,6 +36,8 @@ set(CUDA_PTX_SOURCES
   pocl-ptx-gen.cc
   pocl-ptx-global-storage.cc
   pocl-ptx-gpidl-flat-memory.cc
+  pocl-ptx-scoped-atomics.cc
+  pocl-ptx-scoped-atomic-emission.cc
   pocl-ptx-gpidl-addresses.cc
   pocl-ptx-gpidl-local-pointers.cc
   pocl-ptx-gen.h
