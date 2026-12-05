@@ -10,8 +10,6 @@ __pocl_gpidl_atomic_v1_load (volatile Q ATOMIC_TYPE *, int4);
 void _CL_OVERLOADABLE
 __pocl_gpidl_atomic_v1_store (volatile Q ATOMIC_TYPE *, NONATOMIC_TYPE, int4);
 NONATOMIC_TYPE _CL_OVERLOADABLE
-__pocl_gpidl_atomic_v1_add (volatile Q ATOMIC_TYPE *, NONATOMIC_TYPE, int4);
-NONATOMIC_TYPE _CL_OVERLOADABLE
 __pocl_gpidl_atomic_v1_cas (volatile Q ATOMIC_TYPE *, POCL_ATOMIC_PAIR, int4);
 
 #define POCL_ATOMIC_CONTROL(SUCCESS, FAILURE, SCOPE)                          \
@@ -34,14 +32,31 @@ QUAL (__pocl_atomic_store) (volatile Q ATOMIC_TYPE *object,
       object, desired, POCL_ATOMIC_CONTROL (order, memory_order_relaxed, scope));
 }
 
-NONATOMIC_TYPE _CL_OVERLOADABLE
-QUAL (__pocl_atomic_fetch_add) (volatile Q ATOMIC_TYPE *object,
-                                NONATOMIC_TYPE value, memory_order order,
-                                memory_scope scope)
-{
-  return __pocl_gpidl_atomic_v1_add (
-      object, value, POCL_ATOMIC_CONTROL (order, memory_order_relaxed, scope));
-}
+#define POCL_DEFINE_SCOPED_RMW(FUNCTION, MARKER)                           \
+  NONATOMIC_TYPE _CL_OVERLOADABLE                                          \
+  MARKER (volatile Q ATOMIC_TYPE *, NONATOMIC_TYPE, int4);                  \
+  NONATOMIC_TYPE _CL_OVERLOADABLE QUAL (FUNCTION) (                        \
+      volatile Q ATOMIC_TYPE *object, NONATOMIC_TYPE value,                 \
+      memory_order order, memory_scope scope)                              \
+  {                                                                        \
+    return MARKER (object, value,                                           \
+                   POCL_ATOMIC_CONTROL (order, memory_order_relaxed, scope)); \
+  }
+
+POCL_DEFINE_SCOPED_RMW (__pocl_atomic_exchange, __pocl_gpidl_atomic_v1_exchange)
+POCL_DEFINE_SCOPED_RMW (__pocl_atomic_fetch_add, __pocl_gpidl_atomic_v1_add)
+POCL_DEFINE_SCOPED_RMW (__pocl_atomic_fetch_sub, __pocl_gpidl_atomic_v1_sub)
+POCL_DEFINE_SCOPED_RMW (__pocl_atomic_fetch_and, __pocl_gpidl_atomic_v1_and)
+POCL_DEFINE_SCOPED_RMW (__pocl_atomic_fetch_or, __pocl_gpidl_atomic_v1_or)
+POCL_DEFINE_SCOPED_RMW (__pocl_atomic_fetch_xor, __pocl_gpidl_atomic_v1_xor)
+#ifdef POCL_SIGNED_INTEGER
+POCL_DEFINE_SCOPED_RMW (__pocl_atomic_fetch_min, __pocl_gpidl_atomic_v1_smin)
+POCL_DEFINE_SCOPED_RMW (__pocl_atomic_fetch_max, __pocl_gpidl_atomic_v1_smax)
+#else
+POCL_DEFINE_SCOPED_RMW (__pocl_atomic_fetch_min, __pocl_gpidl_atomic_v1_umin)
+POCL_DEFINE_SCOPED_RMW (__pocl_atomic_fetch_max, __pocl_gpidl_atomic_v1_umax)
+#endif
+#undef POCL_DEFINE_SCOPED_RMW
 
 /* Hardware returns the old value with strong CAS semantics. OpenCL weak CAS
  * permits spurious failure, so the same primitive also implements weak. */

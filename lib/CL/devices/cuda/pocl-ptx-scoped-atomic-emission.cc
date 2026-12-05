@@ -1,4 +1,5 @@
 #include "pocl-ptx-scoped-atomics.h"
+#include "pocl-ptx-scoped-rmw.h"
 
 #include "pocl_debug.h"
 #include <llvm/IR/IRBuilder.h>
@@ -50,16 +51,16 @@ std::optional<MemoryOp> memoryOp(Instruction &Instruction) {
                     Store->getOrdering(),
                     None,
                     Store->getSyncScopeID()};
-  if (auto *Add = dyn_cast<AtomicRMWInst>(&Instruction))
-    return MemoryOp{Add,
-                    Add->getPointerOperand(),
-                    Add->getValOperand(),
+  if (auto *Rmw = dyn_cast<AtomicRMWInst>(&Instruction))
+    return MemoryOp{Rmw,
+                    Rmw->getPointerOperand(),
+                    Rmw->getValOperand(),
                     nullptr,
-                    dyn_cast<IntegerType>(Add->getType()),
-                    Add->getAlign(),
-                    Add->getOrdering(),
+                    dyn_cast<IntegerType>(Rmw->getType()),
+                    Rmw->getAlign(),
+                    Rmw->getOrdering(),
                     None,
-                    Add->getSyncScopeID()};
+                    Rmw->getSyncScopeID()};
   if (auto *CAS = dyn_cast<AtomicCmpXchgInst>(&Instruction))
     return MemoryOp{CAS,
                     CAS->getPointerOperand(),
@@ -99,7 +100,7 @@ bool validate(const MemoryOp &Access) {
       (Access.Type->getBitWidth() != 32 && Access.Type->getBitWidth() != 64))
     return false;
   if (auto *Rmw = dyn_cast<AtomicRMWInst>(Access.IR);
-      Rmw && Rmw->getOperation() != AtomicRMWInst::Add)
+      Rmw && !findScopedRmw(Rmw->getOperation()))
     return false;
   return Access.Alignment.value() >= Access.Type->getBitWidth() / 8;
 }
@@ -134,14 +135,26 @@ std::string assembly(const TargetOp &Target) {
     return Code + "ld" + Qualifiers + ".b" + TypeBits + " $0, [$1];";
   if (isa<StoreInst>(Access.IR))
     return Code + "st" + Qualifiers + ".b" + TypeBits + " [$0], $1;";
-  if (isa<AtomicRMWInst>(Access.IR))
-    return Code + "atom" + Qualifiers + ".add.u" + TypeBits + " $0, [$1], $2;";
+  if (auto *Rmw = dyn_cast<AtomicRMWInst>(Access.IR)) {
+    const auto &Op = *findScopedRmw(Rmw->getOperation());
+    return Code + "atom" + Qualifiers + Op.PtxOpcodeAndType.str() + TypeBits +
+           " $0, [$1], $2;";
+  }
 
   Code += "atom" + Qualifiers + ".cas.b" + TypeBits + " $0, [$1], $2, $3;";
   if (acquireOnSuccessOnly(Access))
     Code += "{ .reg .pred p; setp.eq.u" + TypeBits +
             " p, $0, $2; @p fence.acq_rel." + Target.Scope.str() + "; }";
   return Code;
+}
+
+Value *rmwOperand(IRBuilder<> &Builder, const MemoryOp &Access) {
+  const auto *Rmw = dyn_cast<AtomicRMWInst>(Access.IR);
+  // PTX has no atomic subtraction. Addition of the modulo-width negation
+  // preserves the integer RMW operation, including the signed minimum value.
+  if (Rmw && Rmw->getOperation() == AtomicRMWInst::Sub)
+    return Builder.CreateNeg(Access.ValueToWrite);
+  return Access.ValueToWrite;
 }
 
 CallInst *emitInstruction(IRBuilder<> &Builder, TargetOp Target) {
@@ -156,7 +169,7 @@ CallInst *emitInstruction(IRBuilder<> &Builder, TargetOp Target) {
   if (Access.Compare)
     Operands.push_back(Access.Compare);
   if (Access.ValueToWrite)
-    Operands.push_back(Access.ValueToWrite);
+    Operands.push_back(rmwOperand(Builder, Access));
   SmallVector<Type *, 3> Types;
   for (auto *Operand : Operands)
     Types.push_back(Operand->getType());

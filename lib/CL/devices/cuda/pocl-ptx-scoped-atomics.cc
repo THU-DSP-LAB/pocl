@@ -1,4 +1,5 @@
 #include "pocl-ptx-scoped-atomics.h"
+#include "pocl-ptx-scoped-rmw.h"
 
 #include "pocl_debug.h"
 #include <llvm/Analysis/ValueTracking.h>
@@ -17,7 +18,12 @@ namespace {
 
 using namespace llvm;
 
-enum class Operation { Load, Store, Add, CompareExchange };
+enum class Operation { Load, Store, Rmw, CompareExchange };
+
+struct AtomicOperation {
+  Operation Kind;
+  AtomicRMWInst::BinOp Rmw = AtomicRMWInst::BAD_BINOP;
+};
 
 struct Order {
   unsigned Source;
@@ -33,6 +39,7 @@ struct AtomicCall {
   CallInst *Call;
   Operation Kind;
   IntegerType *Type;
+  AtomicRMWInst::BinOp Rmw;
 };
 
 struct Operands {
@@ -59,15 +66,17 @@ StringRef overloadedName(StringRef Name) {
   return Name.take_front(Size);
 }
 
-std::optional<Operation> operation(StringRef Name) {
+std::optional<AtomicOperation> operation(StringRef Name) {
   auto Base = overloadedName(Name);
   if (!Base.consume_front("__pocl_gpidl_atomic_v1_"))
     return std::nullopt;
-  return StringSwitch<std::optional<Operation>>(Base)
-      .Case("load", Operation::Load)
-      .Case("store", Operation::Store)
-      .Case("add", Operation::Add)
-      .Case("cas", Operation::CompareExchange)
+  for (const auto &Entry : ScopedRmwOperations)
+    if (Entry.Marker == Base)
+      return AtomicOperation{Operation::Rmw, Entry.Operation};
+  return StringSwitch<std::optional<AtomicOperation>>(Base)
+      .Case("load", AtomicOperation{Operation::Load})
+      .Case("store", AtomicOperation{Operation::Store})
+      .Case("cas", AtomicOperation{Operation::CompareExchange})
       .Default(std::nullopt);
 }
 
@@ -101,7 +110,8 @@ bool validWidth(const IntegerType *Type) {
   return Type && (Type->getBitWidth() == 32 || Type->getBitWidth() == 64);
 }
 
-std::optional<AtomicCall> describe(CallInst &Call, Operation Kind) {
+std::optional<AtomicCall> describe(CallInst &Call, AtomicOperation Op) {
+  const auto Kind = Op.Kind;
   const unsigned NumArgs = Kind == Operation::Load ? 2 : 3;
   if (Call.arg_size() != NumArgs || !checkPointer(Call) ||
       !validControl(Call.getArgOperand(NumArgs - 1)->getType()))
@@ -112,7 +122,7 @@ std::optional<AtomicCall> describe(CallInst &Call, Operation Kind) {
   if (Kind == Operation::Store ? !Call.getType()->isVoidTy()
                                : Call.getType() != Element)
     return std::nullopt;
-  return AtomicCall{&Call, Kind, Element};
+  return AtomicCall{&Call, Kind, Element, Op.Rmw};
 }
 
 Value *field(IRBuilder<> &Builder, Value *Vector, unsigned Index) {
@@ -207,12 +217,12 @@ Value *materialize(IRBuilder<> &Builder, const Access &Request) {
     Store->setAtomic(Choice.Success.IR, Scope);
     return nullptr;
   }
-  case Operation::Add: {
-    auto *Add = Builder.CreateAtomicRMW(AtomicRMWInst::Add, Input.Pointer,
+  case Operation::Rmw: {
+    auto *Rmw = Builder.CreateAtomicRMW(Atomic.Rmw, Input.Pointer,
                                         Input.ValueToWrite, Alignment,
                                         Choice.Success.IR, Scope);
-    Add->setVolatile(true);
-    return Add;
+    Rmw->setVolatile(true);
+    return Rmw;
   }
   case Operation::CompareExchange: {
     auto *CAS = Builder.CreateAtomicCmpXchg(
@@ -386,11 +396,11 @@ bool specializeAtomicWrappers(Module &Module) {
 }
 
 std::optional<SmallVector<AtomicCall, 8>> callsTo(Function &Function,
-                                                  Operation Kind) {
+                                                  AtomicOperation Op) {
   SmallVector<AtomicCall, 8> Calls;
   for (auto *User : Function.users()) {
     auto *Call = dyn_cast<CallInst>(User);
-    auto Atomic = Call ? describe(*Call, Kind) : std::nullopt;
+    auto Atomic = Call ? describe(*Call, Op) : std::nullopt;
     if (!Atomic)
       return std::nullopt;
     Calls.push_back(*Atomic);
