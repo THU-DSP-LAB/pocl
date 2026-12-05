@@ -8,7 +8,14 @@ extern "C" {
 #endif
 
 typedef struct pocl_host_queue pocl_host_queue;
-typedef cl_int (*pocl_host_queue_prepare) (_cl_command_node *command);
+typedef struct
+{
+  cl_int status;
+  void *execution;
+} pocl_host_prepared_command;
+
+typedef pocl_host_prepared_command (*pocl_host_queue_prepare) (
+    const _cl_command_node *command);
 
 typedef struct
 {

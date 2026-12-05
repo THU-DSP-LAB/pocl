@@ -165,11 +165,16 @@ struct pocl_host_queue
             continue;
           }
 
-        const cl_int status = prepare_command (claimed);
-        if (status == CL_SUCCESS)
-          pocl_exec_command (claimed);
-        else
-          POCL_UPDATE_EVENT_FAILED (status, claimed->sync.event.event);
+        const pocl_host_prepared_command prepared = prepare_command (claimed);
+        if (prepared.status != CL_SUCCESS)
+          {
+            POCL_UPDATE_EVENT_FAILED (prepared.status, claimed->sync.event.event);
+            continue;
+          }
+
+        if (prepared.execution != nullptr)
+          claimed->command.run.device_data = prepared.execution;
+        pocl_exec_command (claimed);
       }
 
     /* The last event can release the public queue on this thread. Its driver

@@ -35,10 +35,12 @@
 #define POCL_BASIC_H
 
 #include "pocl_cl.h"
+#include "pocl_host_queue.h"
 
 #include "prototypes.inc"
 GEN_PROTOTYPES (basic)
 
-cl_int pocl_basic_prepare_command (_cl_command_node *command);
+pocl_host_prepared_command
+pocl_basic_prepare_command (const _cl_command_node *command);
 
 #endif /* POCL_BASIC_H */

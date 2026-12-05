@@ -27,159 +27,230 @@
 #include "common.h"
 #include "common_driver.h"
 #include "common_utils.h"
+#include "pocl_builtin_kernels.h"
 #include "pocl_host_queue.h"
 #include "pocl_util.h"
 #include "pocl_workgroup_func.h"
 
-static cl_int
-initialize_program_storage (const _cl_command_node *node)
+typedef struct
 {
-  cl_program program = node->command.run.kernel->program;
-  const cl_uint dev_i = node->program_device_i;
-  POCL_LOCK_OBJ (program);
-  const bool needs_storage = program->gvar_storage[dev_i] == NULL;
-  const cl_int status = pocl_driver_build_gvar_init_kernel (
-      program, dev_i, node->device, pocl_cpu_gvar_init_callback);
-  if (status != CL_SUCCESS && needs_storage)
-    {
-      pocl_aligned_free (program->gvar_storage[dev_i]);
-      program->gvar_storage[dev_i] = NULL;
-    }
-  POCL_UNLOCK_OBJ (program);
-  return status;
-}
+  void *entry;
+  void *handle;
+  void *printf_buffer;
+  void *slots[];
+} basic_kernel_execution;
 
-cl_int
-pocl_basic_prepare_command (_cl_command_node *command)
+typedef struct
 {
-  if (command->type != CL_COMMAND_NDRANGE_KERNEL
-      || command->command.run.kernel->program->builtin_kernel_attributes)
-    return CL_SUCCESS;
+  cl_int status;
+  void *value;
+  cl_bool indirect;
+} basic_kernel_argument;
 
-  _cl_command_run *const run = &command->command.run;
-  run->pc.printf_buffer = pocl_host_queue_printf_storage (
-      command->sync.event.event->queue->data, command->device->printf_buffer_size);
-  if (run->pc.printf_buffer == NULL)
-    return CL_OUT_OF_HOST_MEMORY;
-
-  const cl_int program_status = initialize_program_storage (command);
-  if (program_status != CL_SUCCESS)
-    return program_status;
-
-  run->device_data
-      = pocl_check_kernel_dlhandle_cache (command, CL_TRUE, CL_TRUE);
-  return run->device_data ? CL_SUCCESS : CL_FAILED;
-}
-
-static void *
-pointer_slot (void *value)
+static basic_kernel_argument
+storage_argument (size_t size)
 {
-  void **slot = malloc (sizeof (*slot));
-  *slot = value;
-  return slot;
+  if (size == 0)
+    return (basic_kernel_argument){ CL_SUCCESS, NULL, CL_TRUE };
+  void *storage = pocl_aligned_malloc (MAX_EXTENDED_ALIGNMENT, size);
+  return (basic_kernel_argument){ storage ? CL_SUCCESS : CL_OUT_OF_HOST_MEMORY,
+                                  storage, CL_TRUE };
 }
 
 static void *
 buffer_argument (const struct pocl_argument *arg, cl_device_id device)
 {
   if (arg->value == NULL)
-    return pointer_slot (NULL);
+    return NULL;
   if (arg->is_raw_ptr)
-    return pointer_slot (*(void **)arg->value);
+    return *(void **)arg->value;
   cl_mem memory = *(cl_mem *)arg->value;
-  return pointer_slot (memory->device_ptrs[device->global_mem_id].mem_ptr);
+  return memory->device_ptrs[device->global_mem_id].mem_ptr;
 }
 
-static void *
+static basic_kernel_argument
 image_argument (struct pocl_argument *arg, cl_device_id device)
 {
+  const basic_kernel_argument result = storage_argument (sizeof (dev_image_t));
+  if (result.status != CL_SUCCESS)
+    return result;
+
   dev_image_t image = { NULL };
   pocl_fill_dev_image_t (&image, arg, device);
-  void *storage
-      = pocl_aligned_malloc (MAX_EXTENDED_ALIGNMENT, sizeof (image));
-  memcpy (storage, &image, sizeof (image));
-  return pointer_slot (storage);
+  memcpy (result.value, &image, sizeof (image));
+  return result;
 }
 
-static void *
-local_argument (size_t size)
-{
-  return pointer_slot (size == 0
-                           ? NULL
-                           : pocl_aligned_malloc (MAX_EXTENDED_ALIGNMENT, size));
-}
-
-static void *
+static basic_kernel_argument
 kernel_argument (const _cl_command_node *cmd, unsigned i)
 {
   struct pocl_argument *arg = &cmd->command.run.arguments[i];
-  const pocl_argument_info *info = &cmd->command.run.kernel->meta->arg_info[i];
-  if (ARG_IS_LOCAL (*info))
-    return local_argument (arg->size);
-  if (info->type == POCL_ARG_TYPE_POINTER)
-    return buffer_argument (arg, cmd->device);
-  if (info->type == POCL_ARG_TYPE_IMAGE)
+  const pocl_argument_info info = cmd->command.run.kernel->meta->arg_info[i];
+  if (ARG_IS_LOCAL (info))
+    return storage_argument (arg->size);
+  if (info.type == POCL_ARG_TYPE_POINTER)
+    return (basic_kernel_argument){ CL_SUCCESS, buffer_argument (arg, cmd->device),
+                                    CL_TRUE };
+  if (info.type == POCL_ARG_TYPE_IMAGE)
     return image_argument (arg, cmd->device);
-  if (info->type == POCL_ARG_TYPE_SAMPLER)
+  if (info.type == POCL_ARG_TYPE_SAMPLER)
     {
       dev_sampler_t sampler;
       pocl_fill_dev_sampler_t (&sampler, arg);
-      return pointer_slot ((void *)sampler);
+      return (basic_kernel_argument){ CL_SUCCESS, (void *)sampler, CL_TRUE };
     }
-  return arg->value;
+  return (basic_kernel_argument){ CL_SUCCESS, arg->value, CL_FALSE };
 }
 
-static void **
+static size_t
+argument_count (const _cl_command_node *cmd)
+{
+  const pocl_kernel_metadata_t *meta = cmd->command.run.kernel->meta;
+  const pocl_kernel_device_layout *layout
+      = pocl_kernel_layout (meta, cmd->program_device_i);
+  return (size_t)meta->num_args + layout->num_locals;
+}
+
+static basic_kernel_argument
+pack_argument (const _cl_command_node *cmd, size_t i)
+{
+  const pocl_kernel_metadata_t *meta = cmd->command.run.kernel->meta;
+  if (i < meta->num_args)
+    return kernel_argument (cmd, i);
+
+  const pocl_kernel_device_layout *layout
+      = pocl_kernel_layout (meta, cmd->program_device_i);
+  return storage_argument (layout->local_sizes[i - meta->num_args]);
+}
+
+static cl_bool
+owns_argument_storage (const pocl_kernel_metadata_t *meta, size_t i)
+{
+  if (i >= meta->num_args)
+    return CL_TRUE;
+  const pocl_argument_info info = meta->arg_info[i];
+  return ARG_IS_LOCAL (info) || info.type == POCL_ARG_TYPE_IMAGE;
+}
+
+static void
+release_execution (const _cl_command_node *cmd,
+                   basic_kernel_execution *execution, size_t count)
+{
+  void **values = execution->slots + argument_count (cmd);
+  const pocl_kernel_metadata_t *meta = cmd->command.run.kernel->meta;
+  while (count != 0)
+    {
+      --count;
+      if (owns_argument_storage (meta, count))
+        pocl_aligned_free (values[count]);
+    }
+
+  if (execution->handle != NULL)
+    pocl_release_dlhandle_cache (execution->handle);
+  free (execution);
+}
+
+static pocl_host_prepared_command
 pack_arguments (const _cl_command_node *cmd)
 {
-  const pocl_kernel_metadata_t *meta = cmd->command.run.kernel->meta;
-  const pocl_kernel_device_layout *layout
-      = pocl_kernel_layout (meta, cmd->program_device_i);
-  void **arguments = malloc (sizeof (*arguments)
-                              * (meta->num_args + layout->num_locals));
-  for (unsigned i = 0; i < meta->num_args; ++i)
-    arguments[i] = kernel_argument (cmd, i);
-  for (unsigned i = 0; i < layout->num_locals; ++i)
-    arguments[meta->num_args + i] = local_argument (layout->local_sizes[i]);
-  return arguments;
-}
+  const size_t count = argument_count (cmd);
+  if (count > (SIZE_MAX - sizeof (basic_kernel_execution)) / (2 * sizeof (void *)))
+    return (pocl_host_prepared_command){ CL_OUT_OF_HOST_MEMORY, NULL };
 
-static void
-free_argument (pocl_argument_info info, void *argument)
-{
-  if (ARG_IS_LOCAL (info) || info.type == POCL_ARG_TYPE_IMAGE)
+  basic_kernel_execution *execution
+      = calloc (1, sizeof (*execution) + 2 * count * sizeof (void *));
+  if (execution == NULL)
+    return (pocl_host_prepared_command){ CL_OUT_OF_HOST_MEMORY, NULL };
+
+  void **values = execution->slots + count;
+  for (size_t i = 0; i < count; ++i)
     {
-      pocl_aligned_free (*(void **)argument);
-      free (argument);
+      const basic_kernel_argument arg = pack_argument (cmd, i);
+      if (arg.status != CL_SUCCESS)
+        {
+          release_execution (cmd, execution, i);
+          return (pocl_host_prepared_command){ arg.status, NULL };
+        }
+      values[i] = arg.value;
+      execution->slots[i] = arg.indirect ? &values[i] : arg.value;
     }
-  else if (info.type == POCL_ARG_TYPE_POINTER
-           || info.type == POCL_ARG_TYPE_SAMPLER)
-    free (argument);
+  return (pocl_host_prepared_command){ CL_SUCCESS, execution };
 }
 
-static void
-free_arguments (const _cl_command_node *cmd, void **arguments)
+typedef struct
 {
-  const pocl_kernel_metadata_t *meta = cmd->command.run.kernel->meta;
-  const pocl_kernel_device_layout *layout
-      = pocl_kernel_layout (meta, cmd->program_device_i);
-  for (unsigned i = 0; i < meta->num_args; ++i)
-    free_argument (meta->arg_info[i], arguments[i]);
-  for (unsigned i = 0; i < layout->num_locals; ++i)
+  void *entry;
+  void *handle;
+} basic_workgroup;
+
+static basic_workgroup
+resolve_work_group (const _cl_command_node *command)
+{
+  /* The cache API fills a launch-local workgroup slot. Keep the canonical
+     queued node unchanged until its queue accepts the complete preparation. */
+  _cl_command_node lookup = *command;
+  void *handle = pocl_check_kernel_dlhandle_cache (&lookup, CL_TRUE, CL_TRUE);
+  return (basic_workgroup){ lookup.command.run.wg, handle };
+}
+
+static cl_bool
+has_work_groups (const _cl_command_node *command)
+{
+  const struct pocl_context *launch = &command->command.run.pc;
+  return launch->num_groups[0] && launch->num_groups[1] && launch->num_groups[2];
+}
+
+static cl_int
+prepare_program_storage (const _cl_command_node *command)
+{
+  return pocl_driver_build_gvar_init_kernel (
+      command->command.run.kernel->program, command->program_device_i,
+      command->device, pocl_cpu_gvar_init_callback);
+}
+
+pocl_host_prepared_command
+pocl_basic_prepare_command (const _cl_command_node *command)
+{
+  if (command->type != CL_COMMAND_NDRANGE_KERNEL
+      || command->command.run.kernel->program->builtin_kernel_attributes
+      || !has_work_groups (command))
+    return (pocl_host_prepared_command){ CL_SUCCESS, NULL };
+
+  const cl_int program_status = prepare_program_storage (command);
+  if (program_status != CL_SUCCESS)
+    return (pocl_host_prepared_command){ program_status, NULL };
+
+  void *printf_buffer = pocl_host_queue_printf_storage (
+      command->sync.event.event->queue->data, command->device->printf_buffer_size);
+  if (printf_buffer == NULL)
+    return (pocl_host_prepared_command){ CL_OUT_OF_HOST_MEMORY, NULL };
+
+  const pocl_host_prepared_command args = pack_arguments (command);
+  if (args.status != CL_SUCCESS)
+    return args;
+
+  basic_kernel_execution *execution = args.execution;
+  const basic_workgroup resolved = resolve_work_group (command);
+  if (resolved.handle == NULL)
     {
-      void *slot = arguments[meta->num_args + i];
-      pocl_aligned_free (*(void **)slot);
-      free (slot);
+      release_execution (command, execution, argument_count (command));
+      return (pocl_host_prepared_command){ CL_FAILED, NULL };
     }
-  free (arguments);
+
+  execution->entry = resolved.entry;
+  execution->handle = resolved.handle;
+  execution->printf_buffer = printf_buffer;
+  return args;
 }
 
 static void
-run_work_groups (const _cl_command_node *cmd, void **arguments)
+run_work_groups (const _cl_command_node *cmd,
+                 const basic_kernel_execution *execution)
 {
   cl_program program = cmd->command.run.kernel->program;
   struct pocl_context launch = cmd->command.run.pc;
   uint32_t position = 0;
+  launch.printf_buffer = execution->printf_buffer;
   launch.printf_buffer_position = &position;
   launch.printf_buffer_capacity = cmd->device->printf_buffer_size;
   launch.global_var_buffer = program->gvar_storage[cmd->program_device_i];
@@ -189,11 +260,11 @@ run_work_groups (const _cl_command_node *cmd, void **arguments)
   pocl_cpu_setup_rm_and_ftz (
       cmd->device, program->device_state[cmd->program_device_i].flush_denorms);
 
-  pocl_workgroup_func work_group = (pocl_workgroup_func)cmd->command.run.wg;
+  pocl_workgroup_func work_group = (pocl_workgroup_func)execution->entry;
   for (size_t z = 0; z < launch.num_groups[2]; ++z)
     for (size_t y = 0; y < launch.num_groups[1]; ++y)
       for (size_t x = 0; x < launch.num_groups[0]; ++x)
-        work_group ((uint8_t *)arguments, (uint8_t *)&launch, x, y, z);
+        work_group ((uint8_t *)execution->slots, (uint8_t *)&launch, x, y, z);
 
   pocl_cpu_restore_rm_and_ftz (rm, ftz);
 
@@ -216,18 +287,14 @@ pocl_basic_run (void *data, _cl_command_node *cmd)
       return;
     }
 
-  /* Basic never requests device-side local allocation. */
+  /* Basic workgroups always use host-allocated local memory. */
   assert (!cmd->device->device_alloca_locals);
-  const struct pocl_context *launch = &cmd->command.run.pc;
-  if (launch->num_groups[0] != 0 && launch->num_groups[1] != 0
-      && launch->num_groups[2] != 0)
-    {
-      void **arguments = pack_arguments (cmd);
-      run_work_groups (cmd, arguments);
-      free_arguments (cmd, arguments);
-    }
+  if (!has_work_groups (cmd))
+    return;
 
-  pocl_release_dlhandle_cache (cmd->command.run.device_data);
+  basic_kernel_execution *execution = cmd->command.run.device_data;
+  run_work_groups (cmd, execution);
+  release_execution (cmd, execution, argument_count (cmd));
 }
 
 void

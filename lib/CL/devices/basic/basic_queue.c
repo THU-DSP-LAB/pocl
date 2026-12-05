@@ -21,37 +21,48 @@ pocl_basic_free_queue (cl_device_id device, cl_command_queue queue)
   return CL_SUCCESS;
 }
 
-/* Both callers hold the target event lock. Command cleanup keeps the node
-   and its queue alive until the worker publishes a real terminal status. */
-static void
-basic_claim_command (cl_event event)
+typedef enum
+{
+  BASIC_KEEP_WAITING,
+  BASIC_EXECUTE,
+  BASIC_RETIRE_FAILED,
+} basic_handoff;
+
+/* The caller holds the target event lock. */
+static basic_handoff
+basic_ready_command (cl_event event)
 {
   if (event->status != CL_QUEUED || event->command->state != POCL_COMMAND_READY)
-    return;
-
+    return BASIC_KEEP_WAITING;
   if (event->failed_dependency)
-    event->command->state = POCL_COMMAND_FAILED;
-  else if (pocl_command_is_ready (event))
-    pocl_update_event_submitted (event);
-  else
+    return BASIC_RETIRE_FAILED;
+  return pocl_command_is_ready (event) ? BASIC_EXECUTE : BASIC_KEEP_WAITING;
+}
+
+void
+pocl_basic_notify (cl_device_id device, cl_event event, cl_event finished)
+{
+  const basic_handoff handoff = basic_ready_command (event);
+  if (handoff == BASIC_KEEP_WAITING)
     return;
 
+  if (handoff == BASIC_RETIRE_FAILED)
+    event->command->state = POCL_COMMAND_FAILED;
+  else
+    pocl_update_event_submitted (event);
+
+  /* The existing runtime command reference now belongs to this queue's work
+     list. The worker retires it only after releasing its private queue lock. */
   pocl_host_queue_publish (event->queue->data, event->command);
 }
 
 void
 pocl_basic_submit (_cl_command_node *node, cl_command_queue queue)
 {
+  node->state = POCL_COMMAND_READY;
   cl_event event = node->sync.event.event;
-  event->command->state = POCL_COMMAND_READY;
-  basic_claim_command (event);
+  pocl_basic_notify (queue->device, event, NULL);
   POCL_UNLOCK_OBJ (event);
-}
-
-void
-pocl_basic_notify (cl_device_id device, cl_event event, cl_event finished)
-{
-  basic_claim_command (event);
 }
 
 void

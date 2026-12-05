@@ -187,10 +187,11 @@ endif()
 
 set(POCL_DEVICES_SOURCES
   devices.h  devices.c
+  ../pocl_context_setup.c
   bufalloc.c  bufalloc.h
   common.h  common.c
   pocl_local_size.h  pocl_local_size.c
-  common_driver.h  common_driver.c
+  common_driver.h  common_driver.c  program_scope_variables.c
   spirv.hh  spirv_parser.hh  spirv_parser.cc
   spirv_queries.h  spirv_queries.cc
   pocl_spirv_utils.cc pocl_spirv_utils.hh
