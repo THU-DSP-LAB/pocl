@@ -38,6 +38,9 @@ extern "C"
 
 #ifdef __cplusplus
 }
+
+/* The predecessor's command payload may already be retiring. */
+bool only_custom_device_events_left(cl_event event);
 #endif
 
 #endif /* POCL_ALMAIF_H */

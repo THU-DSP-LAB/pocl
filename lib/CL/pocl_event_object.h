@@ -151,6 +151,9 @@ struct _cl_event {
 
   _cl_event *next;
   _cl_event *prev;
+
+  /* The retiring owner has claimed completion but has yet to publish it. */
+  cl_bool completion_in_progress;
 };
 
 typedef struct _pocl_user_event_data

@@ -34,6 +34,7 @@
 #include "common_driver.h"
 #include "devices.h"
 #include "pocl-cuda-queue.h"
+#include "pocl-queue-finish.h"
 #include "pocl-cuda-printf-buffer.h"
 #include "pocl-cuda.h"
 #include "../../../kernel/cuda/pipe_layout.h"
@@ -292,6 +293,7 @@ pocl_cuda_init_device_ops (struct pocl_device_ops *ops)
   ops->get_synchronized_timestamps = pocl_driver_get_synchronized_timestamps;
   ops->free_event_data = pocl_cuda_free_event_data;
   ops->join = pocl_cuda_join;
+  ops->finish = pocl_finish_autonomous_queue;
   ops->notify_cmdq_finished = pocl_cuda_notify_cmdq_finished;
   ops->flush = pocl_cuda_flush;
   ops->init_build = pocl_cuda_init_build;

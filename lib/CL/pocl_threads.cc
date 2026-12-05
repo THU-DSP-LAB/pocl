@@ -27,6 +27,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <cerrno>
+#include <new>
+#include <system_error>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -121,6 +124,24 @@ void pocl_mutex_destroy(pocl_lock_t *L) {
 #ifdef DEBUG_THREADS
   std::cerr << "MUTEX DESTROY: " << (void *)*L << std::endl;
 #endif
+}
+
+int
+pocl_try_cond_init (pocl_cond_t *condition)
+{
+  try
+    {
+      *condition = new _pocl_cond_t;
+      return 0;
+    }
+  catch (const std::bad_alloc &)
+    {
+      return ENOMEM;
+    }
+  catch (const std::system_error &failure)
+    {
+      return failure.code ().value ();
+    }
 }
 
 void pocl_cond_init(pocl_cond_t *C) {

@@ -158,6 +158,7 @@ size_t pocl_get_thread_stack_size ();
   while (0)
 #endif
 
+#define POCL_TRY_INIT_COND(c) pthread_cond_init (&(c), NULL)
 #define POCL_INIT_COND(c) PTHREAD_CHECK (pthread_cond_init (&c, NULL))
 #define POCL_DESTROY_COND(c) PTHREAD_CHECK (pthread_cond_destroy (&c))
 #define POCL_SIGNAL_COND(c) PTHREAD_CHECK (pthread_cond_signal (&c))

@@ -692,36 +692,6 @@ static void scheduleCommands(AlmaifData &D) {
   return;
 }
 
-bool only_custom_device_events_left(cl_event event) {
-  event_node *dep_event = event->wait_list;
-
-  // When the next kernel uses a different jit-compiled program
-  // we cannot insert and-barrier, since the host must be able to switch
-  // the program in between the kernels.
-  // TODO: fix this check to work if the program is the same, or if the program
-  // contains both this kernel and dependent kernels.
-  // Current solution only adds and-barriers in case the device supports just
-  // built-in kernels.
-  if (event->queue->device->compiler_available && dep_event) {
-    return false;
-  }
-  while (dep_event) {
-    POCL_MSG_PRINT_ALMAIF("Looking at event id=%" PRIu64 "\n",
-                         dep_event->event->id);
-    const char *dep_dev_name = dep_event->event->queue->device->short_name;
-    const char *dev_name = event->queue->device->short_name;
-    if ((dep_event->event->command->type != CL_COMMAND_NDRANGE_KERNEL) ||
-        strcmp(dep_dev_name, dev_name)) {
-      POCL_MSG_PRINT_ALMAIF(
-          "Found a dependent non-almaif event, have to wait on this cmd\n");
-      return false;
-    }
-    dep_event = dep_event->next;
-  }
-  POCL_MSG_PRINT_ALMAIF("No non-custom events left, let this cmd through\n");
-  return true;
-}
-
 void pocl_almaif_submit(_cl_command_node *Node, cl_command_queue /*CQ*/) {
 
   Node->state = POCL_COMMAND_READY;

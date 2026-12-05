@@ -42,6 +42,7 @@ extern "C"
 int pocl_is_tracing_enabled ();
 
 void pocl_event_updated (cl_event event, int new_status);
+void pocl_trace_event_update (cl_event event, int new_status);
 
 /* Initializes the event tracing system selected with POCL_TRACING. */
 void pocl_event_tracing_init ();

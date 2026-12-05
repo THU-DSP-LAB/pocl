@@ -471,6 +471,10 @@ struct pocl_device_ops {
   cl_int (*get_kernel_local_mem_size) (cl_kernel kernel, unsigned device_i,
                                       cl_ulong *size);
 
+  /* Optional public finish operation for queues with autonomous progress.
+     The backend's ordinary worker continues to publish each real terminal
+     event. Drivers with active legacy join keep that contract. */
+  cl_int (*finish) (cl_command_queue queue);
 };
 
 #endif /* POCL_DEVICE_OPS_H */

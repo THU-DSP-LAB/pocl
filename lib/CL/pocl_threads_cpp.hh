@@ -73,6 +73,8 @@ POCL_EXPORT
 void pocl_mutex_unlock(pocl_lock_t L);
 
 POCL_EXPORT
+int pocl_try_cond_init (pocl_cond_t *condition);
+POCL_EXPORT
 void pocl_cond_init(pocl_cond_t *C);
 POCL_EXPORT
 void pocl_cond_destroy(pocl_cond_t *C);
@@ -108,6 +110,7 @@ void pocl_barrier_destroy(pocl_barrier_t *B);
 #define POCL_INIT_LOCK(__LOCK__) pocl_mutex_init(&__LOCK__)
 #define POCL_DESTROY_LOCK(__LOCK__) pocl_mutex_destroy(&__LOCK__)
 
+#define POCL_TRY_INIT_COND(c) pocl_try_cond_init (&(c))
 #define POCL_INIT_COND(c) pocl_cond_init(&c)
 #define POCL_DESTROY_COND(c) pocl_cond_destroy(&c)
 #define POCL_SIGNAL_COND(c) pocl_cond_signal(c)

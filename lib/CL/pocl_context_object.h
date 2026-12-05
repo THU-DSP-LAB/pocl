@@ -180,6 +180,9 @@ struct _cl_command_queue {
 
   /* list of CQs stored in cl_context */
   struct _cl_command_queue *prev, *next;
+
+  /* Active public finish boundaries, protected by this queue's lock. */
+  struct pocl_queue_finish_frontier *finish_frontiers;
 };
 
 #endif /* POCL_CONTEXT_OBJECT_H */

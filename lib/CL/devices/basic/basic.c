@@ -31,6 +31,7 @@
 #include "devices.h"
 #include "pocl_builtin_kernels.h"
 #include "pocl_host_queue.h"
+#include "pocl-queue-finish.h"
 #include "pocl_local_size.h"
 #include "pocl_util.h"
 
@@ -79,6 +80,7 @@ pocl_basic_init_device_ops(struct pocl_device_ops *ops)
   ops->supports_dbk = pocl_cpu_supports_dbk;
 
   ops->join = pocl_basic_join;
+  ops->finish = pocl_finish_autonomous_queue;
   ops->submit = pocl_basic_submit;
   ops->broadcast = pocl_broadcast;
   ops->notify = pocl_basic_notify;

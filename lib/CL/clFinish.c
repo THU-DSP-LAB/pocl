@@ -22,16 +22,12 @@
 */
 
 #include "pocl_cl.h"
-#include "pocl_util.h"
-#include "pocl_debug.h"
-#include "pocl_image_util.h"
-#include "utlist.h"
+#include "pocl-queue-finish.h"
 #include "pocl_shared.h"
-#include "common.h"
-#include "pocl_mem_management.h"
+#include "pocl_util.h"
 
-CL_API_ENTRY cl_int CL_API_CALL
-POname(clFinish)(cl_command_queue command_queue) CL_API_SUFFIX__VERSION_1_0
+static void
+pocl_finish_signal_task_graph (cl_command_queue command_queue)
 {
 #ifdef POCL_DEBUG_MESSAGES
   if (pocl_get_bool_option ("POCL_DUMP_TASK_GRAPHS", 0) == 1)
@@ -40,23 +36,65 @@ POname(clFinish)(cl_command_queue command_queue) CL_API_SUFFIX__VERSION_1_0
       pocl_dump_dot_task_graph_signal ();
     }
 #endif
-  /* Flush all pending commands */
-  int err = POname (clFlush) (command_queue);
-  if (err != CL_SUCCESS)
-    return err;
+}
 
-  POCL_LOCK_OBJ (command_queue);
-  ++command_queue->notification_waiting_threads;
-  POCL_RETAIN_OBJECT_UNLOCKED (command_queue);
-  POCL_UNLOCK_OBJ (command_queue);
+cl_int
+pocl_finish_autonomous_queue (cl_command_queue queue)
+{
+  struct pocl_queue_finish_frontier frontier = { 0 };
+  const int initialized = POCL_TRY_INIT_COND (frontier.wakeup);
+  if (initialized != 0)
+    return initialized == ENOMEM ? CL_OUT_OF_HOST_MEMORY : CL_OUT_OF_RESOURCES;
 
-  command_queue->device->ops->join(command_queue->device, command_queue);
+  POCL_LOCK_OBJ (queue);
+  POCL_RETAIN_OBJECT_UNLOCKED (queue);
+  pocl_queue_add_finish_frontier (queue, &frontier);
+  POCL_MSG_PRINT_EVENTS (
+      "clFinish captured CQ %" PRIu64 " frontier with %lu unfinished commands\n",
+      queue->id, queue->command_count);
+  POCL_UNLOCK_OBJ (queue);
 
-  POCL_LOCK_OBJ (command_queue);
-  --command_queue->notification_waiting_threads;
-  POCL_UNLOCK_OBJ (command_queue);
-  PoCLReleaseCommandQueue (command_queue);
+  pocl_finish_signal_task_graph (queue);
+  const cl_int status = POname (clFlush) (queue);
+  POCL_LOCK_OBJ (queue);
+  while (status == CL_SUCCESS && !frontier.complete)
+    POCL_WAIT_COND (frontier.wakeup, queue->pocl_lock);
+  DL_DELETE (queue->finish_frontiers, &frontier);
+  POCL_UNLOCK_OBJ (queue);
+  POCL_DESTROY_COND (frontier.wakeup);
+  PoCLReleaseCommandQueue (queue);
+  return status;
+}
 
+static cl_int
+pocl_finish_with_legacy_join (cl_command_queue queue)
+{
+  pocl_finish_signal_task_graph (queue);
+  const cl_int status = POname (clFlush) (queue);
+  if (status != CL_SUCCESS)
+    return status;
+
+  POCL_LOCK_OBJ (queue);
+  ++queue->notification_waiting_threads;
+  POCL_RETAIN_OBJECT_UNLOCKED (queue);
+  POCL_UNLOCK_OBJ (queue);
+
+  queue->device->ops->join (queue->device, queue);
+
+  POCL_LOCK_OBJ (queue);
+  --queue->notification_waiting_threads;
+  POCL_UNLOCK_OBJ (queue);
+  PoCLReleaseCommandQueue (queue);
   return CL_SUCCESS;
 }
-POsym(clFinish)
+
+CL_API_ENTRY cl_int CL_API_CALL
+POname (clFinish) (cl_command_queue queue) CL_API_SUFFIX__VERSION_1_0
+{
+  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (queue)), CL_INVALID_COMMAND_QUEUE);
+  const struct pocl_device_ops *ops = queue->device->ops;
+  if (ops->finish)
+    return ops->finish (queue);
+  return pocl_finish_with_legacy_join (queue);
+}
+POsym (clFinish)
