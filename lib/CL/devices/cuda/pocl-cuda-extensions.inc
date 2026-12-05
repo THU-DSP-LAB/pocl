@@ -14,7 +14,8 @@ typedef struct
 
 static registered_svm_profile
 pocl_cuda_registered_svm_profile (cl_device_svm_capabilities caps,
-                                 const pocl_cuda_device_data_t *data)
+                                 const pocl_cuda_device_data_t *data,
+                                 cl_device_id device)
 {
   const registered_svm_profile coarse = { CL_SUCCESS, caps };
   if (!(caps & CL_DEVICE_SVM_COARSE_GRAIN_BUFFER) || data->sm != 89
@@ -22,7 +23,7 @@ pocl_cuda_registered_svm_profile (cl_device_svm_capabilities caps,
     return coarse;
 
   /* One root's PoCL subdevices share its CUDA context and backing. */
-  if (!pocl_probed_single_static_root ())
+  if (!pocl_probed_device_is_single_static_root (device))
     return coarse;
 
   int sm89_sbt = 0;
@@ -105,7 +106,7 @@ pocl_cuda_setup_optional_extensions (cl_device_id device,
 {
 #ifdef __linux__
   const registered_svm_profile svm
-      = pocl_cuda_registered_svm_profile (device->svm_caps, data);
+      = pocl_cuda_registered_svm_profile (device->svm_caps, data, device);
   if (svm.status != CL_SUCCESS)
     return svm.status;
   device->svm_caps = svm.capabilities;

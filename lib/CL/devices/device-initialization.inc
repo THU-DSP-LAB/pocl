@@ -259,7 +259,7 @@ pocl_load_device_operations (unsigned i)
 #endif
 
 static void
-pocl_probe_devices (bool discovery_enabled)
+pocl_probe_devices (void)
 {
   for (unsigned i = 0; i < POCL_NUM_DEVICE_TYPES; ++i)
     {
@@ -279,15 +279,41 @@ pocl_probe_devices (bool discovery_enabled)
       device_count[i] = pocl_device_ops[i].probe (&pocl_device_ops[i]);
       pocl_num_devices += device_count[i];
 
-      /* Device capabilities and discovery consume the same set of providers
-         selected for this initialization, including zero-probe providers. */
-      if (!discovery_enabled)
-        pocl_device_ops[i].init_discovery = NULL;
     }
 }
 
+typedef struct
+{
+  struct _cl_device_id device;
+  cl_bool single_static_root;
+} pocl_probed_device;
+
+static cl_bool
+pocl_has_single_static_root (bool discovery_enabled)
+{
+  if (pocl_num_devices != 1)
+    return CL_FALSE;
+  if (discovery_enabled)
+    for (unsigned i = 0; i < POCL_NUM_DEVICE_TYPES; ++i)
+      if (pocl_device_ops[i].init_discovery != NULL)
+        return CL_FALSE;
+  return CL_TRUE;
+}
+
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+cl_bool
+pocl_probed_device_is_single_static_root (cl_device_id device)
+{
+  /* Only initializers of the static probe results receive this extension. */
+  if (device == NULL || !init_in_progress || first_init_done)
+    return CL_FALSE;
+  const pocl_probed_device *root = (const pocl_probed_device *)device;
+  return root->single_static_root;
+}
+#endif
+
 static cl_int
-pocl_initialize_probed_devices (cl_platform_id platform)
+pocl_initialize_probed_devices (cl_platform_id platform, cl_bool single_static_root)
 {
   cl_int errcode = CL_SUCCESS;
   unsigned i, j;
@@ -304,8 +330,10 @@ pocl_initialize_probed_devices (cl_platform_id platform)
 
       for (j = 0; j < device_count[i]; ++j)
         {
-          cl_device_id dev;
-          dev = (cl_device_id)calloc (1, sizeof (*dev));
+          pocl_probed_device *root = calloc (1, sizeof (*root));
+          POCL_GOTO_ERROR_COND (root == NULL, CL_OUT_OF_HOST_MEMORY);
+          root->single_static_root = single_static_root;
+          cl_device_id dev = &root->device;
 
           dev->ops = &pocl_device_ops[i];
           dev->dev_id = dev_index;
@@ -386,7 +414,7 @@ pocl_initialize_platform_devices (cl_platform_id platform)
   pocl_offline_compile = pocl_get_bool_option ("POCL_OFFLINE_COMPILE", 0);
 
   const bool discovery_enabled = pocl_get_bool_option (POCL_DISCOVERY_ENV, 0);
-  pocl_probe_devices (discovery_enabled);
+  pocl_probe_devices ();
   dev_index = 0;
 
   const char *dev_env = pocl_get_string_option (POCL_DEVICES_ENV, NULL);
@@ -402,7 +430,8 @@ pocl_initialize_platform_devices (cl_platform_id platform)
                         "no devices found by probing. %s=%s\n",
                         POCL_DEVICES_ENV, dev_env);
 
-  cl_int errcode = pocl_initialize_probed_devices (platform);
+  const cl_bool single_static_root = pocl_has_single_static_root (discovery_enabled);
+  cl_int errcode = pocl_initialize_probed_devices (platform, single_static_root);
   if (errcode != CL_SUCCESS)
     return errcode;
 

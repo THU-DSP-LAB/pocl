@@ -38,7 +38,7 @@ extern struct _cl_device_id *pocl_devices;
 
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
 /* Loadable-backend initialization query after the complete probe pass. */
-POCL_EXPORT cl_bool pocl_probed_single_static_root (void);
+POCL_EXPORT cl_bool pocl_probed_device_is_single_static_root (cl_device_id device);
 #endif
 
 const char *pocl_get_device_name (unsigned index);

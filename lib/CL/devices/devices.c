@@ -458,19 +458,6 @@ pocl_get_device_type_count(cl_device_type device_type)
   return count;
 }
 
-#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
-cl_bool
-pocl_probed_single_static_root (void)
-{
-  if (POCL_ATOMIC_LOAD (pocl_num_devices) != 1)
-    return CL_FALSE;
-  for (unsigned i = 0; i < POCL_NUM_DEVICE_TYPES; ++i)
-    if (pocl_device_ops[i].init_discovery != NULL)
-      return CL_FALSE;
-  return CL_TRUE;
-}
-#endif
-
 #include "device-initialization.inc"
 
 #ifdef BUILD_ICD
