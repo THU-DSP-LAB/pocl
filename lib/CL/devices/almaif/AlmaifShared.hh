@@ -218,7 +218,7 @@ struct almaif_event_data_t {
 };
 
 bool isEventDone(AlmaifData *data, cl_event event);
-void submit_kernel_packet(AlmaifData *D, _cl_command_node *cmd);
+cl_int submit_kernel_packet (AlmaifData *device, _cl_command_node *cmd);
 
 /* The address space ids in the ADFs. */
 #define TTA_ASID_PRIVATE 0

@@ -37,18 +37,43 @@ static _cl_command_node *runningList;
 
 /* A consumer on the same physical AQL queue can rely on the kernel packet's
    barrier bit only after its producer's packet has been published. */
-static void
+static cl_int
 issue_kernel (AlmaifData *device, _cl_command_node *node)
 {
   cl_event event = node->sync.event.event;
   pocl_update_event_running (event);
-  submit_kernel_packet (device, node);
+  const cl_int status = submit_kernel_packet (device, node);
+  if (status != CL_SUCCESS)
+    return status;
   auto *data = static_cast<almaif_event_data_t *> (event->data);
   POCL_ATOMIC_STORE (data->aql_issued, data->chunk != nullptr);
 
   POCL_LOCK (runningLock);
   DL_PREPEND (runningList, node);
   POCL_UNLOCK (runningLock);
+  return CL_SUCCESS;
+}
+
+static void
+execute_ready_command (AlmaifData &device, _cl_command_node *node)
+{
+  if (node->type == CL_COMMAND_NDRANGE_KERNEL)
+    {
+      const cl_int status = issue_kernel (&device, node);
+      if (status != CL_SUCCESS)
+        {
+          POCL_UNLOCK (device.CommandListLock);
+          POCL_UPDATE_EVENT_FAILED_MSG (status, node->sync.event.event,
+                                        "AlmaIF could not prepare a kernel packet");
+          POCL_LOCK (device.CommandListLock);
+        }
+      return;
+    }
+
+  assert (pocl_command_is_ready (node->sync.event.event));
+  POCL_UNLOCK (device.CommandListLock);
+  pocl_exec_command (node);
+  POCL_LOCK (device.CommandListLock);
 }
 
 static void
@@ -58,15 +83,7 @@ scheduleCommands (AlmaifData &device)
     {
       assert (node->sync.event.event->status == CL_SUBMITTED);
       CDL_DELETE (device.ReadyList, node);
-      if (node->type == CL_COMMAND_NDRANGE_KERNEL)
-        issue_kernel (&device, node);
-      else
-        {
-          assert (pocl_command_is_ready (node->sync.event.event));
-          POCL_UNLOCK (device.CommandListLock);
-          pocl_exec_command (node);
-          POCL_LOCK (device.CommandListLock);
-        }
+      execute_ready_command (device, node);
     }
 }
 
@@ -96,7 +113,10 @@ pocl_almaif_submit (_cl_command_node *node, cl_command_queue)
     {
       pocl_update_event_submitted (event);
       POCL_UNLOCK_OBJ (event);
-      issue_kernel (device, node);
+      const cl_int status = issue_kernel (device, node);
+      if (status != CL_SUCCESS)
+        POCL_UPDATE_EVENT_FAILED_MSG (status, event,
+                                      "AlmaIF could not prepare a kernel packet");
       return;
     }
 
