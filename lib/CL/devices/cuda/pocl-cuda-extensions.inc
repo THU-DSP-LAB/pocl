@@ -26,7 +26,7 @@ pocl_cuda_registered_svm_profile (cl_device_svm_capabilities caps,
 
   /* The complete probe pass sets this count before any device initializer.
      A single root's PoCL subdevices share its CUDA context and backing. */
-  if (POCL_ATOMIC_LOAD (pocl_num_devices) != 1)
+  if (pocl_get_probed_root_count () != 1)
     return coarse;
 
   int sm89_sbt = 0;

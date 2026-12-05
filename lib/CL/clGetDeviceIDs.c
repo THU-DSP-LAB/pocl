@@ -25,6 +25,15 @@
 #include "devices/devices.h"
 #include <string.h>
 
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__) \
+    && !defined(BUILD_REMOTE_CLIENT)
+uint64_t
+pocl_get_probed_root_count (void)
+{
+  return POCL_ATOMIC_LOAD (pocl_num_devices);
+}
+#endif
+
 CL_API_ENTRY cl_int CL_API_CALL
 POname(clGetDeviceIDs)(cl_platform_id   platform,
                cl_device_type   device_type,

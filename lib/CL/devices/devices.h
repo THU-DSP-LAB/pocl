@@ -36,6 +36,12 @@ extern "C" {
 extern uint64_t pocl_num_devices;
 extern struct _cl_device_id *pocl_devices;
 
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__) \
+    && !defined(BUILD_REMOTE_CLIENT)
+/* Internal loadable-driver query for initialization after the probe pass. */
+POCL_EXPORT uint64_t pocl_get_probed_root_count (void);
+#endif
+
 const char *pocl_get_device_name (unsigned index);
 
 /**
