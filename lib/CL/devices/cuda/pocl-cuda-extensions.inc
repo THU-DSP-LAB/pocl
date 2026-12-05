@@ -109,4 +109,30 @@ pocl_cuda_setup_optional_extensions (cl_device_id device,
   device->extensions = data->optional_extensions;
   return CL_SUCCESS;
 }
+#else
+#include "pocl-cuda-pci.h"
+
+static void
+pocl_cuda_setup_pci_bus_info (cl_device_id device, CUdevice cuda_device)
+{
+  char bdf[32] = { 0 };
+  CUresult result = cuDeviceGetPCIBusId (bdf, sizeof (bdf), cuda_device);
+  if (CUDA_CHECK_ERROR (result, "cuDeviceGetPCIBusId"))
+    return;
+
+  pocl_cuda_pci_address address = { 0 };
+  if (memchr (bdf, '\0', sizeof (bdf)))
+    address = pocl_cuda_parse_pci_address (bdf);
+  if (!address.valid)
+    {
+      POCL_MSG_ERR ("[CUDA] Invalid PCI address returned for device %d\n",
+                    cuda_device);
+      return;
+    }
+
+  device->pci_bus_info = address.info;
+  device->has_pci_bus_info = CL_TRUE;
+  device->extensions = CUDA_DEVICE_EXTENSIONS
+      " " CL_KHR_PCI_BUS_INFO_EXTENSION_NAME;
+}
 #endif

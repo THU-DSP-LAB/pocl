@@ -1487,6 +1487,7 @@ struct _cl_device_id {
 
   /* cl_khr_pci_bus_info */
   cl_device_pci_bus_info_khr pci_bus_info;
+  cl_bool has_pci_bus_info;
 
   /* command buffer related properties */
   cl_bool cmdbuf_khr_1_0;

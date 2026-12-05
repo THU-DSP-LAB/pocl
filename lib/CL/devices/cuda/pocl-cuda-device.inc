@@ -401,6 +401,9 @@ pocl_cuda_init (unsigned j, cl_device_id dev, const char *parameters)
     ret = pocl_cuda_setup_optional_extensions (dev, data);
   if (ret != CL_SUCCESS)
     return ret;
+#else
+  if (ret == CL_SUCCESS)
+    pocl_cuda_setup_pci_bus_info (dev, data->device);
 #endif
   pocl_setup_extensions_with_version (dev);
 

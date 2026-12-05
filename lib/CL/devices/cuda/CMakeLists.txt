@@ -64,6 +64,7 @@ set(CUDA_DRIVER_FRAGMENTS
   pocl-cuda-launch-arguments.inc
   pocl-cuda-launch-dispatch.inc
   pocl-cuda-memory.inc
+  pocl-cuda-pci.h
   pocl-cuda-program.inc
   pocl-cuda-kernel-metadata.inc
   pocl-cuda-resources.inc
@@ -107,6 +108,10 @@ if(ENABLE_LOADABLE_DRIVERS)
 endif()
 
 if(ENABLE_TESTS)
+  add_executable(test_cuda_pci test-cuda-pci.c)
+  add_test(NAME unit/test_cuda_pci COMMAND test_cuda_pci)
+  set_tests_properties(unit/test_cuda_pci PROPERTIES LABELS "cuda;offline" TIMEOUT 15)
+
   add_executable(test_cuda_local_layout test-cuda-local-layout.c)
   add_test(NAME unit/test_cuda_local_layout COMMAND test_cuda_local_layout)
   set_tests_properties(unit/test_cuda_local_layout

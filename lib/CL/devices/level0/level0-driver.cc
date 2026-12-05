@@ -2851,6 +2851,7 @@ bool Level0Device::setupPCIAddress() {
   ClDev->pci_bus_info.pci_device = PCIProps.address.device;
   ClDev->pci_bus_info.pci_domain = PCIProps.address.domain;
   ClDev->pci_bus_info.pci_function = PCIProps.address.function;
+  ClDev->has_pci_bus_info = CL_TRUE;
   return true;
 }
 

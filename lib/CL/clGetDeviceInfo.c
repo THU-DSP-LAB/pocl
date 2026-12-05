@@ -486,6 +486,7 @@ POname(clGetDeviceInfo)(cl_device_id   device,
     POCL_RETURN_GETINFO (cl_uint, device->device_node_mask);
 
   case CL_DEVICE_PCI_BUS_INFO_KHR:
+    POCL_RETURN_ERROR_COND (!device->has_pci_bus_info, CL_INVALID_VALUE);
     POCL_RETURN_GETINFO (cl_device_pci_bus_info_khr, device->pci_bus_info);
 
   /* cl_khr_spirv_queries **/
