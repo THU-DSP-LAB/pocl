@@ -300,6 +300,15 @@ pocl_remove_wait_edge (cl_event target, cl_event notifier)
       }
 }
 
+static size_t
+pocl_find_traced_dependency (const pocl_event_md *metadata, uint64_t notifier_id)
+{
+  for (size_t i = 0; i < metadata->num_deps; ++i)
+    if (metadata->dep_ids[i] == notifier_id)
+      return i;
+  return metadata->num_deps;
+}
+
 void
 pocl_broadcast (cl_event brc_event)
 {
@@ -336,12 +345,9 @@ pocl_broadcast (cl_event brc_event)
       if (pocl_is_tracing_enabled () && target->event->meta_data)
         {
           pocl_event_md *md = target->event->meta_data;
-          for (size_t i = 0; i < md->num_deps; ++i)
-            if (md->dep_ids[i] == brc_event->id)
-              {
-                md->dep_ts[i] = brc_event->time_end;
-                break;
-              }
+          const size_t dependency = pocl_find_traced_dependency (md, brc_event->id);
+          if (dependency < md->num_deps)
+            md->dep_ts[dependency] = brc_event->time_end;
         }
       LL_DELETE (brc_event->notify_list, target);
       POCL_UNLOCK_OBJ (target->event);
