@@ -8,6 +8,7 @@
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/Operator.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/Transforms/Utils/PromoteMemToReg.h>
 #include <optional>
@@ -131,6 +132,18 @@ Value *field(IRBuilder<> &Builder, Value *Vector, unsigned Index) {
   return Builder.CreateExtractElement(Vector, Index);
 }
 
+Value *atomicAddress(Value *Pointer) {
+  constexpr unsigned Generic = 0;
+  constexpr unsigned Shared = 3;
+  const auto *Cast = dyn_cast<AddrSpaceCastOperator>(Pointer);
+  // Preserve known local provenance before the CUDA flat-pointer pass
+  // encodes this cast as integer address bits.
+  if (Cast && Cast->getSrcAddressSpace() == Shared &&
+      Cast->getDestAddressSpace() == Generic)
+    return Cast->getPointerOperand();
+  return Pointer;
+}
+
 Operands unpack(IRBuilder<> &Builder, const AtomicCall &Atomic) {
   auto &Call = *Atomic.Call;
   Value *Compare = nullptr;
@@ -142,7 +155,7 @@ Operands unpack(IRBuilder<> &Builder, const AtomicCall &Atomic) {
     Write = Call.getArgOperand(1);
   }
   auto *Control = Call.getArgOperand(Call.arg_size() - 1);
-  return {Call.getArgOperand(0),
+  return {atomicAddress(Call.getArgOperand(0)),
           Compare,
           Write,
           field(Builder, Control, 0),
