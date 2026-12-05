@@ -54,6 +54,18 @@ pocl_cuda_init (unsigned index, cl_device_id dev, const char *parameters)
   dev->data = data;
 
   cl_int status = pocl_cuda_read_hardware_profile (dev, data, index);
+  int driver_version = 0;
+  if (status == CL_SUCCESS)
+    {
+      const cuda_driver_profile profile
+          = pocl_cuda_read_driver_profile (data->device);
+      status = profile.status;
+      driver_version = profile.version;
+      data->supports_cu_mem_host_register = profile.supports_host_register;
+    }
+  pocl_cuda_setup_numeric_profile (dev, data);
+  if (status == CL_SUCCESS)
+    status = pocl_cuda_initialize_target (dev, data, driver_version);
   pocl_cuda_setup_compiler_profile (dev, data, status);
   if (status == CL_SUCCESS)
     {

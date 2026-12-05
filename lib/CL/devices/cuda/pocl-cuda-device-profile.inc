@@ -90,26 +90,33 @@ pocl_cuda_read_device_attributes (cl_device_id dev, pocl_cuda_device_data_t *dat
   return result;
 }
 
-static cl_int
-pocl_cuda_read_driver_version (pocl_cuda_device_data_t *data, int *version)
+typedef struct
 {
-  CUresult result = cuDriverGetVersion (version);
+  cl_int status;
+  int version;
+  int supports_host_register;
+} cuda_driver_profile;
+
+static cuda_driver_profile
+pocl_cuda_read_driver_profile (CUdevice device)
+{
+  int version = 0;
+  CUresult result = cuDriverGetVersion (&version);
   if (CUDA_CHECK_ERROR (result, "cuDriverGetVersion"))
-    return CL_INVALID_DEVICE;
+    return (cuda_driver_profile){ CL_INVALID_DEVICE, version, 0 };
 #if CUDA_VERSION >= 11010
-  if (*version >= 11010)
+  if (version >= 11010)
     {
       int value;
       result = cuDeviceGetAttribute (
-          &value, CU_DEVICE_ATTRIBUTE_READ_ONLY_HOST_REGISTER_SUPPORTED,
-          data->device);
+          &value, CU_DEVICE_ATTRIBUTE_READ_ONLY_HOST_REGISTER_SUPPORTED, device);
       if (CUDA_CHECK_ERROR (result, "cuDeviceGetAttribute"))
-        return CL_INVALID_DEVICE;
+        return (cuda_driver_profile){ CL_INVALID_DEVICE, version, 0 };
       /* Direct use of externally registered memory is opt-in. */
-      data->supports_cu_mem_host_register
+      const int supports_host_register
           = value && pocl_get_bool_option (
                          "POCL_CUDA_SUPPORTS_CU_MEM_HOST_REGISTER", 0);
-      return CL_SUCCESS;
+      return (cuda_driver_profile){ CL_SUCCESS, version, supports_host_register };
     }
 #endif
 #if defined(__aarch64__) || defined(__arm__)
@@ -117,9 +124,9 @@ pocl_cuda_read_driver_version (pocl_cuda_device_data_t *data, int *version)
 #else
   const int legacy_default = 1;
 #endif
-  data->supports_cu_mem_host_register = pocl_get_bool_option (
+  const int supports_host_register = pocl_get_bool_option (
       "POCL_CUDA_SUPPORTS_CU_MEM_HOST_REGISTER", legacy_default);
-  return CL_SUCCESS;
+  return (cuda_driver_profile){ CL_SUCCESS, version, supports_host_register };
 }
 
 static void
@@ -240,12 +247,6 @@ pocl_cuda_read_hardware_profile (cl_device_id dev, pocl_cuda_device_data_t *data
   if (CUDA_CHECK_ERROR (result, "cuDeviceGetAttribute"))
     status = CL_INVALID_DEVICE;
 
-  int driver_version = 0;
-  if (status == CL_SUCCESS)
-    status = pocl_cuda_read_driver_version (data, &driver_version);
-  pocl_cuda_setup_numeric_profile (dev, data);
-  if (status == CL_SUCCESS)
-    status = pocl_cuda_initialize_target (dev, data, driver_version);
   return status;
 }
 
