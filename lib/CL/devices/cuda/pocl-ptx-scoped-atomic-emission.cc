@@ -197,7 +197,8 @@ std::optional<AtomicScope> knownScope(LLVMContext &Context,
   return std::nullopt;
 }
 
-bool collectFunction(Function &Function, std::vector<TargetOp> &Operations) {
+std::optional<std::vector<TargetOp>> collectFunction(Function &Function) {
+  std::vector<TargetOp> Operations;
   for (auto &Instruction : instructions(Function)) {
     auto Access = memoryOp(Instruction);
     if (!Access)
@@ -206,7 +207,7 @@ bool collectFunction(Function &Function, std::vector<TargetOp> &Operations) {
     if (!Scope)
       continue;
     if (!validate(*Access))
-      return false;
+      return std::nullopt;
     const bool IsShared =
         Access->Address->getType()->getPointerAddressSpace() == Shared;
     // An OpenCL local object is confined to one work-group, while the source
@@ -214,23 +215,24 @@ bool collectFunction(Function &Function, std::vector<TargetOp> &Operations) {
     Operations.push_back(
         {*Access, IsShared ? "shared" : "global", printedScope(*Scope)});
   }
-  return true;
+  return Operations;
 }
 
 } // namespace
 
-bool emitGpidlScopedAtomics(llvm::Module &Module) {
-  std::vector<TargetOp> Operations;
-  for (auto &Function : Module) {
-    if (!collectFunction(Function, Operations)) {
+std::unique_ptr<llvm::Module>
+emitGpidlScopedAtomics(std::unique_ptr<llvm::Module> Module) {
+  for (auto &Function : *Module) {
+    auto Operations = collectFunction(Function);
+    if (!Operations) {
       POCL_MSG_ERR("[CUDA] GPIDL scoped atomic requires a naturally aligned "
                    "global or shared address\n");
-      return false;
+      return nullptr;
     }
+    for (auto Operation : *Operations)
+      emit(Operation);
   }
-  for (auto Operation : Operations)
-    emit(Operation);
-  return true;
+  return Module;
 }
 
 } // namespace pocl::cuda

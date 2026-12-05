@@ -20,9 +20,11 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Transforms/Utils/Cloning.h"
 
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace pocl {
@@ -139,72 +141,127 @@ int preparePtxModule(llvm::Module *Module, const PtxTransformOptions &Options,
   return CL_SUCCESS;
 }
 
-bool lowerGpidlMemory(llvm::Module &Module) {
-  if (!pocl::cuda::materializeGpidlScopedAtomics(Module))
-    return false;
-  pocl::cuda::normalizeGpidlNullCasts(Module);
-  pocl::cuda::lowerGpidlNamedLocalPointers(Module);
-  pocl::cuda::partitionGpidlFlatMemory(Module);
-  if (!pocl::cuda::verifyModule(&Module, "partitionGpidlFlatMemory"))
-    return false;
-  dumpNvvm(Module, "GPIDL named-address NVVM");
-  if (!pocl::cuda::emitGpidlScopedAtomics(Module))
-    return false;
-  dumpNvvm(Module, "GPIDL final NVVM");
-  return pocl::cuda::verifyModule(&Module, "emitGpidlScopedAtomics");
+std::unique_ptr<llvm::Module>
+lowerOwnedGpidlMemory(std::unique_ptr<llvm::Module> Module) {
+  Module = pocl::cuda::materializeGpidlScopedAtomics(std::move(Module));
+  if (!Module)
+    return nullptr;
+  pocl::cuda::normalizeGpidlNullCasts(*Module);
+  pocl::cuda::lowerGpidlNamedLocalPointers(*Module);
+  pocl::cuda::partitionGpidlFlatMemory(*Module);
+  if (!pocl::cuda::verifyModule(Module.get(), "partitionGpidlFlatMemory"))
+    return nullptr;
+  dumpNvvm(*Module, "GPIDL named-address NVVM");
+  Module = pocl::cuda::emitGpidlScopedAtomics(std::move(Module));
+  if (!Module || !pocl::cuda::verifyModule(Module.get(), "emitGpidlScopedAtomics"))
+    return nullptr;
+  dumpNvvm(*Module, "GPIDL final NVVM");
+  return Module;
+}
+
+struct PtxContext {
+  cl_program Program;
+  cl_device_id Device;
+  PoclLLVMContextData *Context;
+};
+
+PtxContext ptxContext(const pocl_ptx_gen_options_t &Options) {
+  auto *Program = static_cast<cl_program>(Options.program);
+  return {Program, static_cast<cl_device_id>(Options.device),
+          static_cast<PoclLLVMContextData *>(Program->context->llvm_context_data)};
+}
+
+struct DeletePtxModule {
+  pocl_lock_t *Lock;
+  void operator()(llvm::Module *Module) const {
+    PoclCompilerMutexGuard Guard(Lock);
+    delete Module;
+  }
+};
+
+using ScopedPtxModule = std::unique_ptr<llvm::Module, DeletePtxModule>;
+
+struct PreparedPtxModule {
+  ScopedPtxModule Owner;
+  llvm::Module *IR;
+};
+
+bool isGpidlGeneric(const _cl_device_id &Device) {
+  return std::strcmp(Device.kernellib_name, GPIDL_CUDA_GENERIC_KERNEL_LIBRARY) == 0;
+}
+
+std::optional<PreparedPtxModule>
+prepareForCodegen(const pocl_ptx_gen_options_t &Options, PtxContext Context) {
+  PoclCompilerMutexGuard Guard(&Context.Context->Lock);
+  auto *Original = static_cast<llvm::Module *>(Options.llvm_module);
+  const PtxTransformOptions TransformOptions = {
+      Options.libdevice_path,
+      pocl_get_bool_option("POCL_LLVM_VERIFY", LLVM_VERIFY_MODULE_DEFAULT) != 0,
+      Options.flush_denorms != 0,
+      Context.Device->device_side_printf ? Context.Device->printf_buffer_size : 0,
+  };
+  const bool GpidlGeneric = isGpidlGeneric(*Context.Device);
+  if (GpidlGeneric && pocl::cuda::hasGpidlScopedAtomicCalls(*Original)) {
+    // The canonical program IR remains available for binary serialization
+    // and later resource queries. Only this PTX cache miss owns a work copy.
+    auto Work = llvm::CloneModule(*Original);
+    if (preparePtxModule(Work.get(), TransformOptions, Options.alignment_map) != CL_SUCCESS)
+      return std::nullopt;
+    Work = lowerOwnedGpidlMemory(std::move(Work));
+    if (!Work)
+      return std::nullopt;
+    auto *IR = Work.release();
+    return PreparedPtxModule{ScopedPtxModule(IR, {&Context.Context->Lock}), IR};
+  }
+
+  // Existing paths keep their established preparation and address rewrites.
+  if (preparePtxModule(Original, TransformOptions, Options.alignment_map) != CL_SUCCESS)
+    return std::nullopt;
+  if (GpidlGeneric) {
+    pocl::cuda::normalizeGpidlNullCasts(*Original);
+    pocl::cuda::lowerGpidlNamedLocalPointers(*Original);
+    pocl::cuda::partitionGpidlFlatMemory(*Original);
+    if (!pocl::cuda::verifyModule(Original, "partitionGpidlFlatMemory"))
+      return std::nullopt;
+  }
+  return PreparedPtxModule{ScopedPtxModule(nullptr, {&Context.Context->Lock}), Original};
+}
+
+int writeGeneratedPtx(const pocl_ptx_gen_options_t &Options, PtxContext Context,
+                      llvm::Module *Module) {
+  std::string Features = std::string("+ptx") + std::to_string(Options.ptx_version);
+  char *Content = nullptr;
+  size_t Size = 0;
+  const int Status = pocl_llvm_codegen(Context.Device, Context.Program, Features.c_str(),
+                                      Module, CL_TRUE, CL_FALSE, &Content, &Size);
+  if (Status != CL_SUCCESS) {
+    POCL_MSG_ERR("[CUDA] ptx-gen: failed codegen PTX %s\n", Options.ptx_filename);
+    return CL_BUILD_PROGRAM_FAILURE;
+  }
+  assert(Content && Size);
+  int WriteError = pocl_write_file(Options.ptx_filename, Content, Size, 0);
+  free(Content);
+  if (!WriteError)
+    return CL_SUCCESS;
+  POCL_MSG_ERR("[CUDA] ptx-gen: failed to write final PTX into %s\n", Options.ptx_filename);
+  return CL_BUILD_PROGRAM_FAILURE;
+}
+
+bool validRequest(const pocl_ptx_gen_options_t *Options) {
+  return Options && Options->device && Options->program && Options->llvm_module &&
+         Options->ptx_filename && Options->libdevice_path && Options->alignment_map;
 }
 
 } // namespace
 
 int pocl_ptx_gen(const pocl_ptx_gen_options_t *Options) {
-  if (!Options || !Options->program || !Options->llvm_module ||
-      !Options->ptx_filename || !Options->libdevice_path ||
-      !Options->alignment_map) {
+  if (!validRequest(Options)) {
     POCL_MSG_ERR("[CUDA] ptx-gen: invalid generation options\n");
     return CL_BUILD_PROGRAM_FAILURE;
   }
-
-  auto *Module = static_cast<llvm::Module *>(Options->llvm_module);
-  const auto Device = static_cast<cl_device_id>(Options->device);
-  cl_program Program = static_cast<cl_program>(Options->program);
-  auto *ContextData =
-      static_cast<PoclLLVMContextData *>(Program->context->llvm_context_data);
-  const PtxTransformOptions TransformOptions = {
-      Options->libdevice_path,
-      pocl_get_bool_option("POCL_LLVM_VERIFY", LLVM_VERIFY_MODULE_DEFAULT) != 0,
-      Options->flush_denorms != 0,
-      Device->device_side_printf ? Device->printf_buffer_size : 0,
-  };
-  {
-    PoclCompilerMutexGuard LockHolder(&ContextData->Lock);
-    if (preparePtxModule(Module, TransformOptions, Options->alignment_map) !=
-        CL_SUCCESS)
-      return CL_BUILD_PROGRAM_FAILURE;
-    if (std::strcmp(Device->kernellib_name, GPIDL_CUDA_GENERIC_KERNEL_LIBRARY) == 0 &&
-        !lowerGpidlMemory(*Module))
-      return CL_BUILD_PROGRAM_FAILURE;
-  }
-
-  std::string Features =
-      std::string("+ptx") + std::to_string(Options->ptx_version);
-  char *Content = nullptr;
-  size_t ContentSize = 0;
-  int Error = pocl_llvm_codegen(static_cast<cl_device_id>(Options->device),
-                                Program, Features.c_str(), Module, CL_TRUE,
-                                CL_FALSE, &Content, &ContentSize);
-  if (Error != CL_SUCCESS) {
-    POCL_MSG_ERR("[CUDA] ptx-gen: failed codegen PTX %s\n",
-                 Options->ptx_filename);
+  const auto Context = ptxContext(*Options);
+  auto Prepared = prepareForCodegen(*Options, Context);
+  if (!Prepared)
     return CL_BUILD_PROGRAM_FAILURE;
-  }
-
-  assert(Content && ContentSize);
-  int WriteError =
-      pocl_write_file(Options->ptx_filename, Content, ContentSize, 0);
-  free(Content);
-  if (!WriteError)
-    return CL_SUCCESS;
-  POCL_MSG_ERR("[CUDA] ptx-gen: failed to write final PTX into %s\n",
-               Options->ptx_filename);
-  return CL_BUILD_PROGRAM_FAILURE;
+  return writeGeneratedPtx(*Options, Context, Prepared->IR);
 }

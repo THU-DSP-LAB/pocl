@@ -282,26 +282,20 @@ void createVariant(IRBuilder<> &Dispatch, PHINode *Result,
   Dispatch.SetInsertPoint(Next);
 }
 
-bool lower(AtomicCall Atomic) {
-  auto &Call = *Atomic.Call;
-  IRBuilder<> Builder(&Call);
-  auto Input = unpack(Builder, Atomic);
-  const auto Choices = variants(Atomic.Kind, Input);
-  if (Choices.empty())
-    return false;
-  if (isa<ConstantInt>(Input.Scope) && isa<ConstantInt>(Input.Success) &&
-      (!Input.Compare || isa<ConstantInt>(Input.Failure))) {
-    for (auto Choice : Choices) {
-      if (cast<ConstantInt>(matches(Builder, Input, Choice))->isZero())
-        continue;
-      if (auto *Value = materialize(Builder, {Atomic, Input, Choice}))
-        Call.replaceAllUsesWith(Value);
-      Call.eraseFromParent();
-      return true;
-    }
-    return false;
-  }
+bool fullyKnown(const Operands &Input) {
+  return isa<ConstantInt>(Input.Scope) && isa<ConstantInt>(Input.Success) &&
+         (!Input.Compare || isa<ConstantInt>(Input.Failure));
+}
 
+void replaceCall(CallInst &Call, Value *Result) {
+  if (Result)
+    Call.replaceAllUsesWith(Result);
+  Call.eraseFromParent();
+}
+
+void lowerDynamic(AtomicCall Atomic, const Operands &Input,
+                  ArrayRef<Variant> Choices) {
+  auto &Call = *Atomic.Call;
   auto *Entry = Call.getParent();
   auto *Merge = Entry->splitBasicBlock(Call.getIterator(), "atomic.merge");
   Entry->getTerminator()->eraseFromParent();
@@ -312,11 +306,24 @@ bool lower(AtomicCall Atomic) {
                                        "atomic.old", &Call);
   for (auto Choice : Choices)
     createVariant(Dispatch, Result, {Atomic, Input, Choice});
-  // OpenCL does not define behavior for invalid order/scope combinations.
+  // Unrecognized dynamic operands have no valid OpenCL ordering to emit.
   Dispatch.CreateUnreachable();
-  if (Result)
-    Call.replaceAllUsesWith(Result);
-  Call.eraseFromParent();
+  replaceCall(Call, Result);
+}
+
+bool lower(AtomicCall Atomic) {
+  IRBuilder<> Builder(Atomic.Call);
+  const auto Input = unpack(Builder, Atomic);
+  const auto Choices = variants(Atomic.Kind, Input);
+  if (Choices.empty())
+    return false;
+  if (fullyKnown(Input)) {
+    assert(Choices.size() == 1);
+    replaceCall(*Atomic.Call,
+                materialize(Builder, {Atomic, Input, Choices.front()}));
+  } else {
+    lowerDynamic(Atomic, Input, Choices);
+  }
   return true;
 }
 
@@ -374,40 +381,64 @@ bool specializeAtomicWrappers(Module &Module) {
   return true;
 }
 
+std::optional<SmallVector<AtomicCall, 8>> callsTo(Function &Function,
+                                                  Operation Kind) {
+  SmallVector<AtomicCall, 8> Calls;
+  for (auto *User : Function.users()) {
+    auto *Call = dyn_cast<CallInst>(User);
+    auto Atomic = Call ? describe(*Call, Kind) : std::nullopt;
+    if (!Atomic)
+      return std::nullopt;
+    Calls.push_back(*Atomic);
+  }
+  return Calls;
+}
+
+std::optional<std::vector<AtomicCall>> collectCalls(Module &Module) {
+  std::vector<AtomicCall> Calls;
+  for (auto &Function : Module) {
+    const auto Kind = operation(Function.getName());
+    if (!Kind)
+      continue;
+    auto Actual = callsTo(Function, *Kind);
+    if (!Actual)
+      return std::nullopt;
+    Calls.insert(Calls.end(), Actual->begin(), Actual->end());
+  }
+  return Calls;
+}
+
 } // namespace
 
-bool materializeGpidlScopedAtomics(llvm::Module &Module) {
-  if (!specializeAtomicWrappers(Module)) {
+bool hasGpidlScopedAtomicCalls(const llvm::Module &Module) {
+  return any_of(Module, [](const Function &Function) {
+    return !Function.use_empty() && operation(Function.getName()).has_value();
+  });
+}
+
+std::unique_ptr<llvm::Module>
+materializeGpidlScopedAtomics(std::unique_ptr<llvm::Module> Module) {
+  if (!specializeAtomicWrappers(*Module)) {
     POCL_MSG_ERR(
         "[CUDA] cannot inline the GPIDL scoped atomic library wrapper\n");
-    return false;
+    return nullptr;
   }
-  for (auto &Function : Module)
+  for (auto &Function : *Module)
     if (hasAtomicCall(Function))
       promoteWrapperStorage(Function);
 
-  std::vector<AtomicCall> Calls;
-  for (auto &Function : Module) {
-    auto Kind = operation(Function.getName());
-    if (!Kind)
-      continue;
-    for (auto *User : Function.users()) {
-      auto *Call = dyn_cast<CallInst>(User);
-      auto Atomic = Call ? describe(*Call, *Kind) : std::nullopt;
-      if (!Atomic) {
-        POCL_MSG_ERR("[CUDA] invalid GPIDL scoped atomic library call\n");
-        return false;
-      }
-      Calls.push_back(*Atomic);
-    }
+  auto Calls = collectCalls(*Module);
+  if (!Calls) {
+    POCL_MSG_ERR("[CUDA] invalid GPIDL scoped atomic library call\n");
+    return nullptr;
   }
-  for (auto Atomic : Calls) {
+  for (auto Atomic : *Calls) {
     if (!lower(Atomic)) {
       POCL_MSG_ERR("[CUDA] invalid GPIDL scoped atomic order or scope\n");
-      return false;
+      return nullptr;
     }
   }
-  return true;
+  return Module;
 }
 
 } // namespace pocl::cuda

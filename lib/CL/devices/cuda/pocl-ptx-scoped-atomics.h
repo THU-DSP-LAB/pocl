@@ -4,6 +4,7 @@
 #include <array>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/Support/ErrorHandling.h>
+#include <memory>
 
 namespace llvm {
 class Module;
@@ -29,8 +30,11 @@ inline llvm::SyncScope::ID scopedAtomicId(llvm::LLVMContext &Context,
   llvm_unreachable("unknown OpenCL atomic scope");
 }
 
-bool materializeGpidlScopedAtomics(llvm::Module &Module);
-bool emitGpidlScopedAtomics(llvm::Module &Module);
+bool hasGpidlScopedAtomicCalls(const llvm::Module &Module);
+std::unique_ptr<llvm::Module>
+materializeGpidlScopedAtomics(std::unique_ptr<llvm::Module> Module);
+std::unique_ptr<llvm::Module>
+emitGpidlScopedAtomics(std::unique_ptr<llvm::Module> Module);
 
 } // namespace pocl::cuda
 
