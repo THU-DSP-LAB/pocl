@@ -170,18 +170,23 @@ pocl_cuda_init_queue (cl_device_id device, cl_command_queue queue)
   return pocl_cuda_create_queue (queue, config);
 }
 
-char *
-pocl_cuda_build_hash (cl_device_id device)
+enum { CUDA_BUILD_IDENTITY_CAPACITY = 1000 };
+
+typedef struct
 {
-  char *res = calloc (1000, sizeof (char));
+  char value[CUDA_BUILD_IDENTITY_CAPACITY];
+} cuda_build_identity;
+
+static cuda_build_identity
+pocl_cuda_format_build_identity (const struct _cl_device_id *device,
+                                 const char *atomic_suffix)
+{
+  cuda_build_identity identity = { 0 };
   const char *dot_suffix = "";
   const char *clock_suffix = "";
-  const char *atomic_suffix = "";
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
   /* Separate the source cache and PoCL program binaries by DOT support. */
   const pocl_cuda_device_data_t *data = device->data;
-  if ((device->svm_caps & CL_DEVICE_SVM_ATOMICS) != 0)
-    atomic_suffix = POCL_REGISTERED_SVM_ATOMICS_V1_SUFFIX;
   if (data->kernel_clock)
     clock_suffix = "-kernel-clock";
   if (data->integer_dot_product)
@@ -189,11 +194,45 @@ pocl_cuda_build_hash (cl_device_id device)
       ? "-integer-dot-product-copy-fence-subgroups-ifp-extended-types-arithmetic-generic-extended-copy-subgroup-shuffle-rotate-vote-ballot"
       : "-integer-dot-product-copy-fence-subgroups-ifp-extended-types-arithmetic-extended-copy-subgroup-shuffle-rotate-vote-ballot";
 #endif
-  snprintf (res, 1000, "CUDA-%s-v%s%s%s%s%s%s", device->llvm_cpu,
-            CUDA_BINARY_FORMAT_VERSION, dot_suffix, clock_suffix,
+  snprintf (identity.value, sizeof (identity.value), "CUDA-%s-v%s%s%s%s%s%s",
+            device->llvm_cpu, CUDA_BINARY_FORMAT_VERSION, dot_suffix, clock_suffix,
             device->pipe_support ? "-pipes" : "",
             device->device_side_printf ? "-buffered-printf" : "", atomic_suffix);
-  return res;
+  return identity;
+}
+
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+static cl_bool
+pocl_cuda_has_registered_binary_profile (const struct _cl_device_id *device)
+{
+  const pocl_cuda_device_data_t *data = device->data;
+  return data != NULL
+         && data->registered_host_atomics == CUDA_OPENCL_SVM_ATOMICS_V1
+         && (device->svm_caps & CL_DEVICE_SVM_ATOMICS) != 0;
+}
+
+pocl_legacy_binary_identity
+pocl_cuda_legacy_binary_identity_v1 (const struct _cl_device_id *device)
+{
+  if (!pocl_cuda_has_registered_binary_profile (device))
+    return (pocl_legacy_binary_identity){ CL_FALSE, 0 };
+  const cuda_build_identity old = pocl_cuda_format_build_identity (device, "");
+  return (pocl_legacy_binary_identity){ CL_TRUE,
+                                       pocl_hash_build_identity (old.value) };
+}
+#endif
+
+char *
+pocl_cuda_build_hash (cl_device_id device)
+{
+  const char *atomic_suffix = "";
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+  if (pocl_cuda_has_registered_binary_profile (device))
+    atomic_suffix = POCL_REGISTERED_SVM_ATOMICS_V1_SUFFIX;
+#endif
+  const cuda_build_identity identity
+      = pocl_cuda_format_build_identity (device, atomic_suffix);
+  return strdup (identity.value);
 }
 
 unsigned int

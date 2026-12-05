@@ -1,4 +1,5 @@
 #include "static-probe-init.h"
+#include "pocl_build_identity.h"
 
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__) && defined(BUILD_CUDA)
 #ifdef ENABLE_LOADABLE_DRIVERS
@@ -6,31 +7,30 @@
 
 typedef struct
 {
-  pocl_static_probe_init_v1_cb call;
+  void *symbol;
   cl_int status;
-} pocl_static_probe_callback;
+} pocl_backend_entry;
 
-static pocl_static_probe_callback
-pocl_resolve_static_probe_init (unsigned backend)
+static pocl_backend_entry
+pocl_resolve_backend_entry (unsigned backend, const char *name)
 {
   void *handle = pocl_device_handles[backend];
   if (handle == NULL)
-    return (pocl_static_probe_callback){ NULL, CL_SUCCESS };
+    return (pocl_backend_entry){ NULL, CL_SUCCESS };
 
-  void *candidate = dlsym (handle, "pocl_init_static_probe_v1");
+  void *candidate = dlsym (handle, name);
   if (candidate == NULL)
-    return (pocl_static_probe_callback){ NULL, CL_SUCCESS };
+    return (pocl_backend_entry){ NULL, CL_SUCCESS };
 
   Dl_info extension, registered;
   if (!dladdr (candidate, &extension)
       || !dladdr ((const void *)pocl_device_ops[backend].init, &registered)
       || extension.dli_fbase != registered.dli_fbase)
     {
-      POCL_MSG_ERR ("Static device initializer belongs to a different backend image\n");
-      return (pocl_static_probe_callback){ NULL, CL_INVALID_DEVICE };
+      POCL_MSG_ERR ("Backend entry %s belongs to a different image\n", name);
+      return (pocl_backend_entry){ NULL, CL_INVALID_DEVICE };
     }
-  return (pocl_static_probe_callback){ (pocl_static_probe_init_v1_cb)candidate,
-                                       CL_SUCCESS };
+  return (pocl_backend_entry){ candidate, CL_SUCCESS };
 }
 #endif
 
@@ -63,14 +63,15 @@ pocl_run_static_probe_init (cl_device_id device, pocl_static_probe_invocation re
 {
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__) && defined(BUILD_CUDA)
 #ifdef ENABLE_LOADABLE_DRIVERS
-  const pocl_static_probe_callback entry
-      = pocl_resolve_static_probe_init (request.backend);
+  const pocl_backend_entry entry
+      = pocl_resolve_backend_entry (request.backend, "pocl_init_static_probe_v1");
   if (entry.status != CL_SUCCESS)
     return (pocl_static_probe_init_result){ entry.status,
                                            POCL_STATIC_PROBE_BACKEND_RELEASED };
-  if (entry.call != NULL)
+  const pocl_static_probe_init_v1_cb call = (pocl_static_probe_init_v1_cb)entry.symbol;
+  if (call != NULL)
     return pocl_validate_static_probe_result (
-        entry.call (request.index, device, request.parameters));
+        call (request.index, device, request.parameters));
 #else
   if (device->ops->init == pocl_cuda_init)
     return pocl_validate_static_probe_result (
@@ -81,4 +82,41 @@ pocl_run_static_probe_init (cl_device_id device, pocl_static_probe_invocation re
     device->ops->init (request.index, device, request.parameters),
     POCL_STATIC_PROBE_OWNERSHIP_UNREPORTED
   };
+}
+
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__) && defined(BUILD_CUDA) \
+    && defined(ENABLE_LOADABLE_DRIVERS)
+static unsigned
+pocl_cuda_backend_index (const struct _cl_device_id *device)
+{
+  for (unsigned i = 0; i < POCL_NUM_DEVICE_TYPES; ++i)
+    if (device->ops == &pocl_device_ops[i] && strcmp (pocl_device_types[i], "cuda") == 0)
+      return i;
+  return POCL_NUM_DEVICE_TYPES;
+}
+#endif
+
+pocl_legacy_binary_identity
+pocl_get_legacy_binary_identity (const struct _cl_device_id *device)
+{
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__) && defined(BUILD_CUDA)
+#ifdef ENABLE_LOADABLE_DRIVERS
+  const unsigned backend = pocl_cuda_backend_index (device);
+  if (backend < POCL_NUM_DEVICE_TYPES)
+    {
+      const pocl_backend_entry entry = pocl_resolve_backend_entry (
+          backend, "pocl_cuda_legacy_binary_identity_v1");
+      const pocl_cuda_legacy_binary_identity_v1_cb call
+          = (pocl_cuda_legacy_binary_identity_v1_cb)entry.symbol;
+      if (entry.status == CL_SUCCESS && call != NULL)
+        return call (device);
+    }
+#else
+  if (device->ops->init == pocl_cuda_init)
+    return pocl_cuda_legacy_binary_identity_v1 (device);
+#endif
+#else
+  (void)device;
+#endif
+  return (pocl_legacy_binary_identity){ CL_FALSE, 0 };
 }
