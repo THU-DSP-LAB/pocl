@@ -89,6 +89,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_pocl_device_library("pocl-devices-cuda"
   pocl-cuda.c
   pocl-cuda.h
+  pocl-cuda-inline.c
+  pocl-cuda-inline.h
+  pocl-cuda-completion.h
   pocl-cuda-queue.c
   pocl-cuda-queue.h
   ${CUDA_DRIVER_FRAGMENTS}

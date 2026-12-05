@@ -4,7 +4,7 @@ static void
 pocl_cuda_schedule_ready (cl_event event)
 {
   pocl_cuda_event_data_t *data = event->data;
-  if (!data || !data->use_threads || !data->submit_requested || data->scheduled
+  if (!data || !data->submit_requested || data->scheduled
       || event->wait_list || event->command == NULL)
     return;
   if (pocl_is_semaphore_command (event->command_type)
@@ -24,6 +24,13 @@ pocl_cuda_schedule_ready (cl_event event)
     }
   data->scheduled = 1;
   pocl_cuda_queue_data_t *queue_data = event->queue->data;
+  if (queue_data->executor)
+    {
+      POCL_RETAIN_OBJECT_UNLOCKED (event);
+      pocl_cuda_inline_publish (queue_data->executor, event->command,
+                                POCL_CUDA_INLINE_READY);
+      return;
+    }
   PTHREAD_CHECK (pthread_mutex_lock (&queue_data->lock));
   DL_APPEND (queue_data->pending_queue, event->command);
   PTHREAD_CHECK (pthread_cond_signal (&queue_data->pending_cond));
@@ -40,8 +47,6 @@ pocl_cuda_allocate_event_data (cl_event event)
   if (data == NULL)
     return CL_OUT_OF_HOST_MEMORY;
 
-  pocl_cuda_queue_data_t *queue_data = event->queue->data;
-  data->use_threads = queue_data->use_threads;
   if (pthread_cond_init (&data->event_cond, NULL) != 0)
     {
       free (data);
@@ -57,23 +62,11 @@ pocl_cuda_prepare_event (cl_event event)
   cl_int status = pocl_cuda_allocate_event_data (event);
   if (status != CL_SUCCESS)
     return status;
-  pocl_cuda_event_data_t *data = event->data;
-  const pocl_cuda_queue_data_t *queue_data = event->queue->data;
-  CUresult result = cuCtxSetCurrent (queue_data->context);
+  const pocl_cuda_queue_data_t *queue = event->queue->data;
+  const CUresult result = cuCtxSetCurrent (queue->context);
   if (CUDA_CHECK_ERROR (result, "cuCtxSetCurrent"))
     return CL_OUT_OF_RESOURCES;
-  if (event->profiling_available)
-    {
-      result = cuEventCreate (&data->start, CU_EVENT_DEFAULT);
-      if (CUDA_CHECK_ERROR (result, "cuEventCreate"))
-        return CL_OUT_OF_RESOURCES;
-    }
-  const unsigned flags = event->profiling_available
-                             ? CU_EVENT_DEFAULT
-                             : CU_EVENT_DISABLE_TIMING;
-  result = cuEventCreate (&data->end, flags);
-  return CUDA_CHECK_ERROR (result, "cuEventCreate") ? CL_OUT_OF_RESOURCES
-                                                    : CL_SUCCESS;
+  return pocl_cuda_create_event_handles (event);
 }
 
 void
@@ -89,16 +82,17 @@ pocl_cuda_submit (_cl_command_node *node, cl_command_queue queue)
     }
   pocl_cuda_event_data_t *data = event->data;
   data->submit_requested = 1;
-  if (data->use_threads)
+  const pocl_cuda_queue_data_t *queue_data = queue->data;
+  if (queue_data->executor && event->wait_list == NULL
+      && !pocl_is_semaphore_command (event->command_type))
     {
-      pocl_cuda_schedule_ready (event);
-      POCL_UNLOCK_OBJ (event);
-    }
-  else
-    {
-      cuCtxSetCurrent (((pocl_cuda_device_data_t *)queue->device->data)->context);
+      data->scheduled = 1;
+      POCL_RETAIN_OBJECT_UNLOCKED (event);
       pocl_cuda_submit_node (node, queue, 1);
+      return;
     }
+  pocl_cuda_schedule_ready (event);
+  POCL_UNLOCK_OBJ (event);
 }
 
 void
@@ -112,57 +106,83 @@ pocl_cuda_notify (cl_device_id device, cl_event event, cl_event finished)
 void
 pocl_cuda_flush (cl_device_id device, cl_command_queue cq)
 {
-  /* TODO: Something here? */
+  (void)device;
+  const pocl_cuda_queue_data_t *queue = cq->data;
+  if (queue && queue->executor)
+    pocl_cuda_inline_wake (queue->executor);
 }
 
-/* Inline queues can have more than one caller waiting on an event. */
-static bool
-pocl_cuda_claim_finalization (cl_event event, pocl_cuda_event_data_t *data)
+static void
+pocl_cuda_complete_command (cl_event event, pocl_cuda_submission proof)
 {
+  assert (proof != POCL_CUDA_COMPLETION_UNPROVED);
+  pocl_cuda_event_data_t *data = event->data;
   POCL_LOCK_OBJ (event);
-  while ((data->finalizing || !POCL_ATOMIC_LOAD (data->events_ready))
-         && event->status > CL_COMPLETE)
-    PTHREAD_CHECK (pthread_cond_wait (&data->event_cond, &event->pocl_lock));
-  const bool claimed = event->status > CL_COMPLETE;
-  if (claimed)
-    data->finalizing = true;
+  const cl_int status = data->submit_status;
   POCL_UNLOCK_OBJ (event);
-  return claimed;
-}
-
-void
-pocl_cuda_finalize_command (cl_device_id device, cl_event event)
-{
-  CUresult result;
-  pocl_cuda_event_data_t *event_data = (pocl_cuda_event_data_t *)event->data;
-
-  if (!pocl_cuda_claim_finalization (event, event_data))
-    return;
-
-  /* Wait for command to finish */
-  cuCtxSetCurrent (((pocl_cuda_device_data_t *)device->data)->context);
-  result = cuEventSynchronize (event_data->end);
-  CUDA_CHECK_ABORT (result, "cuEventSynchronize");
-
-  /* Handle failed events */
-
-  /* Read the failed-dependency flag before pocl_update_event_running, which
-   * transitions the event to CL_RUNNING and so would mask a status that
-   * pocl_cuda_notify set to a negative value. A failed dependency means the
-   * command was not issued (see pocl_cuda_submit_node) and must be terminated. */
-  const bool success = event->status >= CL_COMPLETE && !event->failed_dependency;
-
-  cl_int submit_status = event_data->submit_status;
-  pocl_cuda_retire_image_transfer (event_data);
-  pocl_cuda_release_image_descriptors (event);
+  if (proof != POCL_CUDA_NOT_ISSUED)
+    {
+      pocl_cuda_retire_image_transfer (data, status == CL_SUCCESS);
+      pocl_cuda_release_image_descriptors (event);
+    }
+  else
+    assert (status != CL_SUCCESS && !data->image_transfer && !data->has_image_descriptors);
 
   pocl_update_event_running (event);
-  if (submit_status != CL_SUCCESS)
-    POCL_UPDATE_EVENT_FAILED_MSG (submit_status, event, "CUDA submit failed");
-  else if (!success)
-    POCL_UPDATE_EVENT_FAILED_MSG (CL_FAILED, event, "CUDA event failed");
+  if (status != CL_SUCCESS)
+    POCL_UPDATE_EVENT_FAILED_MSG (status, event, "CUDA command failed");
   else
-    POCL_UPDATE_EVENT_COMPLETE_MSG (event, "CUDA event");
+    POCL_UPDATE_EVENT_COMPLETE_MSG (event, "CUDA command");
+}
+
+static pocl_cuda_observation
+pocl_cuda_observe_recorded_end (const pocl_cuda_event_data_t *data, bool wait)
+{
+  assert (data->end != NULL);
+#if GPIDL_CUDA_FUNCTIONAL_MODEL
+  assert (wait);
+  (void)wait;
+  const CUresult result = cuEventSynchronize (data->end);
+  const char *operation = "cuEventSynchronize";
+#else
+  const CUresult result = wait ? cuEventSynchronize (data->end) : cuEventQuery (data->end);
+  const char *operation = wait ? "cuEventSynchronize" : "cuEventQuery";
+  if (!wait && result == CUDA_ERROR_NOT_READY)
+    return POCL_CUDA_NOT_READY;
+#endif
+  return CUDA_CHECK_ERROR (result, operation) ? POCL_CUDA_NOT_OBSERVED
+                                              : POCL_CUDA_OBSERVED_COMPLETE;
+}
+
+static pocl_cuda_observation
+pocl_cuda_observe_completion (cl_event event, pocl_cuda_submission proof,
+                              bool wait)
+{
+  if (proof == POCL_CUDA_NOT_ISSUED || proof == POCL_CUDA_COMPLETION_UNPROVED)
+    return POCL_CUDA_NOT_OBSERVED;
+  const pocl_cuda_queue_data_t *queue = event->queue->data;
+  const CUresult context = cuCtxSetCurrent (queue->context);
+  if (CUDA_CHECK_ERROR (context, "cuCtxSetCurrent for completion"))
+    return POCL_CUDA_NOT_OBSERVED;
+  if (proof == POCL_CUDA_STREAM_DRAINED)
+    return POCL_CUDA_OBSERVED_COMPLETE;
+  return pocl_cuda_observe_recorded_end (event->data, wait);
+}
+
+pocl_cuda_completion_action
+pocl_cuda_progress_event (cl_event event, bool wait)
+{
+  POCL_LOCK_OBJ (event);
+  const pocl_cuda_event_data_t *data = event->data;
+  const pocl_cuda_submission proof = data->submission;
+  POCL_UNLOCK_OBJ (event);
+  const pocl_cuda_observation observation = pocl_cuda_observe_completion (event, proof, wait);
+  const pocl_cuda_completion_action action = pocl_cuda_completion_next (proof, observation);
+  if (action == POCL_CUDA_RETIRE)
+    pocl_cuda_complete_command (event, proof);
+  if (action == POCL_CUDA_HOLD)
+    POCL_MSG_ERR ("[CUDA] Command remains pending because completion is unproved\n");
+  return action;
 }
 
 void
@@ -212,16 +232,6 @@ pocl_cuda_update_event (cl_device_id device, cl_event event)
 }
 
 void
-pocl_cuda_wait_event_recurse (cl_device_id device, cl_event event)
-{
-  while (event->wait_list)
-    pocl_cuda_wait_event_recurse (device, event->wait_list->event);
-
-  if (event->status > CL_COMPLETE)
-    pocl_cuda_finalize_command (device, event);
-}
-
-void
 pocl_cuda_notify_event_finished (cl_event event)
 {
   pocl_cuda_event_data_t *e_d = (pocl_cuda_event_data_t *)event->data;
@@ -249,25 +259,14 @@ pocl_cuda_wait_event_data (cl_event event)
 void
 pocl_cuda_wait_event (cl_device_id device, cl_event event)
 {
+  (void)device;
   pocl_cuda_event_data_t *e_d = pocl_cuda_wait_event_data (event);
   if (!e_d)
     return;
-  if (e_d->use_threads)
-    {
-      /* Wait until background thread marks command as complete */
-      POCL_LOCK_OBJ (event);
-      while (event->status > CL_COMPLETE)
-        {
-          PTHREAD_CHECK (
-              pthread_cond_wait (&e_d->event_cond, &event->pocl_lock));
-        }
-      POCL_UNLOCK_OBJ (event);
-    }
-  else
-    {
-      /* Recursively finalize commands in this thread */
-      pocl_cuda_wait_event_recurse (device, event);
-    }
+  POCL_LOCK_OBJ (event);
+  while (event->status > CL_COMPLETE)
+    PTHREAD_CHECK (pthread_cond_wait (&e_d->event_cond, &event->pocl_lock));
+  POCL_UNLOCK_OBJ (event);
 }
 
 void

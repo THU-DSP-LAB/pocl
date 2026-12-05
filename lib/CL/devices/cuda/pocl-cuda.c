@@ -182,12 +182,10 @@ typedef struct pocl_cuda_event_data_s
   void *image_descriptor_upload;
   struct pocl_cuda_image_transfer *image_transfer;
   cl_int submit_status;
-  int events_ready;
+  pocl_cuda_submission submission;
   pthread_cond_t event_cond;
   int submit_requested;
   int scheduled;
-  bool finalizing;
-  int use_threads;
 } pocl_cuda_event_data_t;
 
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
@@ -210,6 +208,7 @@ typedef struct pocl_cuda_device_data_s
   int supports_cu_mem_host_register;
   int supports_managed_memory;
   int use_queue_threads;
+  pocl_cuda_inline_owner inline_progress;
   unsigned sm;  /* Targeted SM version. Represented as MAJOR * 10 + MINOR. */
   unsigned ptx; /* Targeted PTX version. Represented as MAJOR * 10 + MINOR. */
   int warp_size;
