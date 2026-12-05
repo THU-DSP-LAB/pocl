@@ -214,7 +214,15 @@ cl_int pocl_cuda_create_queue(cl_command_queue queue, pocl_cuda_queue_config con
     return CL_OUT_OF_RESOURCES;
   }
 
-  PTHREAD_CHECK(pthread_cond_init(&queue_data->drained_cond, NULL));
+  const int drain = pthread_cond_init(&queue_data->drained_cond, NULL);
+  if (drain != 0) {
+    POCL_MSG_ERR("[CUDA] Cannot initialize queue drain condition: %d\n", drain);
+    const CUresult cleanup = cuStreamDestroy(queue_data->stream);
+    if (cleanup != CUDA_SUCCESS)
+      POCL_MSG_ERR("[CUDA] Cannot destroy the unused queue stream: %d\n", cleanup);
+    POCL_MEM_FREE(queue->data);
+    return CL_OUT_OF_RESOURCES;
+  }
 
 #if GPIDL_CUDA_FUNCTIONAL_MODEL
   result = configure_compute_units(queue, queue_data->stream);

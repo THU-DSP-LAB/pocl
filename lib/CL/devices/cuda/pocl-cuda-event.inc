@@ -5,8 +5,8 @@ typedef enum
   POCL_CUDA_SEMAPHORE_FAILED,
 } pocl_cuda_semaphore_admission;
 
-/* The caller holds the event lock so the semaphore wait cannot change while
-   its external monitor is registered and its readiness is observed again. */
+/* The caller holds the event lock to keep its semaphore operation alive.
+   Readiness can change during monitor registration and must be observed again. */
 static pocl_cuda_semaphore_admission
 pocl_cuda_admit_semaphore (const cl_event event)
 {

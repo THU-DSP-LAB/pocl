@@ -11,7 +11,7 @@ typedef struct pocl_cuda_inline_executor pocl_cuda_inline_executor;
 
 typedef struct
 {
-  pocl_lock_t lock;
+  cl_device_id device;
   pocl_cuda_inline_executor *executor;
 } pocl_cuda_inline_owner;
 

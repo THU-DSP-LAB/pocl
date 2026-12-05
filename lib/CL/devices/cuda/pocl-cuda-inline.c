@@ -154,20 +154,54 @@ free_executor (pocl_cuda_inline_executor *executor)
   free (executor);
 }
 
+/* Only a successfully initialized attribute object may be destroyed. */
+static int
+initialize_wake_condition (pocl_cuda_inline_executor *executor)
+{
+  pthread_condattr_t attributes;
+  int status = pthread_condattr_init (&attributes);
+  if (status != 0)
+    return status;
+#if defined(__linux__)
+  status = pthread_condattr_setclock (&attributes, progress_clock);
+#endif
+  if (status == 0)
+    status = pthread_cond_init (&executor->wake, &attributes);
+  PTHREAD_CHECK (pthread_condattr_destroy (&attributes));
+  return status;
+}
+
+/* On success both synchronization objects belong to the executor. On error
+   the caller still owns only its allocated storage. */
+static int
+initialize_executor (pocl_cuda_inline_executor *executor)
+{
+  const int mutex = pthread_mutex_init (&executor->lock, NULL);
+  if (mutex != 0)
+    {
+      POCL_MSG_ERR ("[CUDA] Cannot initialize inline progress mutex: %d\n", mutex);
+      return mutex;
+    }
+  const int condition = initialize_wake_condition (executor);
+  if (condition != 0)
+    {
+      POCL_MSG_ERR ("[CUDA] Cannot initialize inline progress condition: %d\n", condition);
+      PTHREAD_CHECK (pthread_mutex_destroy (&executor->lock));
+    }
+  return condition;
+}
+
 static pocl_cuda_inline_attachment
 start_executor (void)
 {
   pocl_cuda_inline_executor *executor = calloc (1, sizeof (*executor));
   if (executor == NULL)
     return (pocl_cuda_inline_attachment){ CL_OUT_OF_HOST_MEMORY, NULL };
-  PTHREAD_CHECK (pthread_mutex_init (&executor->lock, NULL));
-  pthread_condattr_t attributes;
-  PTHREAD_CHECK (pthread_condattr_init (&attributes));
-#if defined(__linux__)
-  PTHREAD_CHECK (pthread_condattr_setclock (&attributes, progress_clock));
-#endif
-  PTHREAD_CHECK (pthread_cond_init (&executor->wake, &attributes));
-  PTHREAD_CHECK (pthread_condattr_destroy (&attributes));
+  if (initialize_executor (executor) != 0)
+    {
+      free (executor);
+      return (pocl_cuda_inline_attachment){ CL_OUT_OF_RESOURCES, NULL };
+    }
   const int status = pthread_create (&executor->thread, NULL,
                                      run_inline_executor, executor);
   if (status != 0)
@@ -182,7 +216,8 @@ start_executor (void)
 pocl_cuda_inline_attachment
 pocl_cuda_inline_attach (pocl_cuda_inline_owner *owner)
 {
-  POCL_LOCK (owner->lock);
+  /* Child devices share this physical root and its initialized object lock. */
+  POCL_LOCK_OBJ (owner->device);
   const pocl_cuda_inline_attachment attached = owner->executor
       ? (pocl_cuda_inline_attachment){ CL_SUCCESS, owner->executor }
       : start_executor ();
@@ -191,7 +226,7 @@ pocl_cuda_inline_attach (pocl_cuda_inline_owner *owner)
       owner->executor = attached.executor;
       ++attached.executor->queue_references;
     }
-  POCL_UNLOCK (owner->lock);
+  POCL_UNLOCK_OBJ (owner->device);
   return attached;
 }
 
@@ -209,7 +244,7 @@ stop_executor (pocl_cuda_inline_executor *executor)
 void
 pocl_cuda_inline_detach (pocl_cuda_inline_owner *owner)
 {
-  POCL_LOCK (owner->lock);
+  POCL_LOCK_OBJ (owner->device);
   pocl_cuda_inline_executor *executor = owner->executor;
   assert (executor && executor->queue_references > 0);
   if (--executor->queue_references == 0)
@@ -220,7 +255,7 @@ pocl_cuda_inline_detach (pocl_cuda_inline_owner *owner)
       stop_executor (executor);
       owner->executor = NULL;
     }
-  POCL_UNLOCK (owner->lock);
+  POCL_UNLOCK_OBJ (owner->device);
 }
 
 bool

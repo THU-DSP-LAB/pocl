@@ -223,11 +223,7 @@ pocl_cuda_uninit (unsigned j, cl_device_id device)
 
   if (*(device->available) == CL_TRUE)
     {
-      if (!data->use_queue_threads)
-        {
-          assert (data->inline_progress.executor == NULL);
-          POCL_DESTROY_LOCK (data->inline_progress.lock);
-        }
+      assert (data->inline_progress.executor == NULL);
       CUDA_CHECK_ABORT (cuCtxSetCurrent (data->context), "cuCtxSetCurrent");
       CUDA_CHECK_ABORT (cuEventDestroy (data->epoch_event), "cuEventDestroy epoch");
       CUDA_CHECK_ABORT (cuCtxDestroy (data->context), "cuCtxDestroy");
