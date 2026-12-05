@@ -6,9 +6,6 @@
 /* Private profile probe exported by the GPIDL shim. */
 extern CUresult cuGPIDLDeviceIsSm89Sbt (int *enabled, CUdevice device)
     __attribute__ ((weak));
-#endif
-
-#if defined(__linux__) && !defined(BUILD_REMOTE_CLIENT)
 typedef struct
 {
   cl_int status;
@@ -24,9 +21,8 @@ pocl_cuda_registered_svm_profile (cl_device_svm_capabilities caps,
       || cuGPIDLDeviceIsSm89Sbt == NULL)
     return coarse;
 
-  /* The complete probe pass sets this count before any device initializer.
-     A single root's PoCL subdevices share its CUDA context and backing. */
-  if (pocl_get_probed_root_count () != 1)
+  /* One root's PoCL subdevices share its CUDA context and backing. */
+  if (!pocl_probed_single_static_root ())
     return coarse;
 
   int sm89_sbt = 0;
@@ -107,8 +103,7 @@ static cl_int
 pocl_cuda_setup_optional_extensions (cl_device_id device,
                                      pocl_cuda_device_data_t *data)
 {
-#if defined(__linux__) && !defined(BUILD_REMOTE_CLIENT)
-  /* Remote discovery can add another allocator domain after the probe pass. */
+#ifdef __linux__
   const registered_svm_profile svm
       = pocl_cuda_registered_svm_profile (device->svm_caps, data);
   if (svm.status != CL_SUCCESS)
