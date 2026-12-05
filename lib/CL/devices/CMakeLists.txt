@@ -188,6 +188,10 @@ endif()
 set(POCL_DEVICES_SOURCES
   devices.h  devices.c
   ../pocl_context_setup.c
+  ../pocl_command_retirement.c
+  ../pocl_event_dependency.c
+  ../pocl_queue_commands.c
+  ../pocl_text_tracer.c
   bufalloc.c  bufalloc.h
   common.h  common.c
   pocl_local_size.h  pocl_local_size.c

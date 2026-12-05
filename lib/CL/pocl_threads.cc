@@ -27,6 +27,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cerrno>
+#include <new>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -99,6 +101,12 @@ void pocl_mutex_lock(pocl_lock_t L) {
 #endif
 }
 
+int
+pocl_mutex_try_lock (pocl_lock_t lock)
+{
+  return lock->lock.try_lock ();
+}
+
 void pocl_mutex_unlock(pocl_lock_t L) {
   L->lock.unlock();
 #ifdef DEBUG_THREADS
@@ -121,6 +129,15 @@ void pocl_mutex_destroy(pocl_lock_t *L) {
 #ifdef DEBUG_THREADS
   std::cerr << "MUTEX DESTROY: " << (void *)*L << std::endl;
 #endif
+}
+
+pocl_cond_creation
+pocl_try_create_condition (void)
+{
+  /* The C++ condition constructor is noexcept. This reports the heap
+     allocation failure, while native pthread users also check cond_init. */
+  auto *condition = new (std::nothrow) _pocl_cond_t;
+  return { condition, condition ? 0 : ENOMEM };
 }
 
 void pocl_cond_init(pocl_cond_t *C) {

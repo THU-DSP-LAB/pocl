@@ -53,6 +53,10 @@ public:
   EmulationDevice();
   ~EmulationDevice();
 
+  // emulate_almaif consumes five adjacent native-address operands.
+  static constexpr size_t BuiltinPointerSlotCount = 5;
+  size_t fixedBuiltinPointerSlots() const override { return BuiltinPointerSlotCount; }
+
 private:
   struct emulation_data_t E;
   pthread_t emulate_thread;

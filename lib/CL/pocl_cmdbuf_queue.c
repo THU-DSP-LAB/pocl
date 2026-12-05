@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 
+#include "pocl-queue-finish.h"
 #include "pocl_cmdbuf_queue.h"
 #include "utlist.h"
 
@@ -114,8 +115,7 @@ void
 pocl_register_replay_event (cl_event event)
 {
   cl_command_queue queue = event->queue;
-  DL_APPEND (queue->events, event);
-  ++queue->command_count;
+  pocl_queue_register_pending_event (queue, event);
 }
 
 void

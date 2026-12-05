@@ -29,6 +29,7 @@
 #include "prototypes.inc"
 
 #ifdef __cplusplus
+inline constexpr char proxy_device_name[] = "proxy";
 extern "C" {
 #endif
 

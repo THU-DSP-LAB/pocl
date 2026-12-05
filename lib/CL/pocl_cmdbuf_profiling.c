@@ -89,10 +89,10 @@ set_completion_times (cl_event event)
 /* All profiled nodes use the execution queue. Its lock serializes updates,
  * and the completion node follows every profiled command in the replay DAG. */
 void
-pocl_record_replay_profiling (cl_event event)
+pocl_record_replay_profiling (cl_event event, cl_int status)
 {
   struct pocl_replay_profile *profile = event->replay_profile;
-  if (profile == NULL || event->status != CL_COMPLETE)
+  if (profile == NULL || status != CL_COMPLETE)
     return;
   switch (event->replay_profile_role)
     {

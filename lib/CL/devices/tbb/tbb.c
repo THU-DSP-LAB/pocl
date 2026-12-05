@@ -63,6 +63,8 @@ void pocl_tbb_init_device_ops(struct pocl_device_ops *ops) {
   ops->reinit = pocl_tbb_reinit;
   ops->init = pocl_tbb_init;
 
+  /* TBB supplies a separate scheduler. Retain its existing finish hook. */
+  ops->finish = NULL;
   ops->submit = pocl_tbb_submit;
   ops->notify = pocl_tbb_notify;
 }

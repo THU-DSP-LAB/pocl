@@ -90,6 +90,11 @@ public:
   virtual void freePipe(pocl_mem_identifier *P POCL_UNUSED) {}
   virtual int pipeCount() { return 0; }
 
+  /* A nonzero count describes an actual fixed firmware interface that
+     takes a contiguous table of absolute device-width pointers. */
+  virtual size_t fixedBuiltinPointerSlots() const { return 0; }
+
+
 protected:
   uintptr_t ImemStart;
   uint32_t ImemSize;

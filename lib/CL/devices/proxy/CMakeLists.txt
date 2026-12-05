@@ -23,7 +23,8 @@
 #
 #=============================================================================
 
-add_pocl_device_library("pocl-devices-proxy" pocl_proxy.hpp pocl_proxy.cpp)
+add_pocl_device_library("pocl-devices-proxy"
+  pocl_proxy.hpp pocl_proxy.cpp pocl_proxy_ops.cpp)
 
 if(HAVE_TREE_SITTER)
     target_link_libraries("pocl-devices-proxy" PRIVATE pocl_tree_sitter_utils)

@@ -38,6 +38,9 @@ extern "C"
 
 #ifdef __cplusplus
 }
+
+/* Called with the command's event lock held. */
+bool pocl_almaif_kernel_dependencies_ready (cl_event event);
 #endif
 
 #endif /* POCL_ALMAIF_H */
