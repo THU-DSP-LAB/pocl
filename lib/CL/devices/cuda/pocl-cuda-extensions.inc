@@ -3,6 +3,8 @@
 #if GPIDL_CUDA_FUNCTIONAL_MODEL
 #include "pocl_mutable_dispatch.h"
 #ifdef __linux__
+#include "pocl_image_util.h"
+#include "pocl-cuda-image-formats.inc"
 /* Private profile probe exported by the GPIDL shim. */
 extern CUresult cuGPIDLDeviceIsSm89Sbt (int *enabled, CUdevice device)
     __attribute__ ((weak));
@@ -120,6 +122,38 @@ pocl_cuda_join_optional_extensions (const struct _cl_device_id *device)
       sizeof (extensions) / sizeof (extensions[0]), extensions);
 }
 
+typedef struct
+{
+  char *strings;
+  const char *compiler_features;
+  const cl_name_version *versioned_features;
+  size_t versioned_feature_count;
+  const cl_name_version *replaced_features;
+} cuda_capability_metadata;
+
+static cuda_capability_metadata
+pocl_cuda_device_capability_metadata (const struct _cl_device_id *device)
+{
+  char *extensions = pocl_cuda_join_optional_extensions (device);
+  const cuda_capability_metadata base = {
+    extensions, device->features, device->opencl_features_with_version,
+    device->num_opencl_features_with_version, NULL
+  };
+#ifdef __linux__
+  if (extensions && pocl_cuda_has_software_images (device))
+    {
+      const cuda_image_language_metadata image
+          = pocl_cuda_image_language_features (device, extensions);
+      free (extensions);
+      return (cuda_capability_metadata){
+        image.strings, image.compiler_features, image.versioned_features,
+        base.versioned_feature_count + 1, base.versioned_features
+      };
+    }
+#endif
+  return base;
+}
+
 static cl_int
 pocl_cuda_setup_optional_extensions (cl_device_id device,
                                      pocl_cuda_device_data_t *data)
@@ -152,10 +186,16 @@ pocl_cuda_setup_optional_extensions (cl_device_id device,
         return status;
     }
 
-  data->optional_extensions = pocl_cuda_join_optional_extensions (device);
-  if (data->optional_extensions == NULL)
+  const cuda_capability_metadata metadata
+      = pocl_cuda_device_capability_metadata (device);
+  if (metadata.strings == NULL)
     return CL_OUT_OF_HOST_MEMORY;
+  data->optional_extensions = metadata.strings;
   device->extensions = data->optional_extensions;
+  device->features = metadata.compiler_features;
+  device->opencl_features_with_version = metadata.versioned_features;
+  device->num_opencl_features_with_version = metadata.versioned_feature_count;
+  free ((void *) metadata.replaced_features);
   return CL_SUCCESS;
 }
 #else

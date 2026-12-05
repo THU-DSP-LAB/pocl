@@ -23,6 +23,54 @@ static const cl_image_format pocl_cuda_image_rw_formats[] = {
 };
 #undef POCL_CUDA_RW_CHANNEL_TYPES
 
+static const cl_name_version pocl_cuda_raw_image_c_feature = {
+  CL_MAKE_VERSION (3, 0, 0), "__opencl_c_ext_image_raw10_raw12"
+};
+
+typedef struct
+{
+  char *strings;
+  const char *compiler_features;
+  cl_name_version *versioned_features;
+} cuda_image_language_metadata;
+
+static bool
+pocl_cuda_has_software_images (const struct _cl_device_id *dev)
+{
+  const cl_int image2d = pocl_opencl_image_type_to_index (CL_MEM_OBJECT_IMAGE2D);
+  return dev->image_formats[image2d] == pocl_cuda_image_formats;
+}
+
+static cuda_image_language_metadata
+pocl_cuda_image_language_features (const struct _cl_device_id *dev,
+                                  const char *extensions)
+{
+  const char *compiler_features = dev->features;
+  const char *raw_feature = pocl_cuda_raw_image_c_feature.name;
+  const size_t extensions_bytes = strlen (extensions) + 1;
+  const size_t features_bytes
+      = strlen (compiler_features) + strlen (raw_feature) + 2;
+  char *strings = malloc (extensions_bytes + features_bytes);
+  const size_t count = dev->num_opencl_features_with_version;
+  cl_name_version *features = malloc ((count + 1) * sizeof (*features));
+  if (strings == NULL || features == NULL)
+    {
+      free (strings);
+      free (features);
+      return (cuda_image_language_metadata){ 0 };
+    }
+  memcpy (strings, extensions, extensions_bytes);
+  char *combined_features = strings + extensions_bytes;
+  snprintf (combined_features, features_bytes, "%s %s", compiler_features,
+            raw_feature);
+  if (count != 0)
+    memcpy (features, dev->opencl_features_with_version,
+            count * sizeof (*features));
+  features[count] = pocl_cuda_raw_image_c_feature;
+  return (cuda_image_language_metadata){ strings, combined_features,
+                                        features };
+}
+
 static void
 pocl_cuda_setup_software_images (cl_device_id dev)
 {

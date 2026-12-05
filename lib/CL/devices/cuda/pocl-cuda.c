@@ -221,6 +221,7 @@ typedef struct pocl_cuda_device_data_s
   pocl_cuda_program_data_t cudnn_builtin_kernels_program;
   int cuda_builtin_kernels_built;
 
+  /* Owns optional extension names and, for software images, compiler names. */
   char *optional_extensions;
 } pocl_cuda_device_data_t;
 
