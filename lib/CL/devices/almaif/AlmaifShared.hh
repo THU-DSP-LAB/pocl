@@ -217,6 +217,13 @@ struct almaif_event_data_t {
   cl_ulong aql_issued;
 };
 
+inline bool
+pocl_almaif_has_work_groups (const _cl_command_node &command)
+{
+  const auto &groups = command.command.run.pc.num_groups;
+  return groups[0] != 0 && groups[1] != 0 && groups[2] != 0;
+}
+
 bool isEventDone(AlmaifData *data, cl_event event);
 cl_int submit_kernel_packet (AlmaifData *device, _cl_command_node *cmd);
 

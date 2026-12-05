@@ -37,21 +37,42 @@ static _cl_command_node *runningList;
 
 /* A consumer on the same physical AQL queue can rely on the kernel packet's
    barrier bit only after its producer's packet has been published. */
-static cl_int
+struct KernelDispatch
+{
+  cl_int status;
+  bool issued;
+};
+
+static KernelDispatch
 issue_kernel (AlmaifData *device, _cl_command_node *node)
 {
   cl_event event = node->sync.event.event;
   pocl_update_event_running (event);
+  if (!pocl_almaif_has_work_groups (*node))
+    return { CL_SUCCESS, false };
+
   const cl_int status = submit_kernel_packet (device, node);
   if (status != CL_SUCCESS)
-    return status;
+    return { status, false };
   auto *data = static_cast<almaif_event_data_t *> (event->data);
   POCL_ATOMIC_STORE (data->aql_issued, data->chunk != nullptr);
 
   POCL_LOCK (runningLock);
   DL_PREPEND (runningList, node);
   POCL_UNLOCK (runningLock);
-  return CL_SUCCESS;
+  return { CL_SUCCESS, true };
+}
+
+/* No device owns these commands. The scheduler publishes their terminal
+   status only after dropping its queue lock and any notifying event locks. */
+static void
+retire_unissued_kernel (cl_event event, cl_int status)
+{
+  if (status == CL_SUCCESS)
+    POCL_UPDATE_EVENT_COMPLETE_MSG (event, "AlmaIF zero-work NDRange");
+  else
+    POCL_UPDATE_EVENT_FAILED_MSG (status, event,
+                                  "AlmaIF could not prepare a kernel packet");
 }
 
 static void
@@ -59,12 +80,11 @@ execute_ready_command (AlmaifData &device, _cl_command_node *node)
 {
   if (node->type == CL_COMMAND_NDRANGE_KERNEL)
     {
-      const cl_int status = issue_kernel (&device, node);
-      if (status != CL_SUCCESS)
+      const KernelDispatch result = issue_kernel (&device, node);
+      if (!result.issued)
         {
           POCL_UNLOCK (device.CommandListLock);
-          POCL_UPDATE_EVENT_FAILED_MSG (status, node->sync.event.event,
-                                        "AlmaIF could not prepare a kernel packet");
+          retire_unissued_kernel (node->sync.event.event, result.status);
           POCL_LOCK (device.CommandListLock);
         }
       return;
@@ -113,10 +133,9 @@ pocl_almaif_submit (_cl_command_node *node, cl_command_queue)
     {
       pocl_update_event_submitted (event);
       POCL_UNLOCK_OBJ (event);
-      const cl_int status = issue_kernel (device, node);
-      if (status != CL_SUCCESS)
-        POCL_UPDATE_EVENT_FAILED_MSG (status, event,
-                                      "AlmaIF could not prepare a kernel packet");
+      const KernelDispatch result = issue_kernel (device, node);
+      if (!result.issued)
+        retire_unissued_kernel (event, result.status);
       return;
     }
 
@@ -186,10 +205,12 @@ pocl_almaif_notify (cl_device_id device, cl_event event, cl_event finished)
   POCL_LOCK (state.CommandListLock);
   CDL_DELETE (state.CommandList, node);
   CDL_PREPEND (state.ReadyList, node);
-  POCL_UNLOCK_OBJ (event);
+  /* The ready list now owns execution. Its processing can retire a
+     host-only command, which must not inherit either event lock. */
+  pocl_unlock_events_inorder (event, finished);
   scheduleCommands (state);
-  POCL_LOCK_OBJ (event);
   POCL_UNLOCK (state.CommandListLock);
+  pocl_lock_events_inorder (finished, event);
 }
 
 void pocl_almaif_wait_event(cl_device_id device POCL_UNUSED, cl_event event) {

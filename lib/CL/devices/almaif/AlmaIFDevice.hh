@@ -77,10 +77,6 @@ public:
 
   virtual bool isDBDevice() { return false; }
 
-  /* A nonzero count describes an actual fixed firmware interface that
-     takes a contiguous table of absolute device-width pointers. */
-  virtual size_t fixedBuiltinPointerSlots() const { return 0; }
-
   // Allocate buffer from AlmaIFDevice's DataMemory or ExternalMemory
   virtual cl_int allocateBuffer(pocl_mem_identifier *P, size_t Size);
   // Free buffer from AlmaIFDevice's DataMemory or ExternalMemory
@@ -93,6 +89,11 @@ public:
   }
   virtual void freePipe(pocl_mem_identifier *P POCL_UNUSED) {}
   virtual int pipeCount() { return 0; }
+
+  /* A nonzero count describes an actual fixed firmware interface that
+     takes a contiguous table of absolute device-width pointers. */
+  virtual size_t fixedBuiltinPointerSlots() const { return 0; }
+
 
 protected:
   uintptr_t ImemStart;

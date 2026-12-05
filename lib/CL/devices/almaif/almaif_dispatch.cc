@@ -417,8 +417,7 @@ submit_fixed_builtin (AlmaifData *device, _cl_command_node *command,
       slots[i] = packed.address;
     }
 
-  POCL_MSG_PRINT_ALMAIF ("Packing %u built-in arguments into %zu x %zu-byte absolute pointer slots
-",
+  POCL_MSG_PRINT_ALMAIF ("Packing %u built-in arguments into %zu x %zu-byte absolute pointer slots\n",
                         meta->num_args, slot_count, sizeof (std::uintptr_t));
   scheduleNDRange (device, command, slot_count * sizeof (std::uintptr_t), slots.get ());
   return CL_SUCCESS;

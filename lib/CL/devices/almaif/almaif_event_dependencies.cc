@@ -53,14 +53,15 @@ pocl_almaif_kernel_dependencies_ready (cl_event event)
 
   /* A JIT program can replace the currently loaded device image between
      dispatches. It must see the real host dependency completion. */
-  if (device->compiler_available && event->wait_list)
+  if (!event->wait_list)
+    return true;
+  if (device->compiler_available || !pocl_almaif_has_work_groups (*event->command))
     return false;
 
   for (const event_node *edge = event->wait_list; edge; edge = edge->next)
     if (!is_live_aql_predecessor (edge->event, device))
       return false;
 
-  if (event->wait_list)
-    POCL_MSG_PRINT_ALMAIF ("Event %" PRIu64 " uses its issued predecessor's AQL queue ordering\n", event->id);
+  POCL_MSG_PRINT_ALMAIF ("Event %" PRIu64 " uses its issued predecessor's AQL queue ordering\n", event->id);
   return true;
 }
