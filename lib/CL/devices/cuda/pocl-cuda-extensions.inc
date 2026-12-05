@@ -16,6 +16,9 @@ extern CUresult cuGPIDLContextGetRegisteredHostAtomicProfile (CUcontext context,
 static cl_int
 pocl_cuda_verify_atomic_provider (void)
 {
+  if (cuGPIDLContextGetRegisteredHostAtomicProfile == NULL)
+    return CL_SUCCESS;
+
   Dl_info provider;
   POCL_RETURN_ERROR_ON (
       !dladdr ((const void *)cuGPIDLContextGetRegisteredHostAtomicProfile,
@@ -44,9 +47,6 @@ pocl_cuda_probe_registered_host_atomics (CUcontext context)
       POCL_MSG_PRINT_CUDA ("Registered host atomics: legacy CUDA driver\n");
       return CL_SUCCESS;
     }
-  const cl_int provider_status = pocl_cuda_verify_atomic_provider ();
-  if (provider_status != CL_SUCCESS)
-    return provider_status;
   enum { LEGACY_PROFILE = 0, REGISTERED_HOST_ATOMICS_V1 = 1 };
   uint32_t profile = LEGACY_PROFILE;
   const CUresult result

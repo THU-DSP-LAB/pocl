@@ -5,47 +5,24 @@
 
 #include "pocl-cuda-device-profile.inc"
 
-#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
-static void
-pocl_cuda_discard_unpublished_device (cl_device_id dev)
+typedef struct
 {
-  char *name = (char *)dev->long_name;
-  char *arch = (char *)dev->llvm_cpu;
-  POCL_MEM_FREE (name);
-  POCL_MEM_FREE (arch);
-  POCL_MEM_FREE (dev->builtin_kernel_list);
-  POCL_MEM_FREE (dev->data);
-  dev->long_name = dev->short_name = NULL;
-  dev->llvm_cpu = NULL;
-  dev->available = NULL;
-}
+  cl_int status;
+  CUcontext handle;
+} cuda_device_context;
 
-static cl_int
-pocl_cuda_check_context_contract (cl_device_id dev, CUcontext context)
+static cuda_device_context
+pocl_cuda_create_device_context (CUdevice device)
 {
-  const cl_int status = pocl_cuda_probe_registered_host_atomics (context);
-  if (status != CL_SUCCESS)
-    {
-      const CUresult cleanup = cuCtxDestroy (context);
-      CUDA_CHECK_ERROR (cleanup, "cuCtxDestroy after registered host atomic probe");
-      pocl_cuda_discard_unpublished_device (dev);
-    }
-  return status;
-}
-#endif
-
-static cl_int
-pocl_cuda_create_device_context (pocl_cuda_device_data_t *data)
-{
+  CUcontext context = NULL;
 #if CUDA_VERSION >= 13000
-  const CUresult result
-      = cuCtxCreate (&data->context, NULL, CU_CTX_MAP_HOST, data->device);
+  const CUresult result = cuCtxCreate (&context, NULL, CU_CTX_MAP_HOST, device);
 #else
-  const CUresult result
-      = cuCtxCreate (&data->context, CU_CTX_MAP_HOST, data->device);
+  const CUresult result = cuCtxCreate (&context, CU_CTX_MAP_HOST, device);
 #endif
-  return CUDA_CHECK_ERROR (result, "cuCtxCreate") ? CL_INVALID_DEVICE
-                                                  : CL_SUCCESS;
+  if (CUDA_CHECK_ERROR (result, "cuCtxCreate"))
+    return (cuda_device_context){ CL_INVALID_DEVICE, NULL };
+  return (cuda_device_context){ CL_SUCCESS, context };
 }
 
 static cl_int
@@ -66,6 +43,11 @@ cl_int
 pocl_cuda_init (unsigned index, cl_device_id dev, const char *parameters)
 {
   assert (dev->data == NULL);
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+  const cl_int provider_status = pocl_cuda_verify_atomic_provider ();
+  if (provider_status != CL_SUCCESS)
+    return provider_status;
+#endif
   pocl_cuda_device_defaults (dev);
 
   pocl_cuda_device_data_t *data = calloc (1, sizeof (*data));
@@ -74,13 +56,30 @@ pocl_cuda_init (unsigned index, cl_device_id dev, const char *parameters)
   cl_int status = pocl_cuda_read_hardware_profile (dev, data, index);
   pocl_cuda_setup_compiler_profile (dev, data, status);
   if (status == CL_SUCCESS)
-    status = pocl_cuda_create_device_context (data);
+    {
+      const cuda_device_context created
+          = pocl_cuda_create_device_context (data->device);
+      status = created.status;
+      data->context = created.handle;
+    }
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
   if (status == CL_SUCCESS)
     {
-      const cl_int contract = pocl_cuda_check_context_contract (dev, data->context);
+      const cl_int contract
+          = pocl_cuda_probe_registered_host_atomics (data->context);
       if (contract != CL_SUCCESS)
-        return contract;
+        {
+          const CUresult cleanup = cuCtxDestroy (data->context);
+          CUDA_CHECK_ERROR (cleanup, "cuCtxDestroy after registered host atomic probe");
+          free ((void *)dev->long_name);
+          free ((void *)dev->llvm_cpu);
+          POCL_MEM_FREE (dev->builtin_kernel_list);
+          POCL_MEM_FREE (dev->data);
+          dev->long_name = dev->short_name = NULL;
+          dev->llvm_cpu = NULL;
+          dev->available = NULL;
+          return contract;
+        }
     }
 #endif
   if (status == CL_SUCCESS)
