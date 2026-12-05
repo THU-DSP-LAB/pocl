@@ -396,7 +396,7 @@ bool hasAtomicCall(const Function &Function) {
 bool specializeAtomicWrappers(Module &Module) {
   // The two OpenCL library wrappers were built at -O0. Specialize only
   // wrappers that carry the scoped ABI, not unrelated application functions.
-  for (StringRef Prefix : {"__pocl_atomic_", "_cl_atomic_"}) {
+  for (StringRef Prefix : {"__pocl_atomic_", "_cl_atomic_", "_cl_atom_"}) {
     SmallVector<Function *, 8> Wrappers;
     for (auto &Function : Module)
       if (overloadedName(Function.getName()).starts_with(Prefix) &&

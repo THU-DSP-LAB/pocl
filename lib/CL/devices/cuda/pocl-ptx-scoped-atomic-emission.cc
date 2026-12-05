@@ -116,16 +116,18 @@ bool acquireOnSuccessOnly(const MemoryOp &Access) {
          !isAcquireOrStronger(Access.Failure);
 }
 
-std::string relaxedSharedCasLoop(StringRef Update) {
+std::string sharedCasLoop(const ScopedRmw &Op, StringRef Qualifiers) {
   constexpr StringLiteral Retry = "pocl_rmw_retry_${:uid}";
+  const StringRef Inputs =
+      Op.Operation == ScopedRmw::BinOp::Xchg ? "$2" : "$0, $2";
   // The successful CAS returns the exact value whose update it committed.
   // On mismatch, the full observed word is the next expected value.
   return (Twine("{\n\t.reg .b64 observed, desired;\n\t") +
           ".reg .pred retry;\n\t"
           "ld.relaxed.cta.shared.b64 $0, [$1];\n" +
           Retry + ":\n\t" +
-          Update + " desired, $0, $2;\n\t"
-          "atom.relaxed.cta.shared.cas.b64 observed, [$1], $0, desired;\n\t"
+          Op.Shared64CasUpdate + " desired, " + Inputs +
+          ";\n\tatom" + Qualifiers + ".cas.b64 observed, [$1], $0, desired;\n\t" +
           "setp.ne.u64 retry, observed, $0;\n\t"
           "mov.b64 $0, observed;\n\t"
           "@retry bra " + Retry + ";\n\t}")
@@ -137,11 +139,10 @@ std::string rmwAssembly(const TargetOp &Target, const std::string &Qualifiers,
   const auto &Access = Target.Access;
   const auto &Op = *findScopedRmw(cast<AtomicRMWInst>(Access.IR)->getOperation());
   const auto Width = Access.Type->getBitWidth();
-  // ptxas can implement these shared i64 RMW instructions with a native SPIN
-  // sequence. GPIDL uses an explicit retry when the typed order is relaxed CTA.
-  if (Width == 64 && Target.Space == "shared" && Target.Scope == "cta" &&
-      Access.Success == AtomicOrdering::Monotonic && !Op.Shared64CasUpdate.empty())
-    return relaxedSharedCasLoop(Op.Shared64CasUpdate);
+  // The successful aligned CAS provides the source RMW's acquire/release
+  // ordering. Its SC prefix, if any, belongs to the logical operation.
+  if (Width == 64 && Target.Space == "shared")
+    return Prefix + sharedCasLoop(Op, Qualifiers);
   return Prefix + "atom" + Qualifiers + Op.PtxOpcodeAndType.str() +
          std::to_string(Width) + " $0, [$1], $2;";
 }
