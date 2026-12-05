@@ -382,6 +382,26 @@ static cl_int
 pocl_cuda_finish_device_profile (cl_device_id dev, pocl_cuda_device_data_t *data,
                                  cl_int ret)
 {
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+  if (ret == CL_SUCCESS)
+    {
+      const registered_svm_profile svm = pocl_cuda_registered_svm_profile (
+          dev, data, pocl_probed_device_is_single_static_root (dev));
+      if (svm.status != CL_SUCCESS)
+        return svm.status;
+      dev->svm_caps = svm.capabilities;
+      if (svm.compiler_features != NULL)
+        {
+          const cl_device_atomic_capabilities orders_and_scopes
+              = CL_DEVICE_ATOMIC_ORDER_ACQ_REL | CL_DEVICE_ATOMIC_ORDER_SEQ_CST
+                | CL_DEVICE_ATOMIC_SCOPE_DEVICE | CL_DEVICE_ATOMIC_SCOPE_ALL_DEVICES;
+          data->atomic_compiler_features = svm.compiler_features;
+          dev->features = data->atomic_compiler_features;
+          dev->atomic_memory_capabilities |= orders_and_scopes;
+          dev->atomic_fence_capabilities |= orders_and_scopes;
+        }
+    }
+#endif
   pocl_setup_opencl_c_with_version (dev);
   pocl_setup_features_with_version (dev);
 

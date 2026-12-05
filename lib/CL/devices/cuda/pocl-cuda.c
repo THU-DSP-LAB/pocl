@@ -197,6 +197,12 @@ typedef struct pocl_cuda_event_data_s
 #define CUDA_DOT_PACKED_FEATURE "__opencl_c_integer_dot_product_input_4x8bit_packed"
 #endif
 
+typedef enum
+{
+  CUDA_HOST_ATOMICS_LEGACY = 0,
+  CUDA_HOST_ATOMICS_REGISTERED_V1 = 1
+} pocl_cuda_registered_host_atomics;
+
 typedef struct pocl_cuda_device_data_s
 {
   CUdevice device;
@@ -207,6 +213,7 @@ typedef struct pocl_cuda_device_data_s
   pocl_lock_t compile_lock;
   int supports_cu_mem_host_register;
   int supports_managed_memory;
+  pocl_cuda_registered_host_atomics registered_host_atomics;
   int use_queue_threads;
   pocl_cuda_inline_owner inline_progress;
   unsigned sm;  /* Targeted SM version. Represented as MAJOR * 10 + MINOR. */
@@ -226,6 +233,7 @@ typedef struct pocl_cuda_device_data_s
 
   /* Owns optional extension names and, for software images, compiler names. */
   char *optional_extensions;
+  char *atomic_compiler_features;
 } pocl_cuda_device_data_t;
 
 extern uint64_t pocl_num_devices;
@@ -236,6 +244,7 @@ extern uint64_t pocl_num_devices;
 #include "pocl-cuda-local-layout.h"
 #include "pocl-cuda-launch-types.h"
 
+#include "pocl-cuda-gpidl-profile.h"
 #include "pocl-cuda-target.inc"
 #include "pocl-cuda-extensions.inc"
 #include "pocl-cuda-device.inc"

@@ -1,4 +1,3 @@
-#include "pocl-cuda-gpidl-profile.h"
 #include "pocl_version.h"
 #include "static-probe-init.h"
 
@@ -16,23 +15,28 @@ typedef struct
     CUDA_CONTEXT_REJECTED_RELEASED,
     CUDA_CONTEXT_REJECTED_HELD
   } state;
+  pocl_cuda_registered_host_atomics registered_host_atomics;
 } cuda_device_context;
 
 static cuda_device_context
 pocl_cuda_check_context_contract (cuda_device_context created)
 {
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
-  const cl_int status = pocl_cuda_probe_registered_host_atomics (created.handle);
-  if (status != CL_SUCCESS)
+  const registered_host_atomic_result result
+      = pocl_cuda_probe_registered_host_atomics (created.handle);
+  if (result.status != CL_SUCCESS)
     {
       const CUresult cleanup = cuCtxDestroy (created.handle);
       if (CUDA_CHECK_ERROR (cleanup, "cuCtxDestroy after registered host atomic probe"))
-        return (cuda_device_context){ status, created.handle,
+        return (cuda_device_context){ result.status, created.handle,
                                       CUDA_CONTEXT_REJECTED_HELD };
-      return (cuda_device_context){ status, NULL, CUDA_CONTEXT_REJECTED_RELEASED };
+      return (cuda_device_context){ result.status, NULL, CUDA_CONTEXT_REJECTED_RELEASED };
     }
-#endif
+  return (cuda_device_context){ CL_SUCCESS, created.handle, created.state,
+                                result.profile };
+#else
   return created;
+#endif
 }
 
 static cuda_device_context
@@ -118,6 +122,7 @@ pocl_cuda_initialize_device (unsigned index, cl_device_id dev)
   const cuda_device_context created
       = pocl_cuda_initialize_context (data->device, status);
   data->context = created.handle;
+  data->registered_host_atomics = created.registered_host_atomics;
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
   if (created.state != CUDA_CONTEXT_REGULAR)
     return pocl_cuda_handle_context_rejection (dev, created);
@@ -230,6 +235,7 @@ pocl_cuda_uninit (unsigned j, cl_device_id device)
     }
 
   POCL_MEM_FREE (data->optional_extensions);
+  POCL_MEM_FREE (data->atomic_compiler_features);
   POCL_MEM_FREE (data);
   device->data = NULL;
 

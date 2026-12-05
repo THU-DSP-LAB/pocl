@@ -2,6 +2,14 @@ void *
 pocl_cuda_svm_alloc (cl_device_id dev, cl_svm_mem_flags flags, size_t size)
 {
   POCL_MSG_PRINT_CUDA ("SVM cuMemAllocManaged %lu\n", size);
+  const pocl_cuda_device_data_t *data = dev->data;
+  if ((flags & CL_MEM_SVM_ATOMICS)
+      && (!(dev->svm_caps & CL_DEVICE_SVM_ATOMICS)
+          || data->registered_host_atomics != CUDA_HOST_ATOMICS_REGISTERED_V1))
+    {
+      POCL_MSG_ERR ("The CUDA context does not support registered SVM atomics.\n");
+      return NULL;
+    }
   if ((flags & CL_MEM_SVM_FINE_GRAIN_BUFFER)
       && ((dev->svm_caps & CL_DEVICE_SVM_FINE_GRAIN_BUFFER) == 0))
     {
@@ -12,7 +20,7 @@ pocl_cuda_svm_alloc (cl_device_id dev, cl_svm_mem_flags flags, size_t size)
 
   CUdeviceptr dptr;
   CUresult res;
-  res = cuCtxSetCurrent (((pocl_cuda_device_data_t *)dev->data)->context);
+  res = cuCtxSetCurrent (data->context);
   if (CUDA_CHECK_ERROR (res, "pocl_cuda_svm_alloc cuCtxSetCurrent"))
     return NULL;
   res = cuMemAllocManaged (&dptr, size, CU_MEM_ATTACH_GLOBAL);
