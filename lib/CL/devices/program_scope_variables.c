@@ -24,6 +24,7 @@
 */
 
 #include "pocl_cl.h"
+#include "common.h"
 #include "common_driver.h"
 #include "pocl_cache.h"
 #include "pocl_util.h"
@@ -59,6 +60,19 @@ initializer_hash (const initializer_request request)
 }
 
 static cl_int
+run_initializer (const initializer_request request, _cl_command_node command)
+{
+  /* The compile hook may return an unretained workgroup address. Resolve its
+     real entry again under the cache lock and hold the lease through use. */
+  void *handle = pocl_check_kernel_dlhandle_cache (&command, CL_TRUE, CL_FALSE);
+  if (handle == NULL)
+    return CL_INVALID_OPERATION;
+  request.execute (request.program, request.device_index, &command);
+  pocl_release_dlhandle_cache (handle);
+  return CL_SUCCESS;
+}
+
+static cl_int
 build_initializer (const initializer_request request, void *storage)
 {
   initializer_key key = initializer_hash (request);
@@ -89,7 +103,7 @@ build_initializer (const initializer_request request, void *storage)
       != CL_SUCCESS)
     return CL_INVALID_OPERATION;
   if (request.execute != NULL)
-    request.execute (request.program, request.device_index, &command);
+    return run_initializer (request, command);
   return CL_SUCCESS;
 }
 
@@ -113,22 +127,19 @@ initialize_storage (const initializer_request request)
   pocl_aligned_free (storage);
   return (initializer_result){ status, NULL };
 }
-#endif
 
-int
-pocl_driver_build_gvar_init_kernel (cl_program program, cl_uint dev_i,
-                                    cl_device_id device,
-                                    gvar_init_callback_t callback)
+static cl_int
+prepare_program_globals (const initializer_request request)
 {
-#ifdef ENABLE_HOST_CPU_DEVICES
-  if (!device->run_program_scope_variables_pass
+  cl_program program = request.program;
+  const cl_uint dev_i = request.device_index;
+  if (!request.device->run_program_scope_variables_pass
       || program->global_var_total_size[dev_i] == 0)
     return CL_SUCCESS;
 
-  const initializer_request request = { program, dev_i, device, callback };
   /* Serializing a program requires its initializer code. It must never
      publish execution storage that has yet to run that initializer. */
-  if (callback == NULL)
+  if (request.execute == NULL)
     return build_initializer (request, NULL);
 
   POCL_LOCK_OBJ (program);
@@ -142,6 +153,17 @@ pocl_driver_build_gvar_init_kernel (cl_program program, cl_uint dev_i,
     }
   POCL_UNLOCK_OBJ (program);
   return status;
+}
+#endif
+
+int
+pocl_driver_build_gvar_init_kernel (cl_program program, cl_uint dev_i,
+                                    cl_device_id device,
+                                    gvar_init_callback_t callback)
+{
+#ifdef ENABLE_HOST_CPU_DEVICES
+  return prepare_program_globals (
+      (initializer_request){ program, dev_i, device, callback });
 #else
   return CL_SUCCESS;
 #endif
