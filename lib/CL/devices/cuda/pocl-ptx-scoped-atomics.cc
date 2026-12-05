@@ -200,10 +200,16 @@ struct Access {
   Variant Choice;
 };
 
-Value *materialize(IRBuilderBase::InsertPoint Destination,
-                   const Access &Request) {
+using DetachedInstruction = std::unique_ptr<Instruction, ValueDeleter>;
+
+struct AtomicInstructions {
+  DetachedInstruction Effect;
+  DetachedInstruction Projection;
+  Value *Result;
+};
+
+AtomicInstructions materialize(const Access &Request) {
   IRBuilder<> Builder(Request.Atomic.Call->getContext());
-  Builder.restoreIP(Destination);
   const auto &[Atomic, Input, Choice] = Request;
   const auto Scope = scopedAtomicId(Builder.getContext(), Choice.Scope);
   const Align Alignment(Atomic.Type->getBitWidth() / 8);
@@ -212,27 +218,29 @@ Value *materialize(IRBuilderBase::InsertPoint Destination,
     auto *Load =
         Builder.CreateAlignedLoad(Atomic.Type, Input.Pointer, Alignment, true);
     Load->setAtomic(Choice.Success.IR, Scope);
-    return Load;
+    return {DetachedInstruction(Load), nullptr, Load};
   }
   case Operation::Store: {
     auto *Store = Builder.CreateAlignedStore(Input.ValueToWrite, Input.Pointer,
                                              Alignment, true);
     Store->setAtomic(Choice.Success.IR, Scope);
-    return nullptr;
+    return {DetachedInstruction(Store), nullptr, nullptr};
   }
   case Operation::Rmw: {
     auto *Rmw = Builder.CreateAtomicRMW(Atomic.Rmw, Input.Pointer,
                                         Input.ValueToWrite, Alignment,
                                         Choice.Success.IR, Scope);
     Rmw->setVolatile(true);
-    return Rmw;
+    return {DetachedInstruction(Rmw), nullptr, Rmw};
   }
   case Operation::CompareExchange: {
     auto *CAS = Builder.CreateAtomicCmpXchg(
         Input.Pointer, Input.Compare, Input.ValueToWrite, Alignment,
         Choice.Success.IR, Choice.Failure.IR, Scope);
     CAS->setVolatile(true);
-    return Builder.CreateExtractValue(CAS, 0);
+    DetachedInstruction Effect(CAS);
+    auto *Old = ExtractValueInst::Create(CAS, {0});
+    return {std::move(Effect), DetachedInstruction(Old), Old};
   }
   }
   llvm_unreachable("unknown scoped atomic operation");
@@ -287,9 +295,12 @@ AtomicArm createVariant(const Access &Request) {
   auto *Selected = BasicBlock::Create(Function->getContext(), "atomic.selected",
                                       Function, Merge);
   IRBuilder<> Operation(Selected);
-  auto *Value = materialize(Operation.saveIP(), Request);
+  auto Instructions = materialize(Request);
+  Operation.Insert(Instructions.Effect.release());
+  if (Instructions.Projection)
+    Operation.Insert(Instructions.Projection.release());
   Operation.CreateBr(Merge);
-  return {Selected, Value};
+  return {Selected, Instructions.Result};
 }
 
 bool fullyKnown(const Operands &Input) {
@@ -336,8 +347,11 @@ bool lower(AtomicCall Atomic) {
     return false;
   if (fullyKnown(Input)) {
     assert(Choices.size() == 1);
-    replaceCall(*Atomic.Call,
-                materialize(Builder.saveIP(), {Atomic, Input, Choices.front()}));
+    auto Instructions = materialize({Atomic, Input, Choices.front()});
+    Builder.Insert(Instructions.Effect.release());
+    if (Instructions.Projection)
+      Builder.Insert(Instructions.Projection.release());
+    replaceCall(*Atomic.Call, Instructions.Result);
   } else {
     lowerDynamic(Atomic, Input, Choices);
   }
