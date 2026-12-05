@@ -135,7 +135,7 @@ Value *field(IRBuilder<> &Builder, Value *Vector, unsigned Index) {
 Value *atomicAddress(Value *Pointer) {
   constexpr unsigned Generic = 0;
   constexpr unsigned Shared = 3;
-  const auto *Cast = dyn_cast<AddrSpaceCastOperator>(Pointer);
+  auto *Cast = dyn_cast<AddrSpaceCastOperator>(Pointer);
   // Preserve known local provenance before the CUDA flat-pointer pass
   // encodes this cast as integer address bits.
   if (Cast && Cast->getSrcAddressSpace() == Shared &&
