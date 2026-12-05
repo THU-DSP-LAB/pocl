@@ -157,7 +157,11 @@ pocl_cuda_init_queue (cl_device_id device, cl_command_queue queue)
 {
   pocl_cuda_device_data_t *device_data
       = (pocl_cuda_device_data_t *)device->data;
-  return pocl_cuda_create_queue (queue, device_data->context, device_data->use_queue_threads);
+  const pocl_cuda_queue_config config = {
+    device_data->context,
+    device_data->use_queue_threads ? NULL : &device_data->inline_progress,
+  };
+  return pocl_cuda_create_queue (queue, config);
 }
 
 char *
@@ -219,6 +223,7 @@ pocl_cuda_uninit (unsigned j, cl_device_id device)
 
   if (*(device->available) == CL_TRUE)
     {
+      assert (data->inline_progress.executor == NULL);
       CUDA_CHECK_ABORT (cuCtxSetCurrent (data->context), "cuCtxSetCurrent");
       CUDA_CHECK_ABORT (cuEventDestroy (data->epoch_event), "cuEventDestroy epoch");
       CUDA_CHECK_ABORT (cuCtxDestroy (data->context), "cuCtxDestroy");

@@ -197,6 +197,10 @@ set(POCL_DEVICES_SOURCES
   printf_base.c printf_base.h printf_buffer.c
   cpuinfo.c  cpuinfo.h)
 
+if(BUILD_BASIC)
+  list(APPEND POCL_DEVICES_SOURCES pocl_host_queue.h pocl_host_queue.cc)
+endif()
+
 if(ENABLE_HOST_CPU_DEVICES)
   if(HAVE_LIBXSMM)
     list(APPEND POCL_DEVICES_LINK_LIST PkgConfig::LIBXSMM BLAS::BLAS)

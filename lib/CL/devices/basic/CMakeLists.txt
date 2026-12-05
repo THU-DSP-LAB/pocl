@@ -23,4 +23,5 @@
 #
 #=============================================================================
 
-add_pocl_device_library("pocl-devices-basic" basic.h basic.c)
+add_pocl_device_library("pocl-devices-basic"
+  basic.h basic.c basic_extensions.c basic_kernel.c basic_memory.c basic_queue.c)

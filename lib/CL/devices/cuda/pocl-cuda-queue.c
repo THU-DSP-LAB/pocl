@@ -21,15 +21,6 @@ static CUresult configure_compute_units(cl_command_queue queue, CUstream stream)
 }
 #endif
 
-void pocl_cuda_submit_node(_cl_command_node *, cl_command_queue, int);
-void pocl_cuda_finalize_command(cl_device_id, cl_event);
-
-enum {
-  CUDA_QUEUE_CLEANUP_EXTERNAL = 0,
-  CUDA_QUEUE_CLEANUP_SUBMIT_THREAD,
-  CUDA_QUEUE_CLEANUP_FINALIZE_THREAD,
-};
-
 static pthread_mutex_t active_queues_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t active_queues_cond = PTHREAD_COND_INITIALIZER;
 static pocl_cuda_queue_data_t *active_queues;
@@ -42,6 +33,7 @@ static int exit_handler_registered;
 static void shutdown_active_queues(void);
 static void destroy_claimed_queue(pocl_cuda_queue_data_t *);
 static void destroy_queue_data(pocl_cuda_queue_data_t *);
+static void drain_queue(cl_command_queue);
 
 static void abort_on_cuda_error(CUresult result, const char *api) {
   if (result == CUDA_SUCCESS)
@@ -141,7 +133,6 @@ static cl_int start_queue_threads(pocl_cuda_queue_data_t *queue_data) {
   PTHREAD_CHECK(pthread_mutex_init(&queue_data->lock, NULL));
   PTHREAD_CHECK(pthread_cond_init(&queue_data->pending_cond, NULL));
   PTHREAD_CHECK(pthread_cond_init(&queue_data->running_cond, NULL));
-  PTHREAD_CHECK(pthread_cond_init(&queue_data->drained_cond, NULL));
 
   int error = pthread_create(&queue_data->submit_thread, NULL, submit_thread,
                              queue_data);
@@ -183,20 +174,33 @@ static void destroy_queue_data(pocl_cuda_queue_data_t *queue_data) {
   abort_on_cuda_error(cuCtxSetCurrent(queue_data->context), "cuCtxSetCurrent");
   abort_on_cuda_error(cuStreamDestroy(queue_data->stream), "cuStreamDestroy");
   if (queue_data->use_threads) {
-    PTHREAD_CHECK(pthread_cond_destroy(&queue_data->drained_cond));
     PTHREAD_CHECK(pthread_cond_destroy(&queue_data->running_cond));
     PTHREAD_CHECK(pthread_cond_destroy(&queue_data->pending_cond));
     PTHREAD_CHECK(pthread_mutex_destroy(&queue_data->lock));
   }
+  if (queue_data->executor)
+    pocl_cuda_inline_detach(queue_data->inline_owner);
+  PTHREAD_CHECK(pthread_cond_destroy(&queue_data->drained_cond));
   free(queue_data);
 }
 
-cl_int pocl_cuda_create_queue(cl_command_queue queue, CUcontext context, int use_threads) {
-  abort_on_cuda_error(cuCtxSetCurrent(context), "cuCtxSetCurrent");
+static cl_int start_queue_progress(pocl_cuda_queue_data_t *queue_data) {
+  queue_data->use_threads = queue_data->inline_owner == NULL;
+  if (queue_data->use_threads)
+    return start_queue_threads(queue_data);
+  const pocl_cuda_inline_attachment attached =
+      pocl_cuda_inline_attach(queue_data->inline_owner);
+  queue_data->executor = attached.executor;
+  return attached.status;
+}
+
+cl_int pocl_cuda_create_queue(cl_command_queue queue, pocl_cuda_queue_config config) {
+  abort_on_cuda_error(cuCtxSetCurrent(config.context), "cuCtxSetCurrent");
   pocl_cuda_queue_data_t *queue_data = calloc(1, sizeof(*queue_data));
   if (!queue_data)
     return CL_OUT_OF_HOST_MEMORY;
-  queue_data->context = context;
+  queue_data->context = config.context;
+  queue_data->inline_owner = config.inline_owner;
   queue_data->queue = queue;
   queue->data = queue_data;
 
@@ -206,6 +210,16 @@ cl_int pocl_cuda_create_queue(cl_command_queue queue, CUcontext context, int use
     cuGetErrorString(result, &description);
     POCL_MSG_ERR("[CUDA] cuStreamCreate failed: %s\n",
                  description ? description : "unknown CUDA error");
+    POCL_MEM_FREE(queue->data);
+    return CL_OUT_OF_RESOURCES;
+  }
+
+  const int drain = pthread_cond_init(&queue_data->drained_cond, NULL);
+  if (drain != 0) {
+    POCL_MSG_ERR("[CUDA] Cannot initialize queue drain condition: %d\n", drain);
+    const CUresult cleanup = cuStreamDestroy(queue_data->stream);
+    if (cleanup != CUDA_SUCCESS)
+      POCL_MSG_ERR("[CUDA] Cannot destroy the unused queue stream: %d\n", cleanup);
     POCL_MEM_FREE(queue->data);
     return CL_OUT_OF_RESOURCES;
   }
@@ -235,27 +249,22 @@ cl_int pocl_cuda_create_queue(cl_command_queue queue, CUcontext context, int use
     return CL_OUT_OF_RESOURCES;
   }
 
-  queue_data->use_threads = use_threads;
-  if (queue_data->use_threads &&
-      start_queue_threads(queue_data) != CL_SUCCESS) {
+  const cl_int status = start_queue_progress(queue_data);
+  if (status != CL_SUCCESS) {
     queue->data = NULL;
     destroy_queue_data(queue_data);
-    return CL_OUT_OF_RESOURCES;
+    return status;
   }
 
   track_queue(queue_data);
   return CL_SUCCESS;
 }
 
-static int current_cleanup_owner(pocl_cuda_queue_data_t *queue_data) {
-  int cleanup_owner = CUDA_QUEUE_CLEANUP_EXTERNAL;
-  if (queue_data->use_threads &&
-      pthread_equal(pthread_self(), queue_data->submit_thread))
-    cleanup_owner = CUDA_QUEUE_CLEANUP_SUBMIT_THREAD;
-  else if (queue_data->use_threads &&
-           pthread_equal(pthread_self(), queue_data->finalize_thread))
-    cleanup_owner = CUDA_QUEUE_CLEANUP_FINALIZE_THREAD;
-  return cleanup_owner;
+static bool cleanup_on_reaper(const pocl_cuda_queue_data_t *queue_data) {
+  if (!queue_data->use_threads)
+    return pocl_cuda_inline_on_worker(queue_data->executor);
+  return pthread_equal(pthread_self(), queue_data->submit_thread) ||
+         pthread_equal(pthread_self(), queue_data->finalize_thread);
 }
 
 static void stop_queue_threads(pocl_cuda_queue_data_t *queue_data) {
@@ -273,8 +282,7 @@ static void stop_queue_threads(pocl_cuda_queue_data_t *queue_data) {
   }
 }
 
-static pocl_cuda_queue_data_t *take_queue_for_release(
-    cl_command_queue queue, int *cleanup_owner) {
+static pocl_cuda_queue_data_t *take_queue_for_release(cl_command_queue queue) {
   PTHREAD_CHECK(pthread_mutex_lock(&active_queues_lock));
   pocl_cuda_queue_data_t *queue_data = queue->data;
   if (queue_data == NULL) {
@@ -288,21 +296,27 @@ static pocl_cuda_queue_data_t *take_queue_for_release(
     PTHREAD_CHECK(pthread_mutex_unlock(&active_queues_lock));
     return NULL;
   }
-  *cleanup_owner = current_cleanup_owner(queue_data);
   DL_DELETE(active_queues, queue_data);
-  if (*cleanup_owner != CUDA_QUEUE_CLEANUP_EXTERNAL) {
-    queue_data->prev = NULL;
-    queue_data->next = NULL;
-    DL_APPEND(cleanup_queues, queue_data);
-    PTHREAD_CHECK(pthread_cond_signal(&active_queues_cond));
-  }
   PTHREAD_CHECK(pthread_mutex_unlock(&active_queues_lock));
   return queue_data;
 }
 
+static void retire_queue_data(pocl_cuda_queue_data_t *queue_data) {
+  if (!cleanup_on_reaper(queue_data)) {
+    destroy_queue_data(queue_data);
+    return;
+  }
+  PTHREAD_CHECK(pthread_mutex_lock(&active_queues_lock));
+  queue_data->prev = NULL;
+  queue_data->next = NULL;
+  DL_APPEND(cleanup_queues, queue_data);
+  PTHREAD_CHECK(pthread_cond_signal(&active_queues_cond));
+  PTHREAD_CHECK(pthread_mutex_unlock(&active_queues_lock));
+}
+
 static void destroy_claimed_queue(pocl_cuda_queue_data_t *queue_data) {
   cl_command_queue queue = queue_data->queue;
-  pocl_cuda_join(queue->device, queue);
+  drain_queue(queue);
 
   stop_queue_threads(queue_data);
   PTHREAD_CHECK(pthread_mutex_lock(&active_queues_lock));
@@ -315,44 +329,56 @@ static void destroy_claimed_queue(pocl_cuda_queue_data_t *queue_data) {
 
 int pocl_cuda_free_queue(cl_device_id device, cl_command_queue queue) {
   (void)device;
-  int cleanup_owner = CUDA_QUEUE_CLEANUP_EXTERNAL;
-  pocl_cuda_queue_data_t *queue_data =
-      take_queue_for_release(queue, &cleanup_owner);
+  pocl_cuda_queue_data_t *queue_data = take_queue_for_release(queue);
   if (queue_data == NULL)
     return CL_SUCCESS;
 
   stop_queue_threads(queue_data);
   queue->data = NULL;
-  if (cleanup_owner == CUDA_QUEUE_CLEANUP_EXTERNAL)
-    destroy_queue_data(queue_data);
+  retire_queue_data(queue_data);
   return CL_SUCCESS;
 }
 
-void pocl_cuda_join(cl_device_id device, cl_command_queue queue) {
+static void drain_queue(cl_command_queue queue) {
   POCL_LOCK_OBJ(queue);
   pocl_cuda_queue_data_t *data = queue->data;
-  if (data->use_threads) {
-    ++queue->notification_waiting_threads;
-    while (queue->command_count)
-      PTHREAD_CHECK(pthread_cond_wait(&data->drained_cond, &queue->pocl_lock));
-    --queue->notification_waiting_threads;
-    POCL_UNLOCK_OBJ(queue);
-    return;
-  }
-  cl_event event = queue->last_event.event;
-  if (!event) {
-    POCL_UNLOCK_OBJ(queue);
-    return;
-  }
-  POname(clRetainEvent)(event);
+  ++queue->notification_waiting_threads;
+  while (queue->command_count)
+    PTHREAD_CHECK(pthread_cond_wait(&data->drained_cond, &queue->pocl_lock));
+  --queue->notification_waiting_threads;
   POCL_UNLOCK_OBJ(queue);
-  pocl_cuda_wait_event(device, event);
-  POname(clReleaseEvent)(event);
+}
+
+void pocl_cuda_join(cl_device_id device, cl_command_queue queue) {
+  const pocl_cuda_queue_data_t *data = queue->data;
+  if (data->use_threads) {
+    drain_queue(queue);
+    return;
+  }
+  /* Inline queues are in order. Retain their entry event under the queue lock;
+     the context executor advances it independently of this caller. */
+  POCL_LOCK_OBJ(queue);
+  cl_event frontier = queue->last_event.event;
+  if (frontier)
+    POname(clRetainEvent)(frontier);
+  POCL_UNLOCK_OBJ(queue);
+  if (frontier) {
+    pocl_cuda_wait_event(device, frontier);
+    POname(clReleaseEvent)(frontier);
+  }
+}
+
+void pocl_cuda_hold_command(_cl_command_node *node) {
+  cl_command_queue queue = node->sync.event.event->queue;
+  POCL_LOCK_OBJ(queue);
+  pocl_cuda_queue_data_t *data = queue->data;
+  DL_APPEND(data->held_commands, node);
+  POCL_UNLOCK_OBJ(queue);
 }
 
 void pocl_cuda_notify_cmdq_finished(cl_command_queue queue) {
   pocl_cuda_queue_data_t *data = queue->data;
-  if (data && data->use_threads)
+  if (data)
     PTHREAD_CHECK(pthread_cond_broadcast(&data->drained_cond));
 }
 
@@ -412,8 +438,13 @@ static void *finalize_thread(void *data) {
       DL_DELETE(queue_data->running_queue, node);
     }
     PTHREAD_CHECK(pthread_mutex_unlock(&queue_data->lock));
-    if (node)
-      pocl_cuda_finalize_command(queue->device, node->sync.event.event);
+    if (node) {
+      const pocl_cuda_completion_action action =
+          pocl_cuda_progress_event(node->sync.event.event, true);
+      assert(action != POCL_CUDA_POLL);
+      if (action == POCL_CUDA_HOLD)
+        pocl_cuda_hold_command(node);
+    }
   }
 
   return NULL;

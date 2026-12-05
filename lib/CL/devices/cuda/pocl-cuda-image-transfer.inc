@@ -28,21 +28,14 @@ typedef struct
   pocl_image_rect rect;
 } pocl_cuda_image_endpoint;
 
-static int
-pocl_cuda_image_needs_host_publish (const pocl_cuda_event_data_t *event)
-{
-  /* Read by dependent submission only after acquiring events_ready. */
-  return event->image_transfer && event->image_transfer->host_rect.span;
-}
-
 static void
-pocl_cuda_retire_image_transfer (pocl_cuda_event_data_t *event)
+pocl_cuda_retire_image_transfer (const pocl_cuda_event_data_t *event, bool publish)
 {
   pocl_cuda_image_transfer *transfer = event->image_transfer;
   if (!transfer)
     return;
   PTHREAD_CHECK (pthread_mutex_lock (&transfer->lock));
-  if (transfer->host_destination)
+  if (publish && transfer->host_destination)
     {
       const pocl_image_rect *rect = &transfer->host_rect;
       const size_t origin[] = { 0, 0, 0 };

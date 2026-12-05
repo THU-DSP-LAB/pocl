@@ -406,5 +406,6 @@ pocl_cuda_finish_device_profile (cl_device_id dev, pocl_cuda_device_data_t *data
 #endif
 
   POCL_INIT_LOCK (data->compile_lock);
+  data->inline_progress.device = dev;
   return ret;
 }

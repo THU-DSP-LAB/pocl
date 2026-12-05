@@ -27,10 +27,8 @@
  * The purpose of the 'basic' device driver is to serve as an example of
  * a minimalistic (but still working) device driver for pocl.
  *
- * It is a "native device" without multithreading and uses the malloc
- * directly for buffer allocation etc. It also executes work groups in
- * their sequential (increasing) order, thus makes it useful as a test
- * device.
+ * Each Basic host queue executes its own commands. Work groups of each
+ * individual kernel run sequentially in increasing order.
  */
 
 #ifndef POCL_BASIC_H
@@ -40,5 +38,7 @@
 
 #include "prototypes.inc"
 GEN_PROTOTYPES (basic)
+
+cl_int pocl_basic_prepare_command (_cl_command_node *command);
 
 #endif /* POCL_BASIC_H */
