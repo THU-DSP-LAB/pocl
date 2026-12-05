@@ -53,6 +53,7 @@ set(CUDA_PTX_SOURCES
   pocl-ptx-vector-args.h)
 set(CUDA_DRIVER_FRAGMENTS
   pocl-cuda-device.inc
+  pocl-cuda-device-profile.inc
   pocl-cuda-gpidl-profile.h
   pocl-cuda-event.inc
   pocl-cuda-kernel.inc

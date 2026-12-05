@@ -3,11 +3,64 @@
 #if GPIDL_CUDA_FUNCTIONAL_MODEL
 #include "pocl_mutable_dispatch.h"
 #ifdef __linux__
+#include <dlfcn.h>
 #include "pocl_image_util.h"
 #include "pocl-cuda-image-formats.inc"
 /* Private profile probe exported by the GPIDL shim. */
 extern CUresult cuGPIDLDeviceIsSm89Sbt (int *enabled, CUdevice device)
     __attribute__ ((weak));
+extern CUresult cuGPIDLContextGetRegisteredHostAtomicProfile (CUcontext context,
+                                                             uint32_t *profile)
+    __attribute__ ((weak));
+
+static cl_int
+pocl_cuda_verify_atomic_provider (void)
+{
+  Dl_info provider;
+  POCL_RETURN_ERROR_ON (
+      !dladdr ((const void *)cuGPIDLContextGetRegisteredHostAtomicProfile,
+               &provider),
+      CL_INVALID_DEVICE, "Cannot identify the CUDA registered atomic provider\n");
+  const void *const runtime[] = {
+    (const void *)cuCtxCreate, (const void *)cuCtxDestroy,
+    (const void *)cuMemAllocManaged, (const void *)cuMemFree,
+  };
+  for (size_t i = 0; i < sizeof (runtime) / sizeof (runtime[0]); ++i)
+    {
+      Dl_info symbol;
+      POCL_RETURN_ERROR_ON (!dladdr (runtime[i], &symbol)
+                                || symbol.dli_fbase != provider.dli_fbase,
+                            CL_INVALID_DEVICE,
+                            "CUDA context, backing and atomic query providers differ\n");
+    }
+  return CL_SUCCESS;
+}
+
+static cl_int
+pocl_cuda_probe_registered_host_atomics (CUcontext context)
+{
+  if (cuGPIDLContextGetRegisteredHostAtomicProfile == NULL)
+    {
+      POCL_MSG_PRINT_CUDA ("Registered host atomics: legacy CUDA driver\n");
+      return CL_SUCCESS;
+    }
+  const cl_int provider_status = pocl_cuda_verify_atomic_provider ();
+  if (provider_status != CL_SUCCESS)
+    return provider_status;
+  enum { LEGACY_PROFILE = 0, REGISTERED_HOST_ATOMICS_V1 = 1 };
+  uint32_t profile = LEGACY_PROFILE;
+  const CUresult result
+      = cuGPIDLContextGetRegisteredHostAtomicProfile (context, &profile);
+  if (CUDA_CHECK_ERROR (result, "cuGPIDLContextGetRegisteredHostAtomicProfile"))
+    return CL_INVALID_DEVICE;
+  POCL_RETURN_ERROR_ON (profile != LEGACY_PROFILE
+                            && profile != REGISTERED_HOST_ATOMICS_V1,
+                        CL_INVALID_DEVICE,
+                        "Unknown registered host atomic profile %u\n", profile);
+  POCL_MSG_PRINT_CUDA ("Registered host atomic profile: %u\n", profile);
+  return CL_SUCCESS;
+}
+
 typedef struct
 {
   cl_int status;
