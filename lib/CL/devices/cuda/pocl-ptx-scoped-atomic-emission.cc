@@ -270,9 +270,9 @@ void emitCurrentInstruction(ScopedInstruction Site) {
   assert(Access);
   const bool IsShared =
       Access->Address->getType()->getPointerAddressSpace() == Shared;
-  // An OpenCL local object is confined to one work-group, while the source
-  // scope still governs how the operation orders other synchronized memory.
-  emit({*Access, IsShared ? "shared" : "global", printedScope(Site.Scope)});
+  // OpenCL bounds the scope of atomics on local storage to one work-group.
+  const auto Scope = IsShared ? AtomicScope::WorkGroup : Site.Scope;
+  emit({*Access, IsShared ? "shared" : "global", printedScope(Scope)});
 }
 
 } // namespace
