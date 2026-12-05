@@ -220,10 +220,7 @@ static bool
 pocl_load_device_operations (unsigned i)
 {
   if (pocl_devices_init_ops[i] != NULL)
-    {
-      pocl_device_handles[i] = NULL;
-      return true;
-    }
+    return true;
 
   char device_library[PATH_MAX] = "";
   get_pocl_device_lib_path (device_library, pocl_device_types[i], 1);
@@ -286,7 +283,6 @@ typedef struct
 {
   struct _cl_device_id device;
   cl_bool single_static_root;
-  cl_bool backend_init_rolled_back;
 } pocl_probed_device;
 
 static cl_bool
@@ -312,14 +308,6 @@ pocl_probed_device_is_single_static_root (cl_device_id device)
   return root->single_static_root;
 }
 
-void
-pocl_probed_device_init_rollback_complete (cl_device_id device)
-{
-  if (device == NULL || !init_in_progress || first_init_done)
-    return;
-  pocl_probed_device *root = (pocl_probed_device *)device;
-  root->backend_init_rolled_back = CL_TRUE;
-}
 #endif
 
 static cl_int
@@ -367,8 +355,14 @@ pocl_initialize_probed_devices (cl_platform_id platform, cl_bool single_static_r
                < 0),
               CL_OUT_OF_HOST_MEMORY, "Unable to generate the env string.");
 
-          errcode = dev->ops->init (j, dev, getenv (env_name));
-          if (errcode != CL_SUCCESS && root->backend_init_rolled_back)
+          const pocl_static_probe_invocation invocation = {
+            i, j, getenv (env_name)
+          };
+          const pocl_static_probe_init_result result
+              = pocl_run_static_probe_init (dev, invocation);
+          errcode = result.status;
+          if (errcode != CL_SUCCESS
+              && result.ownership == POCL_STATIC_PROBE_BACKEND_RELEASED)
             {
               POCL_DESTROY_OBJECT (dev);
               free (root);

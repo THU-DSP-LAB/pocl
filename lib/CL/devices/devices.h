@@ -39,9 +39,6 @@ extern struct _cl_device_id *pocl_devices;
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
 /* Loadable-backend initialization query after the complete probe pass. */
 POCL_EXPORT cl_bool pocl_probed_device_is_single_static_root (cl_device_id device);
-/* Only a static-root initializer may report that its failed initialization
-   holds no backend resources or references. The core still owns the shell. */
-POCL_EXPORT void pocl_probed_device_init_rollback_complete (cl_device_id device);
 #endif
 
 const char *pocl_get_device_name (unsigned index);

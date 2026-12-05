@@ -1,5 +1,6 @@
 #include "pocl-cuda-gpidl-profile.h"
 #include "pocl_version.h"
+#include "static-probe-init.h"
 
 #include "pocl-cuda-gpidl-features.inc"
 
@@ -53,7 +54,7 @@ pocl_cuda_initialize_context (CUdevice device, cl_int device_status)
 }
 
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
-static cl_int
+static pocl_static_probe_init_result
 pocl_cuda_handle_context_rejection (cl_device_id dev, cuda_device_context created)
 {
   if (created.state == CUDA_CONTEXT_REJECTED_RELEASED)
@@ -64,9 +65,10 @@ pocl_cuda_handle_context_rejection (cl_device_id dev, cuda_device_context create
       dev->long_name = dev->short_name = NULL;
       dev->llvm_cpu = NULL;
       dev->available = NULL;
-      pocl_probed_device_init_rollback_complete (dev);
+      return (pocl_static_probe_init_result){ created.status,
+                                             POCL_STATIC_PROBE_BACKEND_RELEASED };
     }
-  return created.status;
+  return (pocl_static_probe_init_result){ created.status, POCL_STATIC_PROBE_BACKEND_HELD };
 }
 #endif
 
@@ -84,17 +86,15 @@ pocl_cuda_setup_epoch (pocl_cuda_device_data_t *data)
                                                          : CL_SUCCESS;
 }
 
-cl_int
-pocl_cuda_init (unsigned index, cl_device_id dev, const char *parameters)
+static pocl_static_probe_init_result
+pocl_cuda_initialize_device (unsigned index, cl_device_id dev)
 {
   assert (dev->data == NULL);
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
   const cl_int provider_status = pocl_cuda_verify_atomic_provider ();
   if (provider_status != CL_SUCCESS)
-    {
-      pocl_probed_device_init_rollback_complete (dev);
-      return provider_status;
-    }
+    return (pocl_static_probe_init_result){ provider_status,
+                                           POCL_STATIC_PROBE_BACKEND_RELEASED };
 #endif
   pocl_cuda_device_defaults (dev);
 
@@ -132,8 +132,25 @@ pocl_cuda_init (unsigned index, cl_device_id dev, const char *parameters)
   if (status == CL_SUCCESS)
     pocl_cuda_setup_simulator_profile (dev, data, index);
 #endif
-  return pocl_cuda_finish_device_profile (dev, data, status);
+  return (pocl_static_probe_init_result){
+    pocl_cuda_finish_device_profile (dev, data, status),
+    POCL_STATIC_PROBE_OWNERSHIP_UNREPORTED
+  };
 }
+
+cl_int
+pocl_cuda_init (unsigned index, cl_device_id dev, const char *parameters)
+{
+  return pocl_cuda_initialize_device (index, dev).status;
+}
+
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+pocl_static_probe_init_result
+pocl_init_static_probe_v1 (unsigned index, cl_device_id dev, const char *parameters)
+{
+  return pocl_cuda_initialize_device (index, dev);
+}
+#endif
 
 cl_int
 pocl_cuda_init_queue (cl_device_id device, cl_command_queue queue)

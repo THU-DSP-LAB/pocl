@@ -459,6 +459,7 @@ pocl_get_device_type_count(cl_device_type device_type)
   return count;
 }
 
+#include "static-probe-init.inc"
 #include "device-initialization.inc"
 
 #ifdef BUILD_ICD
