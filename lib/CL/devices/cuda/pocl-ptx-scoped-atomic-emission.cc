@@ -116,6 +116,36 @@ bool acquireOnSuccessOnly(const MemoryOp &Access) {
          !isAcquireOrStronger(Access.Failure);
 }
 
+std::string relaxedSharedCasLoop(StringRef Update) {
+  constexpr StringLiteral Retry = "pocl_rmw_retry_${:uid}";
+  // The successful CAS returns the exact value whose update it committed.
+  // On mismatch, the full observed word is the next expected value.
+  return (Twine("{\n\t.reg .b64 observed, desired;\n\t") +
+          ".reg .pred retry;\n\t"
+          "ld.relaxed.cta.shared.b64 $0, [$1];\n" +
+          Retry + ":\n\t" +
+          Update + " desired, $0, $2;\n\t"
+          "atom.relaxed.cta.shared.cas.b64 observed, [$1], $0, desired;\n\t"
+          "setp.ne.u64 retry, observed, $0;\n\t"
+          "mov.b64 $0, observed;\n\t"
+          "@retry bra " + Retry + ";\n\t}")
+      .str();
+}
+
+std::string rmwAssembly(const TargetOp &Target, const std::string &Qualifiers,
+                        const std::string &Prefix) {
+  const auto &Access = Target.Access;
+  const auto &Op = *findScopedRmw(cast<AtomicRMWInst>(Access.IR)->getOperation());
+  const auto Width = Access.Type->getBitWidth();
+  // ptxas can implement these shared i64 RMW instructions with a native SPIN
+  // sequence. GPIDL uses an explicit retry when the typed order is relaxed CTA.
+  if (Width == 64 && Target.Space == "shared" && Target.Scope == "cta" &&
+      Access.Success == AtomicOrdering::Monotonic && !Op.Shared64CasUpdate.empty())
+    return relaxedSharedCasLoop(Op.Shared64CasUpdate);
+  return Prefix + "atom" + Qualifiers + Op.PtxOpcodeAndType.str() +
+         std::to_string(Width) + " $0, [$1], $2;";
+}
+
 std::string assembly(const TargetOp &Target) {
   const auto &Access = Target.Access;
   const auto TypeBits = std::to_string(Access.Type->getBitWidth());
@@ -135,11 +165,8 @@ std::string assembly(const TargetOp &Target) {
     return Code + "ld" + Qualifiers + ".b" + TypeBits + " $0, [$1];";
   if (isa<StoreInst>(Access.IR))
     return Code + "st" + Qualifiers + ".b" + TypeBits + " [$0], $1;";
-  if (auto *Rmw = dyn_cast<AtomicRMWInst>(Access.IR)) {
-    const auto &Op = *findScopedRmw(Rmw->getOperation());
-    return Code + "atom" + Qualifiers + Op.PtxOpcodeAndType.str() + TypeBits +
-           " $0, [$1], $2;";
-  }
+  if (isa<AtomicRMWInst>(Access.IR))
+    return rmwAssembly(Target, Qualifiers, Code);
 
   Code += "atom" + Qualifiers + ".cas.b" + TypeBits + " $0, [$1], $2, $3;";
   if (acquireOnSuccessOnly(Access))
