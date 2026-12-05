@@ -211,9 +211,14 @@ struct AlmaifData {
   compilation_data_t *compilationData;
 };
 
+struct almaif_event_data_t {
+  pthread_cond_t event_cond;
+  chunk_info_t *chunk;
+  cl_ulong aql_issued;
+};
+
 bool isEventDone(AlmaifData *data, cl_event event);
 void submit_kernel_packet(AlmaifData *D, _cl_command_node *cmd);
-void submit_and_barrier(AlmaifData *D, _cl_command_node *cmd);
 
 /* The address space ids in the ADFs. */
 #define TTA_ASID_PRIVATE 0

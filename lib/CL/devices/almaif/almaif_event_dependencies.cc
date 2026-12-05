@@ -23,39 +23,44 @@
 */
 
 #include "almaif.h"
+#include "AlmaifShared.hh"
 
-#include <cstring>
-
-bool only_custom_device_events_left(cl_event event) {
-  event_node *dep_event = event->wait_list;
-
-  // When the next kernel uses a different jit-compiled program
-  // we cannot insert and-barrier, since the host must be able to switch
-  // the program in between the kernels.
-  // TODO: fix this check to work if the program is the same, or if the program
-  // contains both this kernel and dependent kernels.
-  // Current solution only adds and-barriers in case the device supports just
-  // built-in kernels.
-  if (event->queue->device->compiler_available && dep_event) {
+static bool
+is_live_aql_predecessor (cl_event source, cl_device_id device)
+{
+  if (source->queue == nullptr || source->queue->device != device
+      || source->command_type != CL_COMMAND_NDRANGE_KERNEL)
     return false;
-  }
-  while (dep_event) {
-    POCL_MSG_PRINT_ALMAIF("Looking at event id=%" PRIu64 "\n",
-                         dep_event->event->id);
-    cl_event predecessor = dep_event->event;
-    cl_command_queue predecessor_queue = predecessor->queue;
-    const char *dev_name = event->queue->device->short_name;
-    /* The wait edge keeps the predecessor event live even when common
-       retirement has detached its command payload. */
-    if (predecessor_queue == nullptr
-        || predecessor->command_type != CL_COMMAND_NDRANGE_KERNEL
-        || std::strcmp(predecessor_queue->device->short_name, dev_name)) {
-      POCL_MSG_PRINT_ALMAIF(
-          "Found a dependent non-almaif event, have to wait on this cmd\n");
+
+  /* Notifications already hold the target event lock. Never wait for a
+     second predecessor's lock while traversing the target's dependencies. */
+  if (!POCL_TRY_LOCK (source->pocl_lock))
+    return false;
+
+  const auto *signal = static_cast<const almaif_event_data_t *> (source->data);
+  const bool issued = source->status == CL_RUNNING
+    && !source->completion_in_progress && signal != nullptr
+    && POCL_ATOMIC_LOAD (signal->aql_issued)
+    && signal->chunk != nullptr && signal->chunk->start_address != 0;
+  POCL_UNLOCK_OBJ (source);
+  return issued;
+}
+
+bool
+pocl_almaif_kernel_dependencies_ready (cl_event event)
+{
+  const cl_device_id device = event->queue->device;
+
+  /* A JIT program can replace the currently loaded device image between
+     dispatches. It must see the real host dependency completion. */
+  if (device->compiler_available && event->wait_list)
+    return false;
+
+  for (const event_node *edge = event->wait_list; edge; edge = edge->next)
+    if (!is_live_aql_predecessor (edge->event, device))
       return false;
-    }
-    dep_event = dep_event->next;
-  }
-  POCL_MSG_PRINT_ALMAIF("No non-custom events left, let this cmd through\n");
+
+  if (event->wait_list)
+    POCL_MSG_PRINT_ALMAIF ("Event %" PRIu64 " uses its issued predecessor's AQL queue ordering\n", event->id);
   return true;
 }

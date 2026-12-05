@@ -54,7 +54,8 @@ pocl_finish_autonomous_queue (cl_command_queue queue)
 
   POCL_LOCK_OBJ (queue);
   POCL_RETAIN_OBJECT_UNLOCKED (queue);
-  pocl_queue_add_finish_frontier (queue, &frontier);
+  frontier.complete = queue->events == NULL;
+  DL_APPEND (queue->finish_frontiers, &frontier);
   POCL_MSG_PRINT_EVENTS (
       "clFinish captured CQ %" PRIu64 " frontier with %lu unfinished commands\n",
       queue->id, queue->command_count);

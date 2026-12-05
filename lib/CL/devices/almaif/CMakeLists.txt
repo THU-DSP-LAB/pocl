@@ -28,6 +28,7 @@
 set(ALMAIF_SOURCES "AlmaifShared.hh"
                   "almaif.cc"
                   "almaif_event_dependencies.cc"
+                  "almaif_command_queue.cc"
                   "almaif.h"
                   "AlmaIFRegion.cc"
                   "AlmaIFRegion.hh"

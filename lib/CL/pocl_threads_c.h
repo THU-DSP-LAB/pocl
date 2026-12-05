@@ -132,6 +132,7 @@ size_t pocl_get_thread_stack_size ();
    OpenCL (host) objects. */
 
 #define POCL_LOCK(__LOCK__) PTHREAD_CHECK (pthread_mutex_lock (&(__LOCK__)))
+#define POCL_TRY_LOCK(l) (pthread_mutex_trylock (&(l)) == 0)
 #define POCL_UNLOCK(__LOCK__)                                                 \
   PTHREAD_CHECK (pthread_mutex_unlock (&(__LOCK__)))
 #define POCL_INIT_LOCK(__LOCK__)                                              \

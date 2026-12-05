@@ -286,18 +286,15 @@ pocl_commit_event_sync (cl_event notifier_event, cl_event waiting_event,
 
 
 /* call with brc_event UNLOCKED. */
-/* The caller owns the target event lock and keeps the notifier live. */
-static void
-pocl_remove_wait_edge (cl_event target, cl_event notifier)
+/* Both events remain live and the caller owns the target event lock. */
+static event_node *
+pocl_find_wait_edge (const struct _cl_event *target, const struct _cl_event *notifier)
 {
   event_node *edge;
   LL_FOREACH (target->wait_list, edge)
     if (edge->event == notifier)
-      {
-        LL_DELETE (target->wait_list, edge);
-        pocl_mem_manager_free_event_node (edge);
-        return;
-      }
+      return edge;
+  return NULL;
 }
 
 static size_t
@@ -318,7 +315,13 @@ pocl_broadcast (cl_event brc_event)
   while ((target = brc_event->notify_list))
     {
       POCL_LOCK_OBJ (target->event);
-      pocl_remove_wait_edge (target->event, brc_event);
+      event_node *waiting = pocl_find_wait_edge (target->event, brc_event);
+      if (waiting)
+        {
+          LL_DELETE (target->event->wait_list, waiting);
+          pocl_mem_manager_free_event_node (waiting);
+        }
+
 
       /* If the notifier finished in a failed (negative) status, the target
        * command must NOT run: per the OpenCL spec a command whose wait-list

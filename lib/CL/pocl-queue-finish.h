@@ -24,14 +24,6 @@ POCL_EXPORT
 cl_int pocl_finish_autonomous_queue (cl_command_queue queue);
 
 static inline void
-pocl_queue_add_finish_frontier (cl_command_queue queue,
-                                struct pocl_queue_finish_frontier *frontier)
-{
-  frontier->complete = queue->events == NULL;
-  DL_APPEND (queue->finish_frontiers, frontier);
-}
-
-static inline void
 pocl_queue_register_pending_event (cl_command_queue queue, cl_event event)
 {
 #ifdef POCL_DEBUG_MESSAGES

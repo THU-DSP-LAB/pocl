@@ -70,6 +70,8 @@ void pocl_mutex_destroy(pocl_lock_t *L);
 POCL_EXPORT
 void pocl_mutex_lock(pocl_lock_t L);
 POCL_EXPORT
+int pocl_mutex_try_lock (pocl_lock_t lock);
+POCL_EXPORT
 void pocl_mutex_unlock(pocl_lock_t L);
 
 typedef struct
@@ -111,6 +113,7 @@ void pocl_barrier_destroy(pocl_barrier_t *B);
 #endif
 
 #define POCL_LOCK(__LOCK__) pocl_mutex_lock(__LOCK__)
+#define POCL_TRY_LOCK(l) pocl_mutex_try_lock (l)
 #define POCL_UNLOCK(__LOCK__) pocl_mutex_unlock(__LOCK__)
 #define POCL_INIT_LOCK(__LOCK__) pocl_mutex_init(&__LOCK__)
 #define POCL_DESTROY_LOCK(__LOCK__) pocl_mutex_destroy(&__LOCK__)

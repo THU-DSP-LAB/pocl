@@ -39,8 +39,8 @@ extern "C"
 #ifdef __cplusplus
 }
 
-/* The predecessor's command payload may already be retiring. */
-bool only_custom_device_events_left(cl_event event);
+/* Called with the command's event lock held. */
+bool pocl_almaif_kernel_dependencies_ready (cl_event event);
 #endif
 
 #endif /* POCL_ALMAIF_H */

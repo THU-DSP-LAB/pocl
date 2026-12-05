@@ -274,7 +274,7 @@ pocl_publish_semaphore_terminal (cl_event event,
   event->command = state->node;
   pocl_semaphore_command *const wakeups
       = pocl_finish_semaphore_command (state->node->command.semaphore, state->status);
-  pocl_capture_terminal_metadata (event, state->status);
+  pocl_capture_terminal_metadata (event, event->status);
   event->command = NULL;
   return wakeups;
 }
