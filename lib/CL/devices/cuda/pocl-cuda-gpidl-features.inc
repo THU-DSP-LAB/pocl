@@ -1,10 +1,6 @@
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
 #include "pocl_image_util.h"
 #include "pocl-cuda-image-formats.inc"
-/* Optional private probe provided by the GPIDL shim, not by CUDA drivers. */
-extern CUresult cuGPIDLDeviceIsSm89Sbt (int *enabled, CUdevice device)
-    __attribute__ ((weak));
-
 enum {
   GPIDL_PIPE_KERNEL_ARGS = 16,
   GPIDL_PIPE_ACTIVE_RESERVATIONS = 16,

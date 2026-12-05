@@ -2,6 +2,47 @@
 
 #if GPIDL_CUDA_FUNCTIONAL_MODEL
 #include "pocl_mutable_dispatch.h"
+#ifdef __linux__
+/* Private profile probe exported by the GPIDL shim. */
+extern CUresult cuGPIDLDeviceIsSm89Sbt (int *enabled, CUdevice device)
+    __attribute__ ((weak));
+
+typedef struct
+{
+  cl_int status;
+  cl_device_svm_capabilities capabilities;
+} registered_svm_profile;
+
+static registered_svm_profile
+pocl_cuda_registered_svm_profile (cl_device_svm_capabilities caps,
+                                 const pocl_cuda_device_data_t *data)
+{
+  const registered_svm_profile coarse = { CL_SUCCESS, caps };
+  if (!(caps & CL_DEVICE_SVM_COARSE_GRAIN_BUFFER) || data->sm != 89
+      || cuGPIDLDeviceIsSm89Sbt == NULL)
+    return coarse;
+
+  int sm89_sbt = 0;
+  CUresult result = cuGPIDLDeviceIsSm89Sbt (&sm89_sbt, data->device);
+  if (CUDA_CHECK_ERROR (result, "cuGPIDLDeviceIsSm89Sbt for registered SVM"))
+    return (registered_svm_profile){ CL_INVALID_DEVICE, caps };
+  if (sm89_sbt != 1)
+    return coarse;
+
+  int roots = 0;
+  result = cuDeviceGetCount (&roots);
+  if (CUDA_CHECK_ERROR (result, "cuDeviceGetCount for registered SVM"))
+    return (registered_svm_profile){ CL_INVALID_DEVICE, caps };
+
+  /* cuMemAllocManaged binds the same backing in its CUDA context only.
+     PoCL subdevices share their root's context; independent roots do not. */
+  if (roots != 1)
+    return coarse;
+  return (registered_svm_profile){ CL_SUCCESS,
+                                   caps | CL_DEVICE_SVM_FINE_GRAIN_BUFFER };
+}
+#endif
+
 typedef struct
 {
   const char *name;
@@ -68,6 +109,13 @@ static cl_int
 pocl_cuda_setup_optional_extensions (cl_device_id device,
                                      pocl_cuda_device_data_t *data)
 {
+#ifdef __linux__
+  const registered_svm_profile svm
+      = pocl_cuda_registered_svm_profile (device->svm_caps, data);
+  if (svm.status != CL_SUCCESS)
+    return svm.status;
+  device->svm_caps = svm.capabilities;
+#endif
   device->binary_semaphores = data->use_queue_threads;
   device->bda_single_device
       = sizeof (void *) == sizeof (cl_mem_device_address_ext)
