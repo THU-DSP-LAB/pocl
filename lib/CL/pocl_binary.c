@@ -33,6 +33,7 @@
 #include "pocl_llvm.h"
 
 #include "pocl_binary_wire.h"
+#include "pocl_build_identity.h"
 
 static unsigned char*
 read_header (pocl_binary *b, const unsigned char *buffer, size_t length)
@@ -61,23 +62,52 @@ read_header (pocl_binary *b, const unsigned char *buffer, size_t length)
 
 #define FNV_OFFSET UINT64_C(0xcbf29ce484222325)
 #define FNV_PRIME UINT64_C(0x100000001b3)
-uint64_t
-pocl_binary_get_device_id(cl_device_id device)
-{
-  /* FNV-1A with whatever device returns
-   * as its build hash string */
-  uint64_t result = FNV_OFFSET;
-  char *dev_hash = device->ops->build_hash(device);
 
-  int i, length = strlen(dev_hash);
-  for (i=0; i<length; i++)
+typedef struct
+{
+  uint64_t canonical;
+  uint64_t compatible_base;
+} pocl_binary_device_identity;
+
+static uint64_t
+hash_device_identity (const char *text, size_t length)
+{
+  uint64_t result = FNV_OFFSET;
+  for (size_t i = 0; i < length; ++i)
     {
       result *= FNV_PRIME;
-      result ^= dev_hash[i];
+      result ^= text[i];
     }
-  free(dev_hash);
-
   return result;
+}
+
+static size_t
+compatible_identity_length (const char *identity, size_t length)
+{
+  const char suffix[] = POCL_REGISTERED_SVM_ATOMICS_V1_SUFFIX;
+  const size_t size = sizeof (suffix) - 1;
+  if (length > size && memcmp (identity + length - size, suffix, size) == 0)
+    return length - size;
+  return length;
+}
+
+static pocl_binary_device_identity
+pocl_binary_device_ids (cl_device_id device)
+{
+  char *identity = device->ops->build_hash (device);
+  const size_t length = strlen (identity);
+  const uint64_t canonical = hash_device_identity (identity, length);
+  const size_t base_length = compatible_identity_length (identity, length);
+  const uint64_t compatible_base = base_length == length
+      ? canonical : hash_device_identity (identity, base_length);
+  free (identity);
+  return (pocl_binary_device_identity){ canonical, compatible_base };
+}
+
+uint64_t
+pocl_binary_get_device_id (cl_device_id device)
+{
+  return pocl_binary_device_ids (device).canonical;
 }
 
 int
@@ -93,11 +123,11 @@ pocl_binary_check_binary (cl_device_id device, const unsigned char *binary,
                    b.version, FIRST_SUPPORTED_POCLCC_VERSION, POCLCC_VERSION);
       return 0;
     }
-  uint64_t dev_id = pocl_binary_get_device_id(device);
-  if (dev_id != b.device_id)
+  const pocl_binary_device_identity identity = pocl_binary_device_ids (device);
+  if (b.device_id != identity.canonical && b.device_id != identity.compatible_base)
     {
       POCL_MSG_WARN ("PoCLBinary device id mismatch, DEVICE: %" PRIX64 ", BINARY: %" PRIX64 "\n",
-                      dev_id, b.device_id);
+                     identity.canonical, b.device_id);
       return 0;
     }
   return 1;

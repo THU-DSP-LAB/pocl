@@ -1,3 +1,4 @@
+#include "pocl_build_identity.h"
 #include "pocl_version.h"
 #include "static-probe-init.h"
 
@@ -175,9 +176,12 @@ pocl_cuda_build_hash (cl_device_id device)
   char *res = calloc (1000, sizeof (char));
   const char *dot_suffix = "";
   const char *clock_suffix = "";
+  const char *atomic_suffix = "";
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
   /* Separate the source cache and PoCL program binaries by DOT support. */
   const pocl_cuda_device_data_t *data = device->data;
+  if ((device->svm_caps & CL_DEVICE_SVM_ATOMICS) != 0)
+    atomic_suffix = POCL_REGISTERED_SVM_ATOMICS_V1_SUFFIX;
   if (data->kernel_clock)
     clock_suffix = "-kernel-clock";
   if (data->integer_dot_product)
@@ -185,10 +189,10 @@ pocl_cuda_build_hash (cl_device_id device)
       ? "-integer-dot-product-copy-fence-subgroups-ifp-extended-types-arithmetic-generic-extended-copy-subgroup-shuffle-rotate-vote-ballot"
       : "-integer-dot-product-copy-fence-subgroups-ifp-extended-types-arithmetic-extended-copy-subgroup-shuffle-rotate-vote-ballot";
 #endif
-  snprintf (res, 1000, "CUDA-%s-v%s%s%s%s%s", device->llvm_cpu,
+  snprintf (res, 1000, "CUDA-%s-v%s%s%s%s%s%s", device->llvm_cpu,
             CUDA_BINARY_FORMAT_VERSION, dot_suffix, clock_suffix,
             device->pipe_support ? "-pipes" : "",
-            device->device_side_printf ? "-buffered-printf" : "");
+            device->device_side_printf ? "-buffered-printf" : "", atomic_suffix);
   return res;
 }
 
