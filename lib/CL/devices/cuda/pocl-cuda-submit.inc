@@ -294,6 +294,12 @@ pocl_cuda_begin_submission (const cl_event event, const pocl_cuda_queue_data_t *
                                                            : CL_SUCCESS;
 }
 
+static bool
+pocl_cuda_has_host_action (const _cl_command_node *node)
+{
+  return node->type == CL_COMMAND_SVM_FREE && node->command.svm_free.pfn_free_func != NULL;
+}
+
 static pocl_cuda_submit_result
 pocl_cuda_issue_on_stream (_cl_command_node *node, cl_command_queue cq)
 {
@@ -304,6 +310,13 @@ pocl_cuda_issue_on_stream (_cl_command_node *node, cl_command_queue cq)
     return (pocl_cuda_submit_result){ start, POCL_CUDA_NOT_ISSUED };
 
   const cl_int status = pocl_cuda_issue_command (node, cq, queue->stream);
+  /* A user free callback can call OpenCL against a different CUDA context. */
+  if (pocl_cuda_has_host_action (node))
+    {
+      const CUresult context = cuCtxSetCurrent (queue->context);
+      if (CUDA_CHECK_ERROR (context, "restore CUDA context after SVM free callback"))
+        return (pocl_cuda_submit_result){ CL_OUT_OF_RESOURCES, POCL_CUDA_COMPLETION_UNPROVED };
+    }
   const pocl_cuda_event_data_t *data = event->data;
   const CUresult end = cuEventRecord (data->end, queue->stream);
   if (!CUDA_CHECK_ERROR (end, "record CUDA end event"))
@@ -316,6 +329,52 @@ pocl_cuda_issue_on_stream (_cl_command_node *node, cl_command_queue cq)
     status == CL_SUCCESS ? CL_OUT_OF_RESOURCES : status,
     unproved ? POCL_CUDA_COMPLETION_UNPROVED : POCL_CUDA_STREAM_DRAINED
   };
+}
+
+static void
+pocl_cuda_publish_submission (_cl_command_node *node, pocl_cuda_submit_result result)
+{
+  cl_event event = node->sync.event.event;
+  const pocl_cuda_queue_data_t *queue = event->queue->data;
+  POCL_LOCK_OBJ (event);
+  pocl_cuda_event_data_t *data = event->data;
+  data->submission = result.proof;
+  data->submit_status = result.status;
+  POCL_UNLOCK_OBJ (event);
+
+  if (queue->executor)
+    pocl_cuda_inline_publish (queue->executor, node, POCL_CUDA_INLINE_SUBMITTED);
+}
+
+static void *
+pocl_cuda_run_host_action (void *command)
+{
+  _cl_command_node *node = command;
+  cl_command_queue queue = node->sync.event.event->queue;
+  /* The progress worker transfers its event reference here and takes it back
+     with the submitted node after the application function returns. */
+  const pocl_cuda_submit_result result = pocl_cuda_issue_on_stream (node, queue);
+  pocl_cuda_publish_submission (node, result);
+  return NULL;
+}
+
+static cl_int
+pocl_cuda_start_host_action (_cl_command_node *node)
+{
+  pthread_attr_t thread_attr;
+  int status = pthread_attr_init (&thread_attr);
+  if (status == 0)
+    {
+      status = pthread_attr_setdetachstate (&thread_attr, PTHREAD_CREATE_DETACHED);
+      pthread_t thread;
+      if (status == 0)
+        status = pthread_create (&thread, &thread_attr, pocl_cuda_run_host_action, node);
+      PTHREAD_CHECK (pthread_attr_destroy (&thread_attr));
+    }
+  if (status == 0)
+    return CL_SUCCESS;
+  POCL_MSG_ERR ("[CUDA] Cannot start SVM free callback: %d\n", status);
+  return CL_OUT_OF_RESOURCES;
 }
 
 void
@@ -331,16 +390,19 @@ pocl_cuda_submit_node (_cl_command_node *node, cl_command_queue cq, int locked)
   pocl_update_event_submitted (event);
   POCL_UNLOCK_OBJ (event);
 
-  const pocl_cuda_submit_result result
-      = failed ? (pocl_cuda_submit_result){ CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST,
-                                           POCL_CUDA_NOT_ISSUED }
-               : pocl_cuda_issue_on_stream (node, cq);
-  POCL_LOCK_OBJ (event);
-  pocl_cuda_event_data_t *data = event->data;
-  data->submission = result.proof;
-  data->submit_status = result.status;
-  POCL_UNLOCK_OBJ (event);
-
-  if (queue->executor)
-    pocl_cuda_inline_publish (queue->executor, node, POCL_CUDA_INLINE_SUBMITTED);
+  if (failed)
+    {
+      const pocl_cuda_submit_result result = { CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST,
+                                              POCL_CUDA_NOT_ISSUED };
+      pocl_cuda_publish_submission (node, result);
+      return;
+    }
+  if (!locked && queue->executor && pocl_cuda_has_host_action (node))
+    {
+      const cl_int status = pocl_cuda_start_host_action (node);
+      if (status != CL_SUCCESS)
+        pocl_cuda_publish_submission (node, (pocl_cuda_submit_result){ status, POCL_CUDA_NOT_ISSUED });
+      return;
+    }
+  pocl_cuda_publish_submission (node, pocl_cuda_issue_on_stream (node, cq));
 }
