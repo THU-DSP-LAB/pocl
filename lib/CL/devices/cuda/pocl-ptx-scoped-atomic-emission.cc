@@ -197,8 +197,14 @@ std::optional<AtomicScope> knownScope(LLVMContext &Context,
   return std::nullopt;
 }
 
-std::optional<std::vector<TargetOp>> collectFunction(Function &Function) {
-  std::vector<TargetOp> Operations;
+struct ScopedInstruction {
+  Instruction *IR;
+  AtomicScope Scope;
+};
+
+std::optional<std::vector<ScopedInstruction>>
+collectFunction(Function &Function) {
+  std::vector<ScopedInstruction> Operations;
   for (auto &Instruction : instructions(Function)) {
     auto Access = memoryOp(Instruction);
     if (!Access)
@@ -208,14 +214,21 @@ std::optional<std::vector<TargetOp>> collectFunction(Function &Function) {
       continue;
     if (!validate(*Access))
       return std::nullopt;
-    const bool IsShared =
-        Access->Address->getType()->getPointerAddressSpace() == Shared;
-    // An OpenCL local object is confined to one work-group, while the source
-    // scope still governs how the operation orders other synchronized memory.
-    Operations.push_back(
-        {*Access, IsShared ? "shared" : "global", printedScope(*Scope)});
+    Operations.push_back({&Instruction, *Scope});
   }
   return Operations;
+}
+
+void emitCurrentInstruction(ScopedInstruction Site) {
+  // Earlier operations may have replaced this instruction's operands through
+  // RAUW. Only the pending instruction identity and its scope are stable.
+  const auto Access = memoryOp(*Site.IR);
+  assert(Access);
+  const bool IsShared =
+      Access->Address->getType()->getPointerAddressSpace() == Shared;
+  // An OpenCL local object is confined to one work-group, while the source
+  // scope still governs how the operation orders other synchronized memory.
+  emit({*Access, IsShared ? "shared" : "global", printedScope(Site.Scope)});
 }
 
 } // namespace
@@ -230,7 +243,7 @@ emitGpidlScopedAtomics(std::unique_ptr<llvm::Module> Module) {
       return nullptr;
     }
     for (auto Operation : *Operations)
-      emit(Operation);
+      emitCurrentInstruction(Operation);
   }
   return Module;
 }
