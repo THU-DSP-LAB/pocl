@@ -145,98 +145,115 @@ pocl_cuda_build_builtin (cl_program program, cl_uint device_i)
   return 0;
 }
 
-static int
-pocl_cuda_build_ptx (void *llvm_ir, cl_program prog, char *out_ptx, CUmodule *out_module,
-                     unsigned device_i, pocl_cuda_device_data_t *ddata,
-                     int use_offsets, CUdeviceptr *constant_mem_base,
-                     size_t *constant_mem_size, void **alignments)
+static pocl_ptx_gen_result_t
+pocl_cuda_prepare_ptx (const pocl_ptx_gen_options_t *options)
 {
-  assert (prog);
-  assert (llvm_ir);
-  assert (out_ptx);
-  assert (out_module);
-  cl_device_id device = prog->devices[device_i];
-  CUresult result;
+  if (!pocl_exists (options->ptx_filename))
+    return pocl_ptx_gen (options);
 
-  /* Generate PTX from LLVM bitcode */
-  if (!pocl_exists (out_ptx))
+  void *alignments = NULL;
+  const int status = pocl_cuda_create_alignments (
+      options->llvm_module, options->program, &alignments);
+  if (status != CL_SUCCESS)
     {
-      const pocl_ptx_gen_options_t options = {
-        .device = device,
-        .program = prog,
-        .llvm_module = llvm_ir,
-        .ptx_filename = out_ptx,
-        .ptx_version = ddata->ptx,
-        .flush_denorms = prog->device_state[device_i].flush_denorms,
-        .libdevice_path = ddata->libdevice,
-        .alignment_map = alignments,
-      };
-      int r = pocl_ptx_gen (&options);
-      POCL_RETURN_ERROR_ON ((r != 0), CL_BUILD_PROGRAM_FAILURE,
-                            "pocl-cuda: failed to generate PTX file %s\n",
-                            out_ptx);
+      POCL_MSG_ERR ("pocl-cuda: failed to create Alignments from BC\n");
+      return (pocl_ptx_gen_result_t){ CL_BUILD_PROGRAM_FAILURE, NULL };
     }
-  else
-    {
-      int r = pocl_cuda_create_alignments (llvm_ir, prog, alignments);
-      POCL_RETURN_ERROR_ON (
-          (r != 0), CL_BUILD_PROGRAM_FAILURE,
-          "pocl-cuda: failed to create Alignments from BC\n");
-    }
+  return (pocl_ptx_gen_result_t){ CL_SUCCESS, alignments };
+}
+
+typedef struct
+{
+  CUresult status;
+  CUmodule module;
+} pocl_cuda_module_load;
 
 #ifdef POCL_DEBUG_MESSAGES
-  if (!(pocl_debug_messages_filter & POCL_DEBUG_FLAG_CUDA))
+static pocl_cuda_module_load
+pocl_cuda_load_debug_ptx (const char *path)
+{
+  const size_t log_capacity = 4096;
+  char *content = NULL;
+  uint64_t content_size = 0;
+
+  if (pocl_read_file (path, &content, &content_size) || content_size == 0)
     {
-      result = cuModuleLoad (out_module, out_ptx);
-      POCL_RETURN_ERROR_ON ((result != CUDA_SUCCESS), CL_BUILD_PROGRAM_FAILURE,
-                            "cuModuleLoad PTX failed\n");
-    }
-  else
-    {
-#endif
-      uintptr_t log_size = 1 << 12;
-      char *log = (char *)malloc (log_size);
-      CUjit_option opt[]
-          = { CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES };
-      char *content = NULL;
-      uint64_t content_size = 0;
-
-      pocl_read_file (out_ptx, &content, &content_size);
-      POCL_RETURN_ERROR_ON ((content_size == 0), CL_BUILD_PROGRAM_FAILURE,
-                            "failed to read PTX file: %s\n", out_ptx);
-      void *val[] = { log, (void *)log_size };
-      result = cuModuleLoadDataEx (out_module, content,
-                                   sizeof (opt) / sizeof (opt[0]), opt, val);
-
-      uintptr_t out_size = (uintptr_t)val[1];
-
-      if (out_size > 0 || result != CUDA_SUCCESS)
-        POCL_MSG_PRINT_CUDA ("cuModuleLoadDataEx(%s) log: %s\n", out_ptx, log);
-
       free (content);
-      free (log);
-
-      POCL_RETURN_ERROR_ON ((result != CUDA_SUCCESS), CL_BUILD_PROGRAM_FAILURE,
-                            "cuModuleLoadDataEx failed\n");
-#ifdef POCL_DEBUG_MESSAGES
+      POCL_MSG_ERR ("failed to read PTX file: %s\n", path);
+      return (pocl_cuda_module_load){ CUDA_ERROR_INVALID_IMAGE, NULL };
     }
+
+  char *log = malloc (log_capacity);
+  if (log == NULL)
+    {
+      free (content);
+      POCL_MSG_ERR ("unable to allocate CUDA JIT log\n");
+      return (pocl_cuda_module_load){ CUDA_ERROR_OUT_OF_MEMORY, NULL };
+    }
+
+  CUjit_option opt[]
+      = { CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES };
+  void *val[] = { log, (void *)(uintptr_t)log_capacity };
+  CUmodule module = NULL;
+  const CUresult result = cuModuleLoadDataEx (
+      &module, content, sizeof (opt) / sizeof (opt[0]), opt, val);
+
+  if ((uintptr_t)val[1] > 0 || result != CUDA_SUCCESS)
+    POCL_MSG_PRINT_CUDA ("cuModuleLoadDataEx(%s) log: %s\n", path, log);
+
+  free (content);
+  free (log);
+  return (pocl_cuda_module_load){ result, module };
+}
 #endif
 
-  /* LLVM removes the region when every constant pointer is unused. */
-  *constant_mem_base = 0;
-  *constant_mem_size = 0;
-  result = cuModuleGetGlobal (constant_mem_base, constant_mem_size, *out_module,
-                              "_constant_memory_region_");
-  if (result == CUDA_ERROR_NOT_FOUND)
-    {
-      *constant_mem_base = 0;
-      *constant_mem_size = 0;
-    }
-  POCL_RETURN_ERROR_ON (
-      (result != CUDA_SUCCESS && result != CUDA_ERROR_NOT_FOUND),
-      CL_BUILD_PROGRAM_FAILURE, "cuModuleGetGlobal constant region failed\n");
+static pocl_cuda_module_load
+pocl_cuda_load_ptx (const char *path)
+{
+#ifdef POCL_DEBUG_MESSAGES
+  if (pocl_debug_messages_filter & POCL_DEBUG_FLAG_CUDA)
+    return pocl_cuda_load_debug_ptx (path);
+#endif
+  CUmodule module = NULL;
+  const CUresult result = cuModuleLoad (&module, path);
+  return (pocl_cuda_module_load){ result, module };
+}
 
-  return CL_SUCCESS;
+typedef struct
+{
+  cl_int status;
+  CUdeviceptr address;
+  size_t bytes;
+  cl_bool present;
+} pocl_cuda_program_region;
+
+static pocl_cuda_program_region
+pocl_cuda_query_program_region (CUmodule module, const char *name)
+{
+  CUdeviceptr address = 0;
+  size_t bytes = 0;
+  const CUresult status = cuModuleGetGlobal (&address, &bytes, module, name);
+  if (status == CUDA_ERROR_NOT_FOUND)
+    return (pocl_cuda_program_region){ CL_SUCCESS, 0, 0, CL_FALSE };
+  if (CUDA_CHECK_ERROR (status, "cuModuleGetGlobal"))
+    return (pocl_cuda_program_region){ CL_BUILD_PROGRAM_FAILURE, 0, 0, CL_FALSE };
+  return (pocl_cuda_program_region){ CL_SUCCESS, address, bytes, CL_TRUE };
+}
+
+static pocl_cuda_program_region
+pocl_cuda_query_printf_buffer (cl_device_id device, CUmodule module)
+{
+  if (!device->device_side_printf)
+    return (pocl_cuda_program_region){ CL_SUCCESS, 0, 0, CL_FALSE };
+
+  const pocl_cuda_program_region region
+      = pocl_cuda_query_program_region (module, POCL_CUDA_PRINTF_BUFFER);
+  if (region.present && region.bytes != device->printf_buffer_size + sizeof (pocl_cuda_printf_header))
+    {
+      POCL_MSG_ERR ("[CUDA] buffered printf symbol has an unexpected size\n");
+      return (pocl_cuda_program_region){ CL_BUILD_PROGRAM_FAILURE, 0, 0, CL_FALSE };
+    }
+  return region;
 }
 
 static cl_int
@@ -267,7 +284,7 @@ pocl_cuda_post_build_locked (cl_program program, unsigned device_i,
                              pocl_cuda_device_data_t *ddata)
 {
   cl_device_id device = program->devices[device_i];
-  cl_int result;
+  void *llvm_ir = program->llvm_irs[device_i];
   char program_bc[POCL_MAX_PATHNAME_LENGTH];
   pocl_cache_program_bc_path (program_bc, program, device_i);
 
@@ -275,67 +292,65 @@ pocl_cuda_post_build_locked (cl_program program, unsigned device_i,
   strcpy (ofs_ptx_filename, program_bc);
   strncat (ofs_ptx_filename, ".Ofs.ptx", POCL_MAX_PATHNAME_LENGTH - 1);
 
-  /* Load PTX module */
-  size_t constant_mem_size = 0;
-  void *align_map = NULL;
-  CUdeviceptr constant_mem_base;
-  CUmodule ofs_module = NULL;
-
-  assert (program->llvm_irs[device_i]);
-  result = pocl_cuda_define_sub_group_size (
-      program->llvm_irs[device_i], program, ddata->warp_size);
+  assert (llvm_ir);
+  cl_int result = pocl_cuda_define_sub_group_size (llvm_ir, program, ddata->warp_size);
   if (result != CL_SUCCESS)
-    goto ERROR_CLEANUP;
+    return result;
   result = pocl_llvm_run_passes_on_program (program, device_i);
   if (result != CL_SUCCESS)
+    return result;
+
+  const pocl_ptx_gen_options_t options = {
+    .device = device,
+    .program = program,
+    .llvm_module = llvm_ir,
+    .ptx_filename = ofs_ptx_filename,
+    .ptx_version = ddata->ptx,
+    .flush_denorms = program->device_state[device_i].flush_denorms,
+    .libdevice_path = ddata->libdevice,
+  };
+  const pocl_ptx_gen_result_t prepared = pocl_cuda_prepare_ptx (&options);
+  if (prepared.status != CL_SUCCESS)
+    return prepared.status;
+
+  const pocl_cuda_module_load loaded = pocl_cuda_load_ptx (ofs_ptx_filename);
+  result = CL_BUILD_PROGRAM_FAILURE;
+  if (CUDA_CHECK_ERROR (loaded.status, "load PTX"))
     goto ERROR_CLEANUP;
 
-  result = pocl_cuda_build_ptx (
-      program->llvm_irs[device_i], program, ofs_ptx_filename, &ofs_module, device_i,
-      ddata, 1, &constant_mem_base, &constant_mem_size, &align_map);
-  if (result != CL_SUCCESS)
+  const pocl_cuda_program_region constant = pocl_cuda_query_program_region (
+      loaded.module, "_constant_memory_region_");
+  if (constant.status != CL_SUCCESS)
     goto ERROR_CLEANUP;
+
   size_t global_storage_bytes = 0;
-  result = pocl_cuda_measure_global_storage (program->llvm_irs[device_i],
-                                            device, &global_storage_bytes);
+  result = pocl_cuda_measure_global_storage (llvm_ir, device, &global_storage_bytes);
   if (result != CL_SUCCESS)
     goto ERROR_CLEANUP;
-  pocl_cuda_program_data_t candidate = {
-    .module_offsets = ofs_module,
-    .constant_mem_base_offsets = constant_mem_base,
-    .constant_mem_size_offsets = constant_mem_size,
-    .align_map_offsets = align_map
+  const pocl_cuda_program_region printf_buffer
+      = pocl_cuda_query_printf_buffer (device, loaded.module);
+  result = printf_buffer.status;
+  if (result != CL_SUCCESS)
+    goto ERROR_CLEANUP;
+  const pocl_cuda_program_data_t candidate = {
+    .module_offsets = loaded.module,
+    .constant_mem_base_offsets = constant.address,
+    .constant_mem_size_offsets = constant.bytes,
+    .align_map_offsets = prepared.alignment_map,
+    .printf_buffer = printf_buffer.address,
+    .printf_buffer_size = printf_buffer.bytes,
   };
-  if (device->device_side_printf)
-    {
-      CUresult status = cuModuleGetGlobal (&candidate.printf_buffer,
-          &candidate.printf_buffer_size, ofs_module, POCL_CUDA_PRINTF_BUFFER);
-      if (status != CUDA_SUCCESS && status != CUDA_ERROR_NOT_FOUND)
-        {
-          CUDA_CHECK_ERROR (status, "cuModuleGetGlobal printf buffer");
-          result = CL_BUILD_PROGRAM_FAILURE;
-          goto ERROR_CLEANUP;
-        }
-      if (status == CUDA_ERROR_NOT_FOUND)
-        candidate.printf_buffer = 0;
-      else if (candidate.printf_buffer_size
-               != device->printf_buffer_size + sizeof (pocl_cuda_printf_header))
-        {
-          POCL_MSG_ERR ("[CUDA] buffered printf symbol has an unexpected size\n");
-          result = CL_BUILD_PROGRAM_FAILURE;
-          goto ERROR_CLEANUP;
-        }
-    }
   result = pocl_cuda_publish_program_data (program, device_i, &candidate);
   if (result != CL_SUCCESS)
     goto ERROR_CLEANUP;
   program->global_var_total_size[device_i] = global_storage_bytes;
   return result;
+
 ERROR_CLEANUP:
-  if (ofs_module != NULL)
-    CUDA_CHECK_ERROR (cuModuleUnload (ofs_module),
+  if (loaded.module != NULL)
+    CUDA_CHECK_ERROR (cuModuleUnload (loaded.module),
                       "cuModuleUnload after program/resource failure");
-  pocl_cuda_destroy_alignments (program->llvm_irs[device_i], align_map);
+  pocl_cuda_destroy_alignments (llvm_ir, prepared.alignment_map);
   return result;
 }
 

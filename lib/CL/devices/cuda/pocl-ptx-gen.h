@@ -48,10 +48,14 @@ typedef struct {
   unsigned ptx_version;
   int flush_denorms;
   const char *libdevice_path;
-  void **alignment_map;
 } pocl_ptx_gen_options_t;
 
-int pocl_ptx_gen(const pocl_ptx_gen_options_t *options);
+typedef struct {
+  int status;
+  void *alignment_map;
+} pocl_ptx_gen_result_t;
+
+pocl_ptx_gen_result_t pocl_ptx_gen(const pocl_ptx_gen_options_t *options);
 
 int pocl_cuda_measure_global_storage(void *llvm_module, const void *device, size_t *bytes);
 

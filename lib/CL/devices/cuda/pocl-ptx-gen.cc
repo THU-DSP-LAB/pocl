@@ -249,23 +249,22 @@ int writeGeneratedPtx(const pocl_ptx_gen_options_t &Options, PtxContext Context,
 
 bool validRequest(const pocl_ptx_gen_options_t *Options) {
   return Options && Options->device && Options->program && Options->llvm_module &&
-         Options->ptx_filename && Options->libdevice_path && Options->alignment_map &&
-         !*Options->alignment_map;
+         Options->ptx_filename && Options->libdevice_path;
 }
 
 } // namespace
 
-int pocl_ptx_gen(const pocl_ptx_gen_options_t *Options) {
+pocl_ptx_gen_result_t pocl_ptx_gen(const pocl_ptx_gen_options_t *Options) {
   if (!validRequest(Options)) {
     POCL_MSG_ERR("[CUDA] ptx-gen: invalid generation options\n");
-    return CL_BUILD_PROGRAM_FAILURE;
+    return {CL_BUILD_PROGRAM_FAILURE, nullptr};
   }
   const auto Context = ptxContext(*Options);
   auto Prepared = prepareForCodegen(*Options, Context);
   if (!Prepared)
-    return CL_BUILD_PROGRAM_FAILURE;
+    return {CL_BUILD_PROGRAM_FAILURE, nullptr};
   const int Status = writeGeneratedPtx(*Options, Context, Prepared->IR);
-  if (Status == CL_SUCCESS)
-    *Options->alignment_map = Prepared->Alignments.release();
-  return Status;
+  if (Status != CL_SUCCESS)
+    return {Status, nullptr};
+  return {Status, Prepared->Alignments.release()};
 }
