@@ -86,11 +86,8 @@ cudnnHandle_t cudnn;
   }
 
 #define CUDA_BUILTIN_KERNELS 6
-#if GPIDL_CUDA_FUNCTIONAL_MODEL
+/* No device-specific formal CTS result is recorded for the CUDA backend. */
 #define CUDA_LATEST_CONFORMANCE_VERSION ""
-#else
-#define CUDA_LATEST_CONFORMANCE_VERSION "v2026-07-17-00"
-#endif
 #if GPIDL_CUDA_FUNCTIONAL_MODEL
 #define CUDA_BINARY_FORMAT_VERSION "11"
 #else
