@@ -1,3 +1,30 @@
+typedef enum
+{
+  POCL_CUDA_SEMAPHORE_READY,
+  POCL_CUDA_SEMAPHORE_DEFERRED,
+  POCL_CUDA_SEMAPHORE_FAILED,
+} pocl_cuda_semaphore_admission;
+
+/* The caller holds the event lock so the semaphore wait cannot change while
+   its external monitor is registered and its readiness is observed again. */
+static pocl_cuda_semaphore_admission
+pocl_cuda_admit_semaphore (const cl_event event)
+{
+  if (!pocl_is_semaphore_command (event->command_type) || event->failed_dependency)
+    return POCL_CUDA_SEMAPHORE_READY;
+  pocl_semaphore_command *operation = event->command->command.semaphore;
+  if (pocl_semaphore_command_ready (operation))
+    return POCL_CUDA_SEMAPHORE_READY;
+  const int status = pocl_semaphore_monitor_external (operation);
+  if (status != 0)
+    {
+      POCL_MSG_ERR ("Unable to watch external semaphore: %s\n", strerror (status));
+      return POCL_CUDA_SEMAPHORE_FAILED;
+    }
+  return pocl_semaphore_command_ready (operation) ? POCL_CUDA_SEMAPHORE_READY
+                                                   : POCL_CUDA_SEMAPHORE_DEFERRED;
+}
+
 /* Called with the event lock held. The worker releases the queue lock
  * before entering the event or CUDA driver. */
 static void
@@ -7,21 +34,11 @@ pocl_cuda_schedule_ready (cl_event event)
   if (!data || !data->submit_requested || data->scheduled
       || event->wait_list || event->command == NULL)
     return;
-  if (pocl_is_semaphore_command (event->command_type)
-      && !event->failed_dependency
-      && !pocl_semaphore_command_ready (event->command->command.semaphore))
-    {
-      pocl_semaphore_command *operation = event->command->command.semaphore;
-      const int status = pocl_semaphore_monitor_external (operation);
-      if (status != 0)
-        {
-          POCL_MSG_ERR ("Unable to watch external semaphore: %s\n",
-                        strerror (status));
-          event->failed_dependency = 1;
-        }
-      else if (!pocl_semaphore_command_ready (operation))
-        return;
-    }
+  const pocl_cuda_semaphore_admission semaphore = pocl_cuda_admit_semaphore (event);
+  if (semaphore == POCL_CUDA_SEMAPHORE_DEFERRED)
+    return;
+  if (semaphore == POCL_CUDA_SEMAPHORE_FAILED)
+    event->failed_dependency = 1;
   data->scheduled = 1;
   pocl_cuda_queue_data_t *queue_data = event->queue->data;
   if (queue_data->executor)
