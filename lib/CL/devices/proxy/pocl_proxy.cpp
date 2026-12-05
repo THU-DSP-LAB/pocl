@@ -447,12 +447,37 @@ static void *pocl_proxy_queue_pthread (void *ptr);
     assert (err == CL_SUCCESS);                                               \
   }
 
-static void
+static cl_int
+pocl_proxy_register_pci_version (cl_device_id device)
+{
+  const size_t count = device->num_extensions_with_version;
+  for (size_t i = 0; i < count; ++i)
+    if (strcmp (device->extensions_with_version[i].name,
+                CL_KHR_PCI_BUS_INFO_EXTENSION_NAME) == 0)
+      return CL_SUCCESS;
+
+  if (count >= SIZE_MAX / sizeof (cl_name_version))
+    return CL_OUT_OF_HOST_MEMORY;
+
+  // The root device owns its heap-allocated extension table for its lifetime.
+  cl_name_version *versions = (cl_name_version *)realloc (
+      (void *)device->extensions_with_version, (count + 1) * sizeof (*versions));
+  if (versions == nullptr)
+    return CL_OUT_OF_HOST_MEMORY;
+
+  versions[count] = { CL_KHR_PCI_BUS_INFO_EXTENSION_VERSION,
+                      CL_KHR_PCI_BUS_INFO_EXTENSION_NAME };
+  device->extensions_with_version = versions;
+  device->num_extensions_with_version = count + 1;
+  return CL_SUCCESS;
+}
+
+static cl_int
 pocl_proxy_setup_pci_bus_info (cl_device_id device, cl_device_id backend)
 {
   device->has_pci_bus_info = CL_FALSE;
   if (!pocl_pci_bus_info_extension_token (device->extensions))
-    return;
+    return CL_SUCCESS;
 
   cl_device_pci_bus_info_khr info{};
   size_t size = 0;
@@ -461,22 +486,37 @@ pocl_proxy_setup_pci_bus_info (cl_device_id device, cl_device_id backend)
   if (status != CL_SUCCESS || size != sizeof (info)
       || !pocl_pci_bus_info_is_valid (info))
     {
-      POCL_MSG_WARN ("[Proxy] No valid PCI address from %s (status %d, size %zu)\n",
-                     device->short_name, status, size);
+      POCL_MSG_WARN ("[Proxy] No valid PCI address from wrapped device "
+                     "(status %d, size %zu)\n", status, size);
       pocl_remove_pci_bus_info_extension ((char *)device->extensions);
-      return;
+      return CL_SUCCESS;
     }
+
+  // The wrapped extension string may name APIs the Proxy does not implement.
+  status = pocl_proxy_register_pci_version (device);
+  if (status != CL_SUCCESS)
+    return status;
 
   device->pci_bus_info = info;
   device->has_pci_bus_info = CL_TRUE;
-  pocl_setup_extensions_with_version (device);
+  return CL_SUCCESS;
 }
 
-void
+static cl_int
 pocl_proxy_get_device_info (cl_device_id device, proxy_device_data_t *d)
 {
   cl_device_id id = d->device_id;
   int err;
+
+  // TODO strip extensions
+  DIstring (extensions, CL_DEVICE_EXTENSIONS);
+  cl_int status = pocl_proxy_setup_pci_bus_info (device, id);
+  if (status != CL_SUCCESS)
+    {
+      free ((void *)device->extensions);
+      device->extensions = NULL;
+      return status;
+    }
 
   DIbool (host_unified_memory, CL_DEVICE_HOST_UNIFIED_MEMORY);
 
@@ -493,11 +533,6 @@ pocl_proxy_get_device_info (cl_device_id device, proxy_device_data_t *d)
   DIstring (driver_version, CL_DRIVER_VERSION);
 
   DIstring (vendor, CL_DEVICE_VENDOR);
-
-  // TODO strip extensions
-
-  DIstring (extensions, CL_DEVICE_EXTENSIONS);
-  pocl_proxy_setup_pci_bus_info (device, id);
 
 #ifdef ENABLE_OPENGL_INTEROP
   if (strstr (device->extensions, "cl_khr_gl_sharing"))
@@ -605,7 +640,7 @@ pocl_proxy_get_device_info (cl_device_id device, proxy_device_data_t *d)
   DIsizet (profiling_timer_resolution, CL_DEVICE_PROFILING_TIMER_RESOLUTION);
 
   if (device->image_support == CL_FALSE)
-    return;
+    return CL_SUCCESS;
 
   const cl_context_properties props[]
       = { CL_CONTEXT_PLATFORM, (cl_context_properties)d->platform_id, 0 };
@@ -654,6 +689,7 @@ pocl_proxy_get_device_info (cl_device_id device, proxy_device_data_t *d)
 
   err = clReleaseContext (context);
   assert (err == CL_SUCCESS);
+  return CL_SUCCESS;
 }
 
 cl_int
@@ -679,9 +715,16 @@ pocl_proxy_init (unsigned j, cl_device_id dev, const char *parameters)
   d->backend = &platforms[plat_i];
   d->platform_id = platforms[plat_i].id;
   d->device_id = platforms[plat_i].orig_devices[dev_i];
-  platforms[plat_i].pocl_devices[dev_i] = dev;
 
-  pocl_proxy_get_device_info (dev, d);
+  cl_int status = pocl_proxy_get_device_info (dev, d);
+  if (status != CL_SUCCESS)
+    {
+      dev->available = NULL;
+      dev->data = NULL;
+      free (d);
+      return status;
+    }
+  platforms[plat_i].pocl_devices[dev_i] = dev;
 
   assert (dev->long_name);
   assert (dev->short_name);
