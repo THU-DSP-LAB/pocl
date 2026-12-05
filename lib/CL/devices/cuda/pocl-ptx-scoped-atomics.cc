@@ -461,20 +461,21 @@ bool hasGpidlScopedAtomicCalls(const llvm::Module &Module) {
 
 std::unique_ptr<llvm::Module>
 materializeGpidlScopedAtomics(std::unique_ptr<llvm::Module> Module) {
+  auto Work = std::move(Module);
   // Only the privately owned CUDA clone consumes the scoped library wrappers.
   for (StringRef Prefix : {"__pocl_atomic_", "_cl_atomic_", "_cl_atom_"}) {
-    Module = specializeAtomicWrappers(std::move(Module), Prefix);
-    if (!Module) {
+    Work = specializeAtomicWrappers(std::move(Work), Prefix);
+    if (!Work) {
       POCL_MSG_ERR(
           "[CUDA] cannot inline the GPIDL scoped atomic library wrapper\n");
       return nullptr;
     }
   }
-  for (auto &Function : *Module)
+  for (auto &Function : *Work)
     if (hasAtomicCall(Function))
       promoteWrapperStorage(Function);
 
-  auto Calls = collectCalls(*Module);
+  auto Calls = collectCalls(*Work);
   if (!Calls) {
     POCL_MSG_ERR("[CUDA] invalid GPIDL scoped atomic library call\n");
     return nullptr;
@@ -485,7 +486,7 @@ materializeGpidlScopedAtomics(std::unique_ptr<llvm::Module> Module) {
       return nullptr;
     }
   }
-  return Module;
+  return Work;
 }
 
 } // namespace pocl::cuda
