@@ -263,23 +263,20 @@ std::vector<Variant> variants(Operation Kind, const Operands &Input) {
   return Result;
 }
 
-void createVariant(IRBuilder<> &Dispatch, PHINode *Result,
-                   const Access &Request) {
-  auto *Entry = Dispatch.GetInsertBlock();
-  auto *Function = Entry->getParent();
+struct AtomicArm {
+  BasicBlock *Block;
+  Value *Result;
+};
+
+AtomicArm createVariant(const Access &Request) {
   auto *Merge = Request.Atomic.Call->getParent();
+  auto *Function = Merge->getParent();
   auto *Selected = BasicBlock::Create(Function->getContext(), "atomic.selected",
                                       Function, Merge);
-  auto *Next = BasicBlock::Create(Function->getContext(), "atomic.next",
-                                  Function, Merge);
-  Dispatch.CreateCondBr(matches(Dispatch, Request.Input, Request.Choice),
-                        Selected, Next);
   IRBuilder<> Operation(Selected);
   auto *Value = materialize(Operation, Request);
   Operation.CreateBr(Merge);
-  if (Result)
-    Result->addIncoming(Value, Selected);
-  Dispatch.SetInsertPoint(Next);
+  return {Selected, Value};
 }
 
 bool fullyKnown(const Operands &Input) {
@@ -304,8 +301,15 @@ void lowerDynamic(AtomicCall Atomic, const Operands &Input,
                      ? nullptr
                      : PHINode::Create(Call.getType(), Choices.size(),
                                        "atomic.old", &Call);
-  for (auto Choice : Choices)
-    createVariant(Dispatch, Result, {Atomic, Input, Choice});
+  for (auto Choice : Choices) {
+    const auto Arm = createVariant({Atomic, Input, Choice});
+    auto *Next = BasicBlock::Create(Merge->getContext(), "atomic.next",
+                                    Merge->getParent(), Merge);
+    Dispatch.CreateCondBr(matches(Dispatch, Input, Choice), Arm.Block, Next);
+    if (Result)
+      Result->addIncoming(Arm.Result, Arm.Block);
+    Dispatch.SetInsertPoint(Next);
+  }
   // Unrecognized dynamic operands have no valid OpenCL ordering to emit.
   Dispatch.CreateUnreachable();
   replaceCall(Call, Result);
