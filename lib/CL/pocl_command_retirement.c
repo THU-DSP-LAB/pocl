@@ -214,28 +214,30 @@ typedef struct
   cl_bool notify_command_queue;
 } pocl_event_finish_notifications;
 
-/* Profiling and tracing observe the status and the still-live command under
-   the same event lock as before. A hypothetical status is never published to
-   the application while its payload is still owned by the retire operation. */
+/* Older backend hooks read the requested timing phase from the event.
+   Present it only while holding the event lock, then restore the pending
+   status before taking any action that can expose it to another owner. */
 static void
-pocl_capture_terminal_metadata (cl_event event)
+pocl_update_terminal_timing (cl_event event, cl_int status)
 {
   cl_device_id device = event->queue->device;
   if (event->profiling_available && !device->has_own_timer)
     event->time_end = pocl_gettimemono_ns ();
-  if (device->ops->update_event != NULL)
-    device->ops->update_event (device, event);
-  pocl_record_replay_profiling (event);
-  pocl_trace_event_update (event, event->status);
+  if (device->ops->update_event == NULL)
+    return;
+
+  const cl_int previous_status = event->status;
+  event->status = status;
+  device->ops->update_event (device, event);
+  event->status = previous_status;
 }
 
 static void
-pocl_capture_retiring_command (cl_event event, cl_int status)
+pocl_capture_terminal_metadata (cl_event event, cl_int status)
 {
-  const cl_int old_status = event->status;
-  event->status = status;
-  pocl_capture_terminal_metadata (event);
-  event->status = old_status;
+  pocl_update_terminal_timing (event, status);
+  pocl_record_replay_profiling (event, status);
+  pocl_trace_event_update (event, status);
 }
 
 static pocl_event_finish_state
@@ -255,7 +257,7 @@ pocl_prepare_event_finish (cl_event event, cl_int status)
       state.semaphore
         = state.node != NULL && pocl_is_semaphore_command (event->command_type);
       if (!state.semaphore)
-        pocl_capture_retiring_command (event, status);
+        pocl_capture_terminal_metadata (event, status);
       event->command = NULL;
     }
   POCL_UNLOCK_OBJ (event);
@@ -272,7 +274,7 @@ pocl_publish_semaphore_terminal (cl_event event,
   event->command = state->node;
   pocl_semaphore_command *const wakeups
       = pocl_finish_semaphore_command (state->node->command.semaphore, state->status);
-  pocl_capture_terminal_metadata (event);
+  pocl_capture_terminal_metadata (event, state->status);
   event->command = NULL;
   return wakeups;
 }

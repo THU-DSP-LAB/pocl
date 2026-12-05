@@ -39,6 +39,7 @@
 #ifdef POCL_DEBUG_MESSAGES
 
 #include "pocl_debug_sync.h"
+#include "pocl_task_graph.h"
 
 uint64_t pocl_debug_messages_filter; /* Bitfield */
 int pocl_stderr_is_a_tty;
@@ -254,143 +255,12 @@ void pocl_debug_measure_finish(uint64_t *start, uint64_t *finish,
    variable holding the asynch execution until after we have dumped the
    graph. */
 
-static void
-dump_dot_command_queue (FILE *f,
-                        struct _cl_command_queue *q,
-                        size_t *sg_ids,
-                        const char *extra_str)
-{
-  fprintf (f, "\tsubgraph cluster%zu {\n", (*sg_ids)++);
-  fprintf (f, "\t\tlabel=\"CQ #%zu%s\";\n", q->id, extra_str);
-
-  struct _cl_event *e;
-  LL_FOREACH (q->events, e)
-    {
-      fprintf (f, "\t\tevent%zu [label=\"%zu: %s\\n", e->id, e->id,
-               pocl_command_type_to_str (e->command_type, 1));
-      if (e->command_type == CL_COMMAND_NDRANGE_KERNEL)
-        {
-          fprintf (f, "%s\\n", e->command->command.run.kernel->name);
-        }
-
-      pocl_buffer_migration_info *mi;
-      LL_FOREACH (e->command->migr_infos, mi)
-        {
-          if (mi->buffer->parent != NULL)
-            {
-              fprintf (f, "sbuf#%zu/#%zu", mi->buffer->id,
-                       mi->buffer->parent->id);
-              if (e->command_type == CL_COMMAND_MIGRATE_MEM_OBJECTS)
-                fprintf (f, "\\ns:%zu\\ne:%zu", mi->buffer->origin,
-                         mi->buffer->origin + mi->buffer->size);
-            }
-          else
-            fprintf (f, "buf#%zu", mi->buffer->id);
-          if (mi->read_only)
-            fprintf (f, " ro");
-
-          if (mi->next != NULL)
-            fprintf (f, "\\n");
-        }
-      fprintf (f, "\", color=");
-
-      if (e->command_type == CL_COMMAND_NDRANGE_KERNEL)
-        fprintf (f, "blue");
-      else if (e->command_type == CL_COMMAND_MIGRATE_MEM_OBJECTS
-               && e->command->command.migrate.implicit)
-        fprintf (f, "red,style=\"dotted\"");
-      else if (e->command_type == CL_COMMAND_READ_BUFFER)
-        fprintf (f, "green");
-      else if (e->command_type == CL_COMMAND_WRITE_BUFFER)
-        fprintf (f, "red");
-      else
-        fprintf (f, "black");
-
-      fprintf (f, "];\n");
-    }
-  fprintf (f, "\t}\n\n");
-}
-
 void
 pocl_dump_dot_task_graph (cl_context context, const char *file_name)
 {
-  FILE *f = fopen (file_name, "w+");
-  if (!f)
-    {
-      fprintf (stderr, "Unable to write to '%s'\n", file_name);
-      return;
-    }
-
-  fprintf (f, "digraph {\n");
-  struct _cl_context *ctx = (struct _cl_context *)context;
-
-  size_t sg_ids = 0;
-  /* Dump subgraphs (devices, command queues) and their nodes
-   * (commands/events). */
-  for (cl_uint dev = 0; dev < ctx->num_devices; ++dev)
-    {
-      cl_device_id device = ctx->devices[dev];
-
-      fprintf (f, "subgraph cluster%zu {\n", sg_ids++);
-      fprintf (f, "\tlabel=\"Device %d: %s\";\n", dev, device->short_name);
-      struct _cl_command_queue *q;
-      LL_FOREACH (ctx->command_queues, q)
-        {
-          if (q->device != device)
-            continue;
-          dump_dot_command_queue (f, q, &sg_ids, "");
-        }
-      LL_FOREACH (ctx->default_queues[dev], q)
-        {
-          assert (q->device == device);
-          dump_dot_command_queue (f, q, &sg_ids, " (default)");
-        }
-      fprintf (f, "}\n");
-    }
-
-  /* Dump the event dependencies. */
-
-  struct _cl_command_queue *q;
-  LL_FOREACH (ctx->command_queues, q)
-    {
-      struct _cl_event *e;
-      LL_FOREACH (q->events, e)
-        {
-          event_node *evn;
-          LL_FOREACH (e->wait_list, evn)
-            {
-              fprintf (f,
-                       "\t\tevent%zu -> event%zu [labelfontsize=8.0, "
-                       "headlabel=\"%zu\"",
-                       evn->event->id, e->id, evn->event->id);
-
-              if (evn->event->command_type == CL_COMMAND_MIGRATE_MEM_OBJECTS
-                  && evn->event->command->command.migrate.implicit)
-                fprintf (f, ", color=\"red\", style=\"dotted\"");
-              fprintf (f, "];\n");
-            }
-        }
-    }
-  for (cl_uint dev = 0; dev < ctx->num_devices; ++dev)
-    {
-      LL_FOREACH (ctx->default_queues[dev], q)
-        {
-          struct _cl_event *e;
-          LL_FOREACH (q->events, e)
-            {
-              event_node *evn;
-              LL_FOREACH (e->wait_list, evn)
-                {
-                  fprintf (f, "\t\tevent%zu -> event%zu;\n", evn->event->id,
-                           e->id);
-                }
-            }
-        }
-    }
-
-  fprintf (f, "}\n");
-
-  fclose (f);
+  POCL_LOCK (pocl_process_debug_sync ()->graph);
+  pocl_write_dot_task_graph (context, file_name);
+  POCL_UNLOCK (pocl_process_debug_sync ()->graph);
 }
 
 static int pocl_dump_dot_task_graph_var = 0;

@@ -154,6 +154,9 @@ struct _cl_event {
 
   /* The retiring owner has claimed completion but has yet to publish it. */
   cl_bool completion_in_progress;
+
+  /* Captured from the enqueued command before its payload can retire. */
+  cl_ulong graph_implicit_migration;
 };
 
 typedef struct _pocl_user_event_data

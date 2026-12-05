@@ -34,6 +34,12 @@ pocl_queue_add_finish_frontier (cl_command_queue queue,
 static inline void
 pocl_queue_register_pending_event (cl_command_queue queue, cl_event event)
 {
+#ifdef POCL_DEBUG_MESSAGES
+  const cl_ulong implicit_migration
+    = event->command_type == CL_COMMAND_MIGRATE_MEM_OBJECTS
+      && event->command && event->command->command.migrate.implicit;
+  POCL_ATOMIC_STORE (event->graph_implicit_migration, implicit_migration);
+#endif
   DL_APPEND (queue->events, event);
   ++queue->command_count;
   struct pocl_queue_finish_frontier *frontier;

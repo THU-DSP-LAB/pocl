@@ -92,6 +92,7 @@ pocl_create_event (cl_event *event,
      so explicitly clear this flag here. */
   (*event)->failed_dependency = 0;
   (*event)->completion_in_progress = CL_FALSE;
+  (*event)->graph_implicit_migration = CL_FALSE;
   (*event)->blocking_wait = NULL;
   (*event)->replay_profile = NULL;
 

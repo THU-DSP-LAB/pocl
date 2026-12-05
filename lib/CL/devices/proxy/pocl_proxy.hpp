@@ -28,9 +28,8 @@
 #include "pocl_cl.h"
 #include "prototypes.inc"
 
-inline constexpr char proxy_device_name[] = "proxy";
-
 #ifdef __cplusplus
+inline constexpr char proxy_device_name[] = "proxy";
 extern "C" {
 #endif
 
