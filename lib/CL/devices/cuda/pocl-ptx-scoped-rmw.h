@@ -18,7 +18,7 @@ struct ScopedRmw {
 
 inline constexpr std::array ScopedRmwOperations = {
     ScopedRmw{"exchange", ScopedRmw::BinOp::Xchg, ".exch.b"},
-    ScopedRmw{"add", ScopedRmw::BinOp::Add, ".add.u"},
+    ScopedRmw{"add", ScopedRmw::BinOp::Add, ".add.u", "add.u64"},
     ScopedRmw{"sub", ScopedRmw::BinOp::Sub, ".add.u", "add.u64"},
     ScopedRmw{"and", ScopedRmw::BinOp::And, ".and.b", "and.b64"},
     ScopedRmw{"or", ScopedRmw::BinOp::Or, ".or.b", "or.b64"},
