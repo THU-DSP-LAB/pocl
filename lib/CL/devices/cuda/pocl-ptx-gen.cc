@@ -122,23 +122,18 @@ int applyBackendTransforms(llvm::Module *Module,
              : CL_BUILD_PROGRAM_FAILURE;
 }
 
-int preparePtxModule(llvm::Module *Module, const PtxTransformOptions &Options,
-                     void **AlignmentMapPointer) {
+std::unique_ptr<pocl::cuda::AlignmentMap>
+preparePtxModule(llvm::Module *Module, const PtxTransformOptions &Options) {
   auto AlignmentMap = std::make_unique<pocl::cuda::AlignmentMap>();
-  if (!AlignmentMapPointer || *AlignmentMapPointer)
-    return CL_INVALID_VALUE;
-
   pocl::cuda::createAlignmentMap(Module, AlignmentMap.get());
   if (!verifyAtStep(Module, "getAlignmentMap", Options.VerifyModule) ||
       (Options.PrintfCapacity && !pocl_cuda_define_printf_buffer(Module, Options.PrintfCapacity)) ||
       applyCoreTransforms(Module, Options.VerifyModule) != CL_SUCCESS ||
       applyBackendTransforms(Module, Options) != CL_SUCCESS)
-    return CL_BUILD_PROGRAM_FAILURE;
+    return nullptr;
 
   dumpNvvm(*Module, "NVVM");
-
-  *AlignmentMapPointer = AlignmentMap.release();
-  return CL_SUCCESS;
+  return AlignmentMap;
 }
 
 std::unique_ptr<llvm::Module>
@@ -184,6 +179,7 @@ using ScopedPtxModule = std::unique_ptr<llvm::Module, DeletePtxModule>;
 struct PreparedPtxModule {
   ScopedPtxModule Owner;
   llvm::Module *IR;
+  std::unique_ptr<pocl::cuda::AlignmentMap> Alignments;
 };
 
 bool isGpidlGeneric(const _cl_device_id &Device) {
@@ -205,17 +201,20 @@ prepareForCodegen(const pocl_ptx_gen_options_t &Options, PtxContext Context) {
     // The canonical program IR remains available for binary serialization
     // and later resource queries. Only this PTX cache miss owns a work copy.
     auto Work = llvm::CloneModule(*Original);
-    if (preparePtxModule(Work.get(), TransformOptions, Options.alignment_map) != CL_SUCCESS)
+    auto Alignments = preparePtxModule(Work.get(), TransformOptions);
+    if (!Alignments)
       return std::nullopt;
     Work = lowerOwnedGpidlMemory(std::move(Work));
     if (!Work)
       return std::nullopt;
     auto *IR = Work.release();
-    return PreparedPtxModule{ScopedPtxModule(IR, {&Context.Context->Lock}), IR};
+    return PreparedPtxModule{ScopedPtxModule(IR, {&Context.Context->Lock}), IR,
+                             std::move(Alignments)};
   }
 
   // Existing paths keep their established preparation and address rewrites.
-  if (preparePtxModule(Original, TransformOptions, Options.alignment_map) != CL_SUCCESS)
+  auto Alignments = preparePtxModule(Original, TransformOptions);
+  if (!Alignments)
     return std::nullopt;
   if (GpidlGeneric) {
     pocl::cuda::normalizeGpidlNullCasts(*Original);
@@ -224,7 +223,8 @@ prepareForCodegen(const pocl_ptx_gen_options_t &Options, PtxContext Context) {
     if (!pocl::cuda::verifyModule(Original, "partitionGpidlFlatMemory"))
       return std::nullopt;
   }
-  return PreparedPtxModule{ScopedPtxModule(nullptr, {&Context.Context->Lock}), Original};
+  return PreparedPtxModule{ScopedPtxModule(nullptr, {&Context.Context->Lock}), Original,
+                           std::move(Alignments)};
 }
 
 int writeGeneratedPtx(const pocl_ptx_gen_options_t &Options, PtxContext Context,
@@ -249,7 +249,8 @@ int writeGeneratedPtx(const pocl_ptx_gen_options_t &Options, PtxContext Context,
 
 bool validRequest(const pocl_ptx_gen_options_t *Options) {
   return Options && Options->device && Options->program && Options->llvm_module &&
-         Options->ptx_filename && Options->libdevice_path && Options->alignment_map;
+         Options->ptx_filename && Options->libdevice_path && Options->alignment_map &&
+         !*Options->alignment_map;
 }
 
 } // namespace
@@ -263,5 +264,8 @@ int pocl_ptx_gen(const pocl_ptx_gen_options_t *Options) {
   auto Prepared = prepareForCodegen(*Options, Context);
   if (!Prepared)
     return CL_BUILD_PROGRAM_FAILURE;
-  return writeGeneratedPtx(*Options, Context, Prepared->IR);
+  const int Status = writeGeneratedPtx(*Options, Context, Prepared->IR);
+  if (Status == CL_SUCCESS)
+    *Options->alignment_map = Prepared->Alignments.release();
+  return Status;
 }
