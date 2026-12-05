@@ -66,7 +66,7 @@ pocl_cuda_init (unsigned index, cl_device_id dev, const char *parameters)
   pocl_cuda_setup_numeric_profile (dev, data);
   if (status == CL_SUCCESS)
     status = pocl_cuda_initialize_target (dev, data, driver_version);
-  pocl_cuda_setup_compiler_profile (dev, data, status);
+  const cl_int compiler_status = status;
   if (status == CL_SUCCESS)
     {
       const cuda_device_context created
@@ -85,7 +85,6 @@ pocl_cuda_init (unsigned index, cl_device_id dev, const char *parameters)
           CUDA_CHECK_ERROR (cleanup, "cuCtxDestroy after registered host atomic probe");
           free ((void *)dev->long_name);
           free ((void *)dev->llvm_cpu);
-          POCL_MEM_FREE (dev->builtin_kernel_list);
           POCL_MEM_FREE (dev->data);
           dev->long_name = dev->short_name = NULL;
           dev->llvm_cpu = NULL;
@@ -94,6 +93,7 @@ pocl_cuda_init (unsigned index, cl_device_id dev, const char *parameters)
         }
     }
 #endif
+  pocl_cuda_setup_compiler_profile (dev, data, compiler_status);
   if (status == CL_SUCCESS)
     status = pocl_cuda_setup_epoch (data);
 
