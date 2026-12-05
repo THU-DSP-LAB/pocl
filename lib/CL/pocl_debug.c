@@ -38,22 +38,72 @@
 
 #ifdef POCL_DEBUG_MESSAGES
 
+#include "pocl_debug_sync.h"
+
 uint64_t pocl_debug_messages_filter; /* Bitfield */
 int pocl_stderr_is_a_tty;
 
-static pocl_lock_t console_mutex;
-static pocl_lock_t pocl_tg_dump_lock;
-static pocl_cond_t pocl_tg_dump_cond;
+#if !defined(ENABLE_LLVM_PLATFORM_SUPPORT) || defined(BUILDING_POCLD)
+#ifdef PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP
+#define DEBUG_MUTEX_INITIALIZER PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP
+#else
+#define DEBUG_MUTEX_INITIALIZER POCL_LOCK_INITIALIZER
+#endif
+static pocl_debug_sync *
+pocl_process_debug_sync (void)
+{
+  static pocl_debug_sync sync
+      = { DEBUG_MUTEX_INITIALIZER, DEBUG_MUTEX_INITIALIZER,
+          PTHREAD_COND_INITIALIZER };
+  return &sync;
+}
+#undef DEBUG_MUTEX_INITIALIZER
+#endif
 
 void pocl_debug_output_lock(void) {
-  POCL_LOCK(console_mutex);
+  POCL_LOCK (pocl_process_debug_sync ()->console);
   /* Keep header and payload together with other same-FILE stdio writers. */
   flockfile(stderr);
 }
 
 void pocl_debug_output_unlock(void) {
   funlockfile(stderr);
-  POCL_UNLOCK(console_mutex);
+  POCL_UNLOCK (pocl_process_debug_sync ()->console);
+}
+
+static uint64_t
+debug_category_flag (const char *name)
+{
+  static const struct
+  {
+    const char *prefix;
+    uint64_t flag;
+  } categories[] = {
+    { "general", POCL_DEBUG_FLAG_GENERAL },
+    { "level0", POCL_DEBUG_FLAG_LEVEL0 },
+    { "vulkan", POCL_DEBUG_FLAG_VULKAN },
+    { "remote", POCL_DEBUG_FLAG_REMOTE },
+    { "event", POCL_DEBUG_FLAG_EVENTS },
+    { "cache", POCL_DEBUG_FLAG_CACHE },
+    { "proxy", POCL_DEBUG_FLAG_PROXY },
+    { "llvm", POCL_DEBUG_FLAG_LLVM },
+    { "refc", POCL_DEBUG_FLAG_REFCOUNTS },
+    { "lock", POCL_DEBUG_FLAG_LOCKING },
+    { "cuda", POCL_DEBUG_FLAG_CUDA },
+    { "almaif", POCL_DEBUG_FLAG_ALMAIF },
+    { "mmap", POCL_DEBUG_FLAG_ALMAIF_MMAP },
+    { "warn", POCL_DEBUG_FLAG_WARNING | POCL_DEBUG_FLAG_ERROR },
+    { "hsa", POCL_DEBUG_FLAG_HSA },
+    { "tce", POCL_DEBUG_FLAG_TCE },
+    { "mem", POCL_DEBUG_FLAG_MEMORY },
+    { "tim", POCL_DEBUG_FLAG_TIMING },
+    { "all", POCL_DEBUG_FLAG_ALL },
+    { "err", POCL_DEBUG_FLAG_ERROR },
+  };
+  for (size_t i = 0; i < sizeof (categories) / sizeof (categories[0]); ++i)
+    if (strncmp (name, categories[i].prefix, strlen (categories[i].prefix)) == 0)
+      return categories[i].flag;
+  return 0;
 }
 
 void pocl_debug_messages_setup(const char *debug) {
@@ -64,9 +114,6 @@ void pocl_debug_messages_setup(const char *debug) {
   pocl_stderr_is_a_tty = isatty (STDERR_FILENO);
 #endif
 
-  POCL_INIT_LOCK(console_mutex);
-  POCL_INIT_LOCK (pocl_tg_dump_lock);
-  POCL_INIT_COND (pocl_tg_dump_cond);
   pocl_debug_messages_filter = 0;
   if (strlen(debug) == 1) {
     if (debug[0] == '1')
@@ -85,47 +132,9 @@ void pocl_debug_messages_setup(const char *debug) {
   ptr = strtok(tokenize, ",");
 
   while (ptr != NULL) {
-    if (strncmp(ptr, "general", 7) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_GENERAL;
-    else if (strncmp(ptr, "level0", 6) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_LEVEL0;
-    else if (strncmp(ptr, "vulkan", 6) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_VULKAN;
-    else if (strncmp(ptr, "remote", 6) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_REMOTE;
-    else if (strncmp(ptr, "event", 5) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_EVENTS;
-    else if (strncmp(ptr, "cache", 5) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_CACHE;
-    else if (strncmp(ptr, "proxy", 5) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_PROXY;
-    else if (strncmp(ptr, "llvm", 4) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_LLVM;
-    else if (strncmp(ptr, "refc", 4) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_REFCOUNTS;
-    else if (strncmp(ptr, "lock", 4) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_LOCKING;
-    else if (strncmp(ptr, "cuda", 4) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_CUDA;
-    else if (strncmp(ptr, "almaif", 6) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_ALMAIF;
-    else if (strncmp(ptr, "mmap", 4) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_ALMAIF_MMAP;
-    else if (strncmp(ptr, "warn", 4) == 0)
-      pocl_debug_messages_filter |=
-          (POCL_DEBUG_FLAG_WARNING | POCL_DEBUG_FLAG_ERROR);
-    else if (strncmp(ptr, "hsa", 3) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_HSA;
-    else if (strncmp(ptr, "tce", 3) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_TCE;
-    else if (strncmp(ptr, "mem", 3) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_MEMORY;
-    else if (strncmp(ptr, "tim", 3) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_TIMING;
-    else if (strncmp(ptr, "all", 3) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_ALL;
-    else if (strncmp(ptr, "err", 3) == 0)
-      pocl_debug_messages_filter |= POCL_DEBUG_FLAG_ERROR;
+    const uint64_t flag = debug_category_flag (ptr);
+    if (flag != 0)
+      pocl_debug_messages_filter |= flag;
     else
       POCL_MSG_WARN ("Unknown token in POCL_DEBUG env var: %s\n", ptr);
 
@@ -389,10 +398,11 @@ static int pocl_dump_dot_task_graph_var = 0;
 void
 pocl_dump_dot_task_graph_wait ()
 {
-  POCL_LOCK (pocl_tg_dump_lock);
+  POCL_LOCK (pocl_process_debug_sync ()->graph);
   while (!pocl_dump_dot_task_graph_var)
-    POCL_WAIT_COND (pocl_tg_dump_cond, pocl_tg_dump_lock);
-  POCL_UNLOCK (pocl_tg_dump_lock);
+    POCL_WAIT_COND (pocl_process_debug_sync ()->graph_ready,
+                    pocl_process_debug_sync ()->graph);
+  POCL_UNLOCK (pocl_process_debug_sync ()->graph);
 }
 
 void
@@ -402,10 +412,10 @@ pocl_dump_dot_task_graph_signal ()
    execute finish executing their queues asynchronously. The condition
    wait is per clFinish(). The drivers should take care of waiting for it
    in the correct spot. */
-  POCL_LOCK (pocl_tg_dump_lock);
+  POCL_LOCK (pocl_process_debug_sync ()->graph);
   pocl_dump_dot_task_graph_var = 1;
-  POCL_BROADCAST_COND (pocl_tg_dump_cond);
-  POCL_UNLOCK (pocl_tg_dump_lock);
+  POCL_BROADCAST_COND (pocl_process_debug_sync ()->graph_ready);
+  POCL_UNLOCK (pocl_process_debug_sync ()->graph);
 }
 
 const char *

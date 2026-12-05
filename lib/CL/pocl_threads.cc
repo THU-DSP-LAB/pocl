@@ -22,6 +22,7 @@
    IN THE SOFTWARE.
 */
 
+#include "config.h"
 #include "pocl_threads_cpp.hh"
 
 #include <atomic>
@@ -30,6 +31,10 @@
 #include <mutex>
 #include <thread>
 #include <map>
+
+#ifdef POCL_DEBUG_MESSAGES
+#include "pocl_debug_sync.h"
+#endif
 
 // #define DEBUG_THREADS
 #ifdef DEBUG_THREADS
@@ -59,6 +64,23 @@ struct _pocl_lock_t {
 struct _pocl_cond_t {
   std::condition_variable cond;
 };
+
+#ifdef POCL_DEBUG_MESSAGES
+struct PoclDebugSync {
+  _pocl_lock_t console;
+  _pocl_lock_t graph;
+  _pocl_cond_t graph_ready;
+  const pocl_debug_sync handles{&console, &graph, &graph_ready};
+};
+
+const pocl_debug_sync *
+pocl_process_debug_sync ()
+{
+  // The runtime can log until process exit, including from device workers.
+  static const PoclDebugSync *const sync = new PoclDebugSync;
+  return &sync->handles;
+}
+#endif
 
 struct _pocl_thread_t {
   std::thread T;
