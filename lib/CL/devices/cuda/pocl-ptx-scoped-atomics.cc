@@ -371,17 +371,12 @@ bool lower(AtomicCall Atomic) {
   return true;
 }
 
-bool inlineAtomicWrapper(Function &Wrapper) {
+SmallVector<CallBase *, 8> atomicWrapperCallSites(Function &Wrapper) {
   SmallVector<CallBase *, 8> Sites;
   for (auto *User : Wrapper.users())
     if (auto *Call = dyn_cast<CallBase>(User))
       Sites.push_back(Call);
-  for (auto *Call : Sites) {
-    InlineFunctionInfo Info;
-    if (!InlineFunction(*Call, Info).isSuccess())
-      return false;
-  }
-  return true;
+  return Sites;
 }
 
 void promoteWrapperStorage(Function &Function) {
@@ -406,23 +401,27 @@ bool hasAtomicCall(const Function &Function) {
   });
 }
 
-bool specializeAtomicWrappers(Module &Module) {
-  // The two OpenCL library wrappers were built at -O0. Specialize only
-  // wrappers that carry the scoped ABI, not unrelated application functions.
-  for (StringRef Prefix : {"__pocl_atomic_", "_cl_atomic_", "_cl_atom_"}) {
-    SmallVector<Function *, 8> Wrappers;
-    for (auto &Function : Module)
-      if (overloadedName(Function.getName()).starts_with(Prefix) &&
-          hasAtomicCall(Function))
-        Wrappers.push_back(&Function);
-    for (auto *Wrapper : Wrappers) {
-      if (!inlineAtomicWrapper(*Wrapper))
-        return false;
-      if (Wrapper->use_empty())
-        Wrapper->eraseFromParent();
+SmallVector<Function *, 8> atomicWrappers(Module &Module, StringRef Prefix) {
+  SmallVector<Function *, 8> Wrappers;
+  for (auto &Function : Module)
+    if (overloadedName(Function.getName()).starts_with(Prefix) &&
+        hasAtomicCall(Function))
+      Wrappers.push_back(&Function);
+  return Wrappers;
+}
+
+std::unique_ptr<Module>
+specializeAtomicWrappers(std::unique_ptr<Module> Owned, StringRef Prefix) {
+  for (auto *Wrapper : atomicWrappers(*Owned, Prefix)) {
+    for (auto *Call : atomicWrapperCallSites(*Wrapper)) {
+      InlineFunctionInfo Info;
+      if (!InlineFunction(*Call, Info).isSuccess())
+        return nullptr;
     }
+    if (Wrapper->use_empty())
+      Wrapper->eraseFromParent();
   }
-  return true;
+  return Owned;
 }
 
 std::optional<SmallVector<AtomicCall, 8>> callsTo(Function &Function,
@@ -462,10 +461,14 @@ bool hasGpidlScopedAtomicCalls(const llvm::Module &Module) {
 
 std::unique_ptr<llvm::Module>
 materializeGpidlScopedAtomics(std::unique_ptr<llvm::Module> Module) {
-  if (!specializeAtomicWrappers(*Module)) {
-    POCL_MSG_ERR(
-        "[CUDA] cannot inline the GPIDL scoped atomic library wrapper\n");
-    return nullptr;
+  // Only the privately owned CUDA clone consumes the scoped library wrappers.
+  for (StringRef Prefix : {"__pocl_atomic_", "_cl_atomic_", "_cl_atom_"}) {
+    Module = specializeAtomicWrappers(std::move(Module), Prefix);
+    if (!Module) {
+      POCL_MSG_ERR(
+          "[CUDA] cannot inline the GPIDL scoped atomic library wrapper\n");
+      return nullptr;
+    }
   }
   for (auto &Function : *Module)
     if (hasAtomicCall(Function))
