@@ -48,12 +48,25 @@ entry:
 
 define void @_Z26_cl_atomic_work_item_fencej12memory_order12memory_scope(i32 %flags, i32 %order, i32 %scope) noduplicate {
 entry:
+  ; OpenCL memory_order_relaxed is Clang's __ATOMIC_RELAXED (0).
+  %is_relaxed = icmp eq i32 %order, 0
+  br i1 %is_relaxed, label %exit, label %ordered
+
+ordered:
+  ; CUDA membar orders all generic memory at its scope, including local,
+  ; global and the software image backing. It needs no per-space flags.
   switch i32 %scope, label %system_scope [
-    i32 0, label %exit
+    i32 0, label %work_item_scope
     i32 1, label %work_group_scope
     i32 2, label %device_scope
     i32 4, label %work_group_scope
   ]
+
+work_item_scope:
+  ; This scope is legal only for image memory. CUDA software images use
+  ; ordinary global accesses. Keep compiler ordering within this work-item.
+  call void asm sideeffect "", "~{memory}"()
+  br label %exit
 
 work_group_scope:
   call void @llvm.nvvm.membar.cta()
