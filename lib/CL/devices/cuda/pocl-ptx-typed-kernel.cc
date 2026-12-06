@@ -1,5 +1,6 @@
 #include "pocl-ptx-typed-kernel.h"
 #include "pocl-ptx-typed-kernel-data.h"
+#include "pocl-ptx-typed-local-layout.h"
 #include "pocl-ptx-typed-control-emitter.h"
 #include "pocl-ptx-typed-memory.h"
 #include "pocl-ptx-typed-scalar-emitter.h"
@@ -69,7 +70,7 @@ class Lowering : private ControlEmitter {
     DenseMap<const Value*, Scalar> values;
     DenseMap<const Value*, CompareResult> comparisons;
     std::array<std::vector<Scalar>, 2> phi_temporaries;
-    unsigned shared_bytes = 0;
+    SharedLayout shared;
     std::vector<pocl_typed_kernel_argument> arguments;
 
     Scalar input(const Value* value) override
@@ -77,7 +78,7 @@ class Lowering : private ControlEmitter {
         if (auto* number = dyn_cast<ConstantInt>(value))
             return constant(value->getType(), number->getZExtValue());
         if (isa<ConstantPointerNull>(value)) return constant(value->getType(), 0);
-        if (auto* shared = dyn_cast<GlobalVariable>(value)) return layout_shared(*shared);
+        if (auto* shared = dyn_cast<GlobalVariable>(value)) return this->shared.address(*shared);
         require(values.contains(value));
         return values.lookup(value);
     }
@@ -151,6 +152,10 @@ class Lowering : private ControlEmitter {
     {
         const auto source = input(instruction.getOperand(0));
         const auto bits = width(instruction.getType());
+        if (instruction.getOpcode() == Instruction::SExt) {
+            require(bits == 64);
+            return extend_signed_word(source);
+        }
         require(supported_cast(instruction, source.bits, bits));
         if (source.immediate) return constant(instruction.getType(), source.literal);
         if (source.bits >= bits || register_words(source.bits) == register_words(bits))
@@ -408,28 +413,14 @@ class Lowering : private ControlEmitter {
             values.try_emplace(op, extract(*op));
         else if (auto* op = dyn_cast<GetElementPtrInst>(&instruction))
             values.try_emplace(op, pointer_offset(*op));
-        else if (auto* op = dyn_cast<IntrinsicInst>(&instruction))
-            values.try_emplace(op, intrinsic(*op));
+        else if (auto* op = dyn_cast<IntrinsicInst>(&instruction)) {
+            if (op->getIntrinsicID() == Intrinsic::nvvm_barrier0)
+                out << "    bar_sync___i src0=0\n";
+            else
+                values.try_emplace(op, intrinsic(*op));
+        }
         else if (!isa<PHINode>(instruction))
             lower_memory(instruction);
-    }
-
-    Scalar layout_shared(const GlobalVariable& variable)
-    {
-        if (values.contains(&variable)) return values.lookup(&variable);
-        require(variable.getAddressSpace() == TypedSharedSpace && variable.hasLocalLinkage() &&
-                variable.hasInitializer() && isa<UndefValue>(variable.getInitializer()));
-        const auto& layout = variable.getParent()->getDataLayout();
-        const auto alignment = layout.getValueOrABITypeAlignment(variable.getAlign(),
-                                                                  variable.getValueType());
-        const auto offset = alignTo(static_cast<uint64_t>(shared_bytes), alignment);
-        const auto size = layout.getTypeAllocSize(variable.getValueType());
-        require(!size.isScalable() && offset <= UINT32_MAX &&
-                size.getFixedValue() <= UINT32_MAX - offset);
-        const auto location = constant(variable.getType(), offset);
-        values.insert({&variable, location});
-        shared_bytes = offset + size.getFixedValue();
-        return location;
     }
 
     void parameters(const Function& kernel)
@@ -461,7 +452,7 @@ public:
                 if (flow.live.contains(&phi) && !aggregate_phi(phi))
                     values.try_emplace(&phi, allocate(width(phi.getType())));
         emit_cfg();
-        return {kernel.getName().str(), text(), std::move(arguments), shared_bytes};
+        return {kernel.getName().str(), text(), std::move(arguments), shared.static_bytes()};
     }
 };
 

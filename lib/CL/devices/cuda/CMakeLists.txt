@@ -41,6 +41,7 @@ set(CUDA_PTX_SOURCES
   pocl-ptx-typed-cfg.cc
   pocl-ptx-typed-control-emitter.cc
   pocl-ptx-typed-fence-ir.cc
+  pocl-ptx-typed-local-layout.cc
   pocl-ptx-typed-memory.cc
   pocl-ptx-typed-scalar-emitter.cc
   pocl-ptx-typed-kernel.cc
@@ -95,6 +96,7 @@ set_property(SOURCE
   pocl-ptx-typed-cfg.cc
   pocl-ptx-typed-control-emitter.cc
   pocl-ptx-typed-fence-ir.cc
+  pocl-ptx-typed-local-layout.cc
   pocl-ptx-typed-kernel.cc
   pocl-ptx-typed-memory.cc
   pocl-ptx-typed-scalar-emitter.cc

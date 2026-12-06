@@ -144,6 +144,18 @@ void ScalarEmitter::compare_signed_less(Scalar left, Scalar right)
         << ", pin0=PT, mod.int_cmp_type=lt, mod.pred_comb=and, mod.is_signed=signed\n";
 }
 
+Scalar ScalarEmitter::extend_signed_word(Scalar input)
+{
+    require(input.bits == 32);
+    if (input.immediate)
+        return {64, 0, llvm::APInt(32, input.literal).sext(64).getZExtValue(), true};
+    const auto destination = allocate(64);
+    move(destination, input);
+    compare_signed_less(input, {32, 0, 0, true});
+    move({32, destination.reg + 1}, {32, 0, UINT32_MAX, true}, "@P0 ");
+    return destination;
+}
+
 void ScalarEmitter::set_predicate(Scalar value)
 {
     require(value.bits == 1);

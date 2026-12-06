@@ -15,6 +15,8 @@ class Value;
 namespace pocl {
 namespace cuda {
 
+inline constexpr char DynamicSharedRegionMarker[] = "pocl.cuda.dynamic_shared_region";
+
 using AlignmentMap = std::map<std::string, std::vector<size_t>>;
 
 bool verifyModule(llvm::Module *Module, const char *Step);

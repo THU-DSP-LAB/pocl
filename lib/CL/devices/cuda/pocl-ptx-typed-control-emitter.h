@@ -13,6 +13,7 @@ namespace pocl::cuda::typed {
 
 class ControlEmitter : protected ScalarEmitter {
     void emit_block(const llvm::BasicBlock& block);
+    void await_group(const std::string& token, unsigned index);
     void emit_branch(const llvm::BranchInst& instruction);
     void enqueue_edge(const llvm::BasicBlock& source, const llvm::BasicBlock& target);
     void start_schedule();

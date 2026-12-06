@@ -30,6 +30,7 @@ protected:
     Scalar add(Scalar left, Scalar right);
     Scalar multiply(Scalar left, Scalar right);
     Scalar special_register(unsigned intrinsic);
+    Scalar extend_signed_word(Scalar input);
     void compare_unsigned_less(Scalar left, Scalar right);
     void compare_signed_less(Scalar left, Scalar right);
     void set_predicate(Scalar value);

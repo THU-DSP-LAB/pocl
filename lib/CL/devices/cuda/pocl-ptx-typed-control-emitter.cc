@@ -55,11 +55,22 @@ void ControlEmitter::emit_branch(const llvm::BranchInst& instruction)
     enqueue_edge(block, *instruction.getSuccessor(1));
 }
 
+void ControlEmitter::await_group(const std::string& token, unsigned index)
+{
+    const auto ready = label(index) + "_collective";
+    out << "    ulop3__x_xxxi dst=UR1, src0=" << token << ", src1=UR2, src2=URZ, lut=60\n";
+    out << "    mset___x_x dst=URZ, src0=UR1, mod.mask_op=nop\n";
+    out << "    mbz__i target=" << ready << '\n';
+    out << "    bra__i target=" << label(index + 1) << '\n';
+    out << ready << ":\n";
+}
+
 void ControlEmitter::emit_block(const llvm::BasicBlock& block)
 {
     const auto index = flow.index.lookup(&block);
     const auto token = mask(index, flow.cyclic);
     out << label(index) << ":\n";
+    if (flow.collective.contains(&block)) await_group(token, index);
     out << "    mset___x_x dst=URZ, src0=" << token << ", mod.mask_op=nop\n";
     out << "    mbz__i target=" << label(index + 1) << '\n';
     if (flow.cyclic) out << "    umov__x_i dst=" << token << ", src0=0\n";

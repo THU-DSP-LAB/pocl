@@ -312,6 +312,8 @@ void fixConstantMemArgs(llvm::Module *Module) {
 void fixLocalMemArgs(llvm::Module *Module) {
   llvm::GlobalVariable *Base =
       createMemoryRegion(Module, {"_shared_memory_region_", 3, 0});
+  Base->setMetadata(DynamicSharedRegionMarker,
+                    llvm::MDNode::get(Module->getContext(), {}));
   replaceMemoryArguments({Module, 3, Base});
 }
 

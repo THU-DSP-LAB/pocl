@@ -19,6 +19,7 @@ struct ControlFlow {
     std::vector<const llvm::BasicBlock*> order;
     llvm::DenseMap<const llvm::BasicBlock*, unsigned> index;
     llvm::DenseSet<const llvm::Instruction*> live;
+    llvm::DenseSet<const llvm::BasicBlock*> collective;
     bool cyclic = false;
 };
 
