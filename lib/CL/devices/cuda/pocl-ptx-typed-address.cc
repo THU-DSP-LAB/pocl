@@ -37,18 +37,25 @@ bool supported_extension(unsigned source, unsigned destination)
     return source == 32 && destination == 64;
 }
 
+bool integer_pointer_conversion(const llvm::CastInst& cast, unsigned source, unsigned destination)
+{
+    const auto& layout = cast.getModule()->getDataLayout();
+    if (cast.getOpcode() == llvm::Instruction::PtrToInt) {
+        return !layout.isNonIntegralPointerType(cast.getSrcTy()) && source >= destination && destination >= 32;
+    }
+    return !layout.isNonIntegralPointerType(cast.getDestTy()) && source == destination;
+}
+
 } // namespace
 
 bool supportedScalarCast(const llvm::CastInst& cast, unsigned source, unsigned destination)
 {
-    const auto& layout = cast.getModule()->getDataLayout();
     using llvm::Instruction;
     switch (cast.getOpcode()) {
     case Instruction::BitCast: return source == destination;
     case Instruction::PtrToInt:
-        return !layout.isNonIntegralPointerType(cast.getSrcTy()) && source >= destination && destination >= 32;
     case Instruction::IntToPtr:
-        return !layout.isNonIntegralPointerType(cast.getDestTy()) && source == destination;
+        return integer_pointer_conversion(cast, source, destination);
     case Instruction::AddrSpaceCast:
         return preserving_address_space(*cast.getOperand(0), *cast.getDestTy());
     case Instruction::Trunc: return source == 64 && destination == 32;
