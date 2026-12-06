@@ -220,14 +220,12 @@ static bool convertPointerArgumentsToOffsets(llvm::Function *Function,
   return true;
 }
 
-static llvm::GlobalVariable *createMemoryRegion(llvm::Module *Module,
-                                                const MemoryRegionSpec &Spec) {
-  llvm::Type *ByteArray = llvm::ArrayType::get(
-      llvm::Type::getInt8Ty(Module->getContext()), Spec.Size);
-  return new llvm::GlobalVariable(
-      *Module, ByteArray, false, llvm::GlobalValue::ExternalLinkage, nullptr,
-      Spec.Name, nullptr, llvm::GlobalValue::NotThreadLocal, Spec.AddressSpace,
-      false);
+static std::unique_ptr<llvm::GlobalVariable>
+createMemoryRegion(llvm::LLVMContext &Context, const MemoryRegionSpec &Spec) {
+  auto *ByteArray = llvm::ArrayType::get(llvm::Type::getInt8Ty(Context), Spec.Size);
+  return std::make_unique<llvm::GlobalVariable>(
+      ByteArray, false, llvm::GlobalValue::ExternalLinkage, nullptr, Spec.Name,
+      llvm::GlobalValue::NotThreadLocal, Spec.AddressSpace, false);
 }
 
 static void replaceMemoryArguments(const MemoryRegion &Region) {
@@ -302,19 +300,19 @@ void fixConstantMemArgs(llvm::Module *Module) {
       AutomaticSize += Module->getDataLayout().getTypeAllocSize(
           Global.getInitializer()->getType());
 
-  llvm::GlobalVariable *Base =
-      createMemoryRegion(Module, {"_constant_memory_region_", 4,
-                                  ConstantMemorySize - AutomaticSize});
-  replaceMemoryArguments({Module, 4, Base});
+  auto Base = createMemoryRegion(Module->getContext(),
+                                 {"_constant_memory_region_", 4, ConstantMemorySize - AutomaticSize});
+  Module->insertGlobalVariable(Base.get());
+  replaceMemoryArguments({Module, 4, Base.release()});
 #endif
 }
 
 void fixLocalMemArgs(llvm::Module *Module) {
-  llvm::GlobalVariable *Base =
-      createMemoryRegion(Module, {"_shared_memory_region_", 3, 0});
-  Base->setMetadata(DynamicSharedRegionMarker,
-                    llvm::MDNode::get(Module->getContext(), {}));
-  replaceMemoryArguments({Module, 3, Base});
+  auto &Context = Module->getContext();
+  auto Base = createMemoryRegion(Context, {"_shared_memory_region_", 3, 0});
+  Base->setMetadata(DynamicSharedRegionMarker, llvm::MDNode::get(Context, {}));
+  Module->insertGlobalVariable(Base.get());
+  replaceMemoryArguments({Module, 3, Base.release()});
 }
 
 } // namespace cuda
