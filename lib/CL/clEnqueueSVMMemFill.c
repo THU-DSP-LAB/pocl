@@ -22,92 +22,78 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_buffer_fill.h"
 #include "pocl_cl.h"
-#include "pocl_shared.h"
+#include "pocl_svm_fill.h"
 #include "pocl_util.h"
 
-cl_int
-pocl_svm_memfill_common (cl_command_buffer_khr command_buffer,
-                         cl_command_queue command_queue,
-                         cl_command_type command_type,
-                         void *svm_ptr,
-                         size_t size,
-                         const void *pattern,
-                         size_t pattern_size,
-                         cl_uint num_items_in_wait_list,
-                         const cl_event *event_wait_list,
-                         cl_event *event,
-                         const cl_sync_point_khr *sync_point_wait_list,
-                         cl_sync_point_khr *sync_point,
-                         _cl_command_node **cmd)
+static cl_int
+check_svm_fill_queue (const pocl_svm_fill_request *request)
 {
-  POCL_VALIDATE_WAIT_LIST_PARAMS;
-
-  unsigned i;
-  cl_device_id device;
-
-  POCL_CHECK_DEV_IN_CMDQ;
-  cl_int errcode;
-
-  /* command_queue can be NULL when pushing to a command buffer. */
-  if (command_queue != NULL)
-    {
-      POCL_CHECK_DEV_IN_CMDQ;
-      POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (command_queue)),
-                              CL_INVALID_COMMAND_QUEUE);
-    }
-
-  cl_context context = command_queue->context;
-
-  POCL_RETURN_ERROR_ON (
-      (context->svm_allocdev == NULL), CL_INVALID_OPERATION,
-      "None of the devices in this context is SVM-capable\n");
-
-  POCL_RETURN_ERROR_COND((svm_ptr == NULL), CL_INVALID_VALUE);
-
-  POCL_RETURN_ERROR_COND((pattern_size == 0), CL_INVALID_VALUE);
-
-  POCL_RETURN_ERROR_COND((pattern_size > 128), CL_INVALID_VALUE);
-
-  POCL_RETURN_ERROR_ON((__builtin_popcount(pattern_size) > 1), CL_INVALID_VALUE,
-                       "pattern_size (%zu) must be a power-of-2 value\n", pattern_size);
-
-  POCL_RETURN_ERROR_COND((size == 0), CL_INVALID_VALUE);
-
-  POCL_RETURN_ERROR_ON(((intptr_t)svm_ptr % pattern_size > 0), CL_INVALID_VALUE,
-                       "svm_ptr must be aligned to pattern_size\n");
-
-  POCL_RETURN_ERROR_ON((size % pattern_size > 0), CL_INVALID_VALUE,
-                       "size must be a multiple of pattern_size\n");
-
-  errcode = pocl_svm_check_pointer (context, svm_ptr, size, NULL);
-  if (errcode != CL_SUCCESS)
-    return errcode;
-
-  /* Utilize the SVM shadow buffers to share code with cl_mem buffer fill
-     code. */
-
-  pocl_raw_ptr *dst_svm_ptr = pocl_find_raw_ptr_with_vm_ptr (context, svm_ptr);
-
-  size_t offset = (char *)svm_ptr - (char *)dst_svm_ptr->vm_ptr;
-  if (command_buffer)
-    errcode = POname (clCommandFillBufferKHR) (
-        command_buffer, NULL, NULL, dst_svm_ptr->shadow_cl_mem, pattern,
-        pattern_size, offset, size, num_items_in_wait_list,
-        sync_point_wait_list, sync_point, NULL);
-  else
-    errcode = POname (clEnqueueFillBuffer) (
-        command_queue, dst_svm_ptr->shadow_cl_mem, pattern, pattern_size,
-        offset, size, num_items_in_wait_list, event_wait_list, event);
-
-  if (errcode != CL_SUCCESS)
-    return errcode;
-
-  // TODO this is likely very wrong
-  if (event != NULL)
-    (*event)->command_type = command_type;
-
+  if (!IS_CL_OBJECT_VALID (request->queue))
+    return CL_INVALID_COMMAND_QUEUE;
+  if (request->queue->context->svm_allocdev == NULL)
+    return CL_INVALID_OPERATION;
+  if (request->command_buffer == NULL)
+    return pocl_check_event_wait_list (request->queue, request->wait_count,
+                                       request->event_wait_list);
   return CL_SUCCESS;
+}
+
+static cl_int
+check_svm_fill_range (const pocl_svm_fill_request *request)
+{
+  const size_t width = request->pattern_size;
+  if (request->svm_ptr == NULL || width == 0 || width > 128 ||
+      (width & (width - 1)) != 0 || request->size == 0)
+    return CL_INVALID_VALUE;
+  if ((uintptr_t)request->svm_ptr % width != 0 || request->size % width != 0)
+    return CL_INVALID_VALUE;
+  return pocl_svm_check_pointer (request->queue->context, request->svm_ptr,
+                                 request->size, NULL);
+}
+
+static cl_int
+enqueue_svm_shadow_fill (const pocl_svm_fill_request *request,
+                         const pocl_raw_ptr *backing, cl_event *event)
+{
+  if (*request->queue->device->available == CL_FALSE)
+    return CL_DEVICE_NOT_AVAILABLE;
+  const pocl_buffer_fill_request fill = {
+    .queue = request->queue, .buffer = backing->shadow_cl_mem,
+    .event_type = request->event_type, .pattern = request->pattern,
+    .pattern_size = request->pattern_size,
+    .offset = (uintptr_t)request->svm_ptr - (uintptr_t)backing->vm_ptr,
+    .size = request->size, .wait_count = request->wait_count,
+    .event_wait_list = request->event_wait_list
+  };
+  pocl_buffer_command_result command = pocl_prepare_buffer_fill (fill, event);
+  if (command.status != CL_SUCCESS)
+    return command.status;
+  pocl_command_enqueue (request->queue, command.node);
+  return CL_SUCCESS;
+}
+
+cl_int
+pocl_svm_memfill_common (pocl_svm_fill_request request, cl_event *event,
+                         cl_sync_point_khr *sync_point)
+{
+  cl_int status = check_svm_fill_queue (&request);
+  if (status == CL_SUCCESS)
+    status = check_svm_fill_range (&request);
+  if (status != CL_SUCCESS)
+    return status;
+
+  const pocl_raw_ptr *backing = pocl_find_raw_ptr_with_vm_ptr (
+      request.queue->context, request.svm_ptr);
+  if (request.command_buffer == NULL)
+    return enqueue_svm_shadow_fill (&request, backing, event);
+
+  const size_t offset = (uintptr_t)request.svm_ptr - (uintptr_t)backing->vm_ptr;
+  return POname (clCommandFillBufferKHR) (
+      request.command_buffer, NULL, NULL, backing->shadow_cl_mem,
+      request.pattern, request.pattern_size, offset, request.size,
+      request.wait_count, request.sync_point_wait_list, sync_point, NULL);
 }
 
 CL_API_ENTRY cl_int CL_API_CALL
@@ -117,9 +103,12 @@ POname (clEnqueueSVMMemFill) (cl_command_queue command_queue, void *svm_ptr,
                               const cl_event *event_wait_list,
                               cl_event *event) CL_API_SUFFIX__VERSION_2_0
 {
-  return pocl_svm_memfill_common (NULL, command_queue, CL_COMMAND_SVM_MEMFILL,
-                                  svm_ptr, size, pattern, pattern_size,
-                                  num_events_in_wait_list, event_wait_list,
-                                  event, NULL, NULL, NULL);
+  const pocl_svm_fill_request request = {
+    .queue = command_queue, .event_type = CL_COMMAND_SVM_MEMFILL,
+    .svm_ptr = svm_ptr, .pattern = pattern, .size = size,
+    .pattern_size = pattern_size, .wait_count = num_events_in_wait_list,
+    .event_wait_list = event_wait_list
+  };
+  return pocl_svm_memfill_common (request, event, NULL);
 }
-POsym(clEnqueueSVMMemFill)
+POsym (clEnqueueSVMMemFill)

@@ -24,7 +24,7 @@
 #include "pocl_cl.h"
 #include "pocl_cmdbuf.h"
 #include "pocl_mem_management.h"
-#include "pocl_shared.h"
+#include "pocl_svm_fill.h"
 
 CL_API_ENTRY cl_int
 POname (clCommandSVMMemfillPOCL) (
@@ -43,11 +43,13 @@ POname (clCommandSVMMemfillPOCL) (
     command_buffer, &command_queue, mutable_handle);
   if (errcode != CL_SUCCESS)
     return errcode;
-  SETUP_MUTABLE_HANDLE;
-
-  return pocl_svm_memfill_common (
-    command_buffer, command_queue, CL_COMMAND_SVM_MEMFILL, svm_ptr, size,
-    pattern, pattern_size, num_sync_points_in_wait_list, NULL, NULL,
-    sync_point_wait_list, sync_point, mutable_handle);
+  const pocl_svm_fill_request request = {
+    .command_buffer = command_buffer, .queue = command_queue,
+    .event_type = CL_COMMAND_SVM_MEMFILL, .svm_ptr = svm_ptr,
+    .size = size, .pattern = pattern, .pattern_size = pattern_size,
+    .wait_count = num_sync_points_in_wait_list,
+    .sync_point_wait_list = sync_point_wait_list
+  };
+  return pocl_svm_memfill_common (request, NULL, sync_point);
 }
 POsym (clCommandSVMMemfillPOCL)

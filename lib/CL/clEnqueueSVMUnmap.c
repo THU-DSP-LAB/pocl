@@ -22,6 +22,7 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_buffer_unmap.h"
 #include "pocl_cl.h"
 #include "pocl_util.h"
 
@@ -61,18 +62,15 @@ POname(clEnqueueSVMUnmap) (cl_command_queue command_queue,
   pocl_raw_ptr *svm_ptr_pocl
       = pocl_find_raw_ptr_with_vm_ptr (context, svm_ptr);
 
-  /* If it's nullptr, it must be a system allocation. */
-  if (svm_ptr_pocl != NULL)
-    {
-      assert (svm_ptr_pocl->shadow_cl_mem != NULL);
-      errcode = POname (clEnqueueUnmapMemObject (
-          command_queue, svm_ptr_pocl->shadow_cl_mem, svm_ptr,
-          num_events_in_wait_list, event_wait_list, event));
-      if (errcode != CL_SUCCESS)
-        return errcode;
-      if (event != NULL)
-        (*event)->command_type = CL_COMMAND_SVM_UNMAP;
-    }
-  return CL_SUCCESS;
+  if (svm_ptr_pocl == NULL)
+    return CL_SUCCESS;
+
+  assert (svm_ptr_pocl->shadow_cl_mem != NULL);
+  const pocl_buffer_unmap_request request = {
+    .queue = command_queue, .buffer = svm_ptr_pocl->shadow_cl_mem,
+    .mapped_ptr = svm_ptr, .event_type = CL_COMMAND_SVM_UNMAP,
+    .wait_count = num_events_in_wait_list, .wait_list = event_wait_list
+  };
+  return pocl_enqueue_unmap_buffer (request, event);
 }
 POsym(clEnqueueSVMUnmap)

@@ -22,7 +22,7 @@
 */
 
 #include "pocl_cl.h"
-#include "pocl_shared.h"
+#include "pocl_svm_fill.h"
 #include "pocl_util.h"
 
 CL_API_ENTRY cl_int CL_API_CALL
@@ -32,19 +32,12 @@ POname (clEnqueueMemFillINTEL) (cl_command_queue command_queue, void *dst_ptr,
                                 const cl_event *event_wait_list,
                                 cl_event *event)
 {
-  cl_int errcode;
-  _cl_command_node *cmd = NULL;
-
-  errcode = pocl_svm_memfill_common (
-      NULL, command_queue, CL_COMMAND_MEMFILL_INTEL, dst_ptr, size, pattern,
-      pattern_size, num_events_in_wait_list, event_wait_list, event, NULL,
-      NULL, &cmd);
-  if (errcode != CL_SUCCESS)
-    return errcode;
-
-  if (cmd != NULL)
-    pocl_command_enqueue (command_queue, cmd);
-
-  return CL_SUCCESS;
+  const pocl_svm_fill_request request = {
+    .queue = command_queue, .event_type = CL_COMMAND_MEMFILL_INTEL,
+    .svm_ptr = dst_ptr, .size = size, .pattern = pattern,
+    .pattern_size = pattern_size, .wait_count = num_events_in_wait_list,
+    .event_wait_list = event_wait_list
+  };
+  return pocl_svm_memfill_common (request, event, NULL);
 }
 POsym (clEnqueueMemFillINTEL)

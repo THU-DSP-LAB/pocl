@@ -52,7 +52,7 @@ POname (clCommandFillBufferKHR) (
     .size = size, .wait_count = num_sync_points_in_wait_list,
     .sync_point_wait_list = sync_point_wait_list
   };
-  pocl_buffer_fill_result fill = pocl_prepare_buffer_fill (request, NULL);
+  pocl_buffer_command_result fill = pocl_prepare_buffer_fill (request, NULL);
   if (fill.status != CL_SUCCESS)
     return fill.status;
 

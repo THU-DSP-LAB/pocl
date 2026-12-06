@@ -23,101 +23,110 @@
 */
 
 #include "pocl_buffer_aliases.h"
-#include "pocl_cl.h"
+#include "pocl_buffer_unmap.h"
+#include "pocl_command_create.h"
 #include "pocl_compiler_macros.h"
 #include "pocl_mem_management.h"
 #include "pocl_util.h"
 #include "utlist.h"
-#include <assert.h>
 
-CL_API_ENTRY cl_int CL_API_CALL
-POname(clEnqueueUnmapMemObject)(cl_command_queue command_queue,
-                        cl_mem           memobj,
-                        void *           mapped_ptr,
-                        cl_uint          num_events_in_wait_list,
-                        const cl_event * event_wait_list,
-                        cl_event *       event) CL_API_SUFFIX__VERSION_1_0
+static cl_int
+validate_buffer_unmap (const pocl_buffer_unmap_request *request)
 {
-  int errcode;
-  cl_device_id device;
-  unsigned i;
-  mem_mapping_t *mapping = NULL;
-  _cl_command_node *cmd = NULL;
-  pocl_buffer_migration_info *usage = NULL;
-
-  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (command_queue)),
+  cl_command_queue queue = request->queue;
+  cl_mem buffer = request->buffer;
+  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (queue)),
                           CL_INVALID_COMMAND_QUEUE);
-
-  POCL_RETURN_ERROR_COND ((*(command_queue->device->available) == CL_FALSE),
+  POCL_RETURN_ERROR_COND ((*queue->device->available == CL_FALSE),
                           CL_DEVICE_NOT_AVAILABLE);
-
-  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (memobj)
-                           || memobj->type == CL_MEM_OBJECT_PIPE),
+  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (buffer)
+                           || buffer->type == CL_MEM_OBJECT_PIPE),
                           CL_INVALID_MEM_OBJECT);
+  POCL_RETURN_ERROR_ON ((queue->context != buffer->context), CL_INVALID_CONTEXT,
+                        "buffer and command_queue are not from the same context\n");
 
-  POCL_RETURN_ERROR_ON((command_queue->context != memobj->context),
-    CL_INVALID_CONTEXT, "memobj and command_queue are not from the same context\n");
-
-  errcode = pocl_check_event_wait_list (command_queue, num_events_in_wait_list,
-                                        event_wait_list);
-  if (errcode != CL_SUCCESS)
-    return errcode;
-
-  POCL_CHECK_DEV_IN_CMDQ;
-
-  POCL_RETURN_ERROR_ON ((memobj->flags & CL_MEM_HOST_NO_ACCESS),
+  cl_int status = pocl_check_event_wait_list (queue, request->wait_count,
+                                              request->wait_list);
+  if (status != CL_SUCCESS)
+    return status;
+  POCL_RETURN_ERROR_ON ((buffer->flags & CL_MEM_HOST_NO_ACCESS),
                         CL_INVALID_OPERATION,
-                        "buffer has been created with "
-                        "CL_MEM_HOST_WRITE_ONLY or CL_MEM_HOST_NO_ACCESS and "
-                        "CL_MAP_READ is set in map_flags\n");
+                        "buffer has been created with CL_MEM_HOST_NO_ACCESS\n");
+  return CL_SUCCESS;
+}
 
-  /* With 1D buffers we should deal with the backing-store buffer. */
-  memobj = POCL_MEM_BS (memobj);
-
-  POCL_LOCK_OBJ (memobj);
-  DL_FOREACH (memobj->mappings, mapping)
+/* The buffer owner holds its object lock while selecting a live mapping. */
+static mem_mapping_t *
+find_unmap_mapping (cl_mem buffer, const void *mapped_ptr)
+{
+  mem_mapping_t *mapping = NULL;
+  DL_FOREACH (buffer->mappings, mapping)
     {
       POCL_MSG_PRINT_MEMORY ("UnMap %p search Mapping: host_ptr %p offset %zu "
                              "requested: %i flags: %zu\n",
                              mapped_ptr, mapping->host_ptr, mapping->offset,
                              mapping->unmap_requested, mapping->map_flags);
-
       if (mapping->host_ptr == mapped_ptr && mapping->unmap_requested == 0)
-          break;
+        return mapping;
     }
-  if (mapping)
+  return NULL;
+}
+
+cl_int
+pocl_enqueue_unmap_buffer (pocl_buffer_unmap_request request, cl_event *event)
+{
+  cl_int status = validate_buffer_unmap (&request);
+  if (status != CL_SUCCESS)
+    return status;
+
+  cl_command_queue command_queue = request.queue;
+  cl_device_id device;
+  unsigned i;
+  POCL_CHECK_DEV_IN_CMDQ;
+
+  cl_mem backing = POCL_MEM_BS (request.buffer);
+  POCL_LOCK_OBJ (backing);
+  mem_mapping_t *mapping = find_unmap_mapping (backing, request.mapped_ptr);
+  if (mapping != NULL)
     mapping->unmap_requested = 1;
-  POCL_UNLOCK_OBJ (memobj);
+  POCL_UNLOCK_OBJ (backing);
   POCL_RETURN_ERROR_ON ((mapping == NULL), CL_INVALID_VALUE,
                         "Could not find a mapping for this memobj (id %zu)\n",
-                        memobj->id);
+                        backing->id);
 
-  char rdonly = (mapping->map_flags == CL_MAP_READ);
-
-  errcode = pocl_append_buffer_usage (&usage, memobj, rdonly);
-  if (errcode == CL_SUCCESS)
-    errcode = pocl_create_command (&cmd, command_queue,
-                                    CL_COMMAND_UNMAP_MEM_OBJECT, event,
-                                    num_events_in_wait_list, event_wait_list,
-                                    usage);
-  if (errcode != CL_SUCCESS)
+  const pocl_buffer_command_request command = {
+    .queue = command_queue, .buffer = backing,
+    .node_type = CL_COMMAND_UNMAP_MEM_OBJECT, .event_type = request.event_type,
+    .read_only = mapping->map_flags == CL_MAP_READ,
+    .wait_count = request.wait_count, .wait_list = request.wait_list
+  };
+  pocl_buffer_command_result result = pocl_create_buffer_command (command, event);
+  if (result.status != CL_SUCCESS)
     {
-      pocl_discard_alias_migrations (usage);
-      pocl_cancel_unmap (device, memobj, mapping);
-      return errcode;
+      pocl_cancel_unmap (device, backing, mapping);
+      return result.status;
     }
 
-  /* Release the "mapping reference" which keeps the buffer alive until the
-     mapping is on. The command execution should also retain/release. */
-  POCL_UNUSED
-  int newrefc;
-  POCL_RELEASE_OBJECT (memobj, newrefc);
-
-  cmd->command.unmap.mapping = mapping;
-  cmd->command.unmap.buffer = memobj;
-
-  pocl_command_enqueue(command_queue, cmd);
-
+  /* The enqueued command now owns the buffer reference. */
+  POCL_UNUSED int newrefc;
+  POCL_RELEASE_OBJECT (backing, newrefc);
+  result.node->command.unmap.mapping = mapping;
+  result.node->command.unmap.buffer = backing;
+  pocl_command_enqueue (command_queue, result.node);
   return CL_SUCCESS;
 }
-POsym(clEnqueueUnmapMemObject)
+
+CL_API_ENTRY cl_int CL_API_CALL
+POname (clEnqueueUnmapMemObject) (cl_command_queue command_queue, cl_mem memobj,
+                                  void *mapped_ptr, cl_uint num_events_in_wait_list,
+                                  const cl_event *event_wait_list, cl_event *event)
+  CL_API_SUFFIX__VERSION_1_0
+{
+  const pocl_buffer_unmap_request request = {
+    .queue = command_queue, .buffer = memobj, .mapped_ptr = mapped_ptr,
+    .event_type = CL_COMMAND_UNMAP_MEM_OBJECT, .wait_count = num_events_in_wait_list,
+    .wait_list = event_wait_list
+  };
+  return pocl_enqueue_unmap_buffer (request, event);
+}
+POsym (clEnqueueUnmapMemObject)

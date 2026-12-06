@@ -25,6 +25,7 @@
 */
 
 #include "pocl_cl.h"
+#include "pocl_command_create.h"
 #include "pocl_buffer_aliases.h"
 #include "pocl_mem_management.h"
 #include "pocl_migration_queues.h"
@@ -387,4 +388,24 @@ pocl_create_map_buffer_command (_cl_command_node **cmd,
   return pocl_create_command_full (
       cmd, command_queue, (pocl_command_types){ CL_COMMAND_MAP_BUFFER, event_type },
       event_p, num_events, wait_list, migration_infos, 0);
+}
+
+
+pocl_buffer_command_result
+pocl_create_buffer_command (pocl_buffer_command_request request, cl_event *event)
+{
+  pocl_buffer_migration_info *usage = NULL;
+  cl_int status = pocl_append_buffer_usage (
+      &usage, request.buffer, request.read_only);
+  if (status != CL_SUCCESS)
+    return (pocl_buffer_command_result){ .status = status };
+
+  _cl_command_node *node = NULL;
+  const pocl_command_types types = { request.node_type, request.event_type };
+  status = pocl_create_command_full (&node, request.queue, types, event,
+                                      request.wait_count, request.wait_list,
+                                      usage, 0);
+  if (status != CL_SUCCESS)
+    pocl_discard_alias_migrations (usage);
+  return (pocl_buffer_command_result){ .status = status, .node = node };
 }

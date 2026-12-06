@@ -45,10 +45,11 @@ CL_API_SUFFIX__VERSION_1_2
 
   const pocl_buffer_fill_request request = {
     .queue = command_queue, .buffer = buffer, .pattern = pattern,
+    .event_type = CL_COMMAND_FILL_BUFFER,
     .pattern_size = pattern_size, .offset = offset, .size = size,
     .wait_count = num_events_in_wait_list, .event_wait_list = event_wait_list
   };
-  pocl_buffer_fill_result fill = pocl_prepare_buffer_fill (request, event);
+  pocl_buffer_command_result fill = pocl_prepare_buffer_fill (request, event);
   if (fill.status != CL_SUCCESS)
     return fill.status;
 

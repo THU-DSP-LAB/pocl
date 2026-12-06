@@ -94,42 +94,51 @@ validate_buffer_fill (const pocl_buffer_fill_request *request)
   return CL_SUCCESS;
 }
 
-static pocl_buffer_fill_result
-create_fill_node (const pocl_buffer_fill_request *request, cl_event *event)
+static pocl_buffer_command_result
+record_fill_node (const pocl_buffer_fill_request *request)
 {
   pocl_buffer_migration_info *usage = NULL;
   cl_int status = pocl_append_buffer_usage (&usage, request->buffer, 0);
   if (status != CL_SUCCESS)
-    return (pocl_buffer_fill_result){ .status = status };
+    return (pocl_buffer_command_result){ .status = status };
 
   _cl_command_node *node = NULL;
-  if (request->command_buffer == NULL)
-    status = pocl_create_command (&node, request->queue, CL_COMMAND_FILL_BUFFER,
-                                  event, request->wait_count,
-                                  request->event_wait_list, usage);
-  else
-    status = pocl_cmdbuf_create_command (
-        &node, request->command_buffer, request->queue, CL_COMMAND_FILL_BUFFER,
-        request->wait_count, request->sync_point_wait_list, usage);
+  status = pocl_cmdbuf_create_command (
+      &node, request->command_buffer, request->queue, CL_COMMAND_FILL_BUFFER,
+      request->wait_count, request->sync_point_wait_list, usage);
   if (status != CL_SUCCESS)
     pocl_discard_alias_migrations (usage);
-  return (pocl_buffer_fill_result){ .status = status, .node = node };
+  return (pocl_buffer_command_result){ .status = status, .node = node };
 }
 
-pocl_buffer_fill_result
+static pocl_buffer_command_result
+create_fill_node (const pocl_buffer_fill_request *request, cl_event *event)
+{
+  if (request->command_buffer != NULL)
+    return record_fill_node (request);
+
+  const pocl_buffer_command_request command = {
+    .queue = request->queue, .buffer = request->buffer,
+    .node_type = CL_COMMAND_FILL_BUFFER, .event_type = request->event_type,
+    .wait_count = request->wait_count, .wait_list = request->event_wait_list
+  };
+  return pocl_create_buffer_command (command, event);
+}
+
+pocl_buffer_command_result
 pocl_prepare_buffer_fill (pocl_buffer_fill_request request, cl_event *event)
 {
   cl_int status = validate_buffer_fill (&request);
   if (status != CL_SUCCESS)
-    return (pocl_buffer_fill_result){ .status = status };
+    return (pocl_buffer_command_result){ .status = status };
 
   /* Keep the pattern local until the command owns it. */
   void *pattern = pocl_aligned_malloc (request.pattern_size, request.pattern_size);
   if (pattern == NULL)
-    return (pocl_buffer_fill_result){ .status = CL_OUT_OF_HOST_MEMORY };
+    return (pocl_buffer_command_result){ .status = CL_OUT_OF_HOST_MEMORY };
   memcpy (pattern, request.pattern, request.pattern_size);
 
-  pocl_buffer_fill_result fill = create_fill_node (&request, event);
+  pocl_buffer_command_result fill = create_fill_node (&request, event);
   if (fill.status != CL_SUCCESS)
     {
       pocl_aligned_free (pattern);

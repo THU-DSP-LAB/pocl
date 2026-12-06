@@ -253,17 +253,6 @@ cl_int pocl_svm_memcpy_common (cl_command_buffer_khr command_buffer,
                                _cl_command_node **cmd);
 
 
-cl_int pocl_svm_memfill_common (cl_command_buffer_khr command_buffer,
-                                cl_command_queue command_queue,
-                                cl_command_type command_type,
-                                void *svm_ptr, size_t size, const void *pattern,
-                                size_t pattern_size,
-                                cl_uint num_items_in_wait_list,
-                                const cl_event *event_wait_list, cl_event *event,
-                                const cl_sync_point_khr *sync_point_wait_list,
-                                cl_sync_point_khr *sync_point,
-                                _cl_command_node **cmd);
-
 cl_int
 pocl_svm_memcpy_rect_common (cl_command_buffer_khr command_buffer,
                              cl_command_queue command_queue,
