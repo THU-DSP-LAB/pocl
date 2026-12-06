@@ -12,7 +12,14 @@ namespace pocl::cuda::typed {
 class ScalarEmitter {
     unsigned registers = 0;
     void emit_left_shift(Scalar destination, Scalar source, unsigned amount);
-    void emit_word_compare(Scalar left, Scalar right, std::string_view operation);
+    struct Comparison {
+        std::string_view operation;
+        std::string_view combination = "and";
+        bool use_predicate = false;
+        unsigned word_index = 0;
+    };
+
+    void emit_word_compare(Scalar left, Scalar right, Comparison comparison);
 
 protected:
     std::ostringstream out;
@@ -21,6 +28,10 @@ protected:
     Scalar in_register(Scalar source);
     Scalar shift_left(Scalar source, unsigned amount);
     Scalar add(Scalar left, Scalar right);
+    Scalar multiply(Scalar left, Scalar right);
+    Scalar special_register(unsigned intrinsic);
+    void compare_unsigned_less(Scalar left, Scalar right);
+    void compare_signed_less(Scalar left, Scalar right);
     void set_predicate(Scalar value);
     Scalar predicate_value();
     void compare_equality(Scalar left, Scalar right, bool equal);

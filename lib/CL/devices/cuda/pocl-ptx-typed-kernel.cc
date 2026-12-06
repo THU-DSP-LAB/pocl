@@ -36,7 +36,6 @@ std::string binary_leaf(unsigned opcode, bool immediate)
     case Instruction::Or:
     case Instruction::And:
         return immediate ? "lop3__v_vivi" : "lop3__v_vvvi";
-    case Instruction::Add:
     case Instruction::Sub:
         return "iadd3__v_viv";
     default:
@@ -116,6 +115,7 @@ class Lowering : private ControlEmitter {
         const auto right = input(instruction.getOperand(1));
         const auto opcode = instruction.getOpcode();
         if (opcode == Instruction::Add && left.bits > 1) return add(left, right);
+        if (opcode == Instruction::Mul) return multiply(left, right);
         if (opcode == Instruction::Shl) {
             require(right.immediate && right.literal < left.bits);
             return shift_left(left, right.literal);
@@ -198,12 +198,9 @@ class Lowering : private ControlEmitter {
         return scaled_pointer(fixed_base, *position.first, position.second.getZExtValue());
     }
 
-    Scalar intrinsic(const IntrinsicInst& instruction)
+    Scalar intrinsic(const IntrinsicInst& op)
     {
-        require(instruction.getIntrinsicID() == Intrinsic::nvvm_read_ptx_sreg_tid_x);
-        const auto destination = allocate(32);
-        out << "    s2r__v_ dst=" << word(destination) << ", mod.sr_id=tid_x, mod.sr_sz=b32\n";
-        return destination;
+        return special_register(op.getIntrinsicID());
     }
 
     Scalar compare(const ICmpInst& instruction)
@@ -220,11 +217,12 @@ class Lowering : private ControlEmitter {
             compare_equality(left, right, condition == CmpInst::ICMP_EQ);
             return predicate_value();
         }
-        require(condition == CmpInst::ICMP_SLT && right.immediate &&
-                (left.bits == 32 || (left.bits == 64 && right.literal == 0)));
-        out << "    isetp__p_vip pout0=P0, src0=" << word(left, left.bits == 64 ? 1 : 0)
-            << ", src1=" << word(right)
-            << ", pin0=PT, mod.int_cmp_type=lt, mod.pred_comb=and, mod.is_signed=signed\n";
+        if (condition == CmpInst::ICMP_ULT) {
+            compare_unsigned_less(left, right);
+            return predicate_value();
+        }
+        require(condition == CmpInst::ICMP_SLT);
+        compare_signed_less(left, right);
         return predicate_value();
     }
 

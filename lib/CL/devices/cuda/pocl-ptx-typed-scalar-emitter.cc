@@ -1,6 +1,7 @@
 #include "pocl-ptx-typed-scalar-emitter.h"
 
 #include <llvm/Support/Alignment.h>
+#include <llvm/IR/IntrinsicsNVPTX.h>
 
 namespace pocl::cuda::typed {
 
@@ -69,30 +70,78 @@ Scalar ScalarEmitter::add(Scalar left, Scalar right)
         out << "    " << leaf << " dst=" << word(result, index) << ", src0=" << word(left, index)
             << ", src1=" << word(right, index) << ", src2=RZ\n";
     if (left.bits == 64) {
-        emit_word_compare(result, left, "lt");
+        emit_word_compare(result, left, {"lt"});
         out << "    @P0 iadd3__v_viv dst=" << word(result, 1) << ", src0=" << word(result, 1)
             << ", src1=1, src2=RZ\n";
     }
     return result;
 }
 
-void ScalarEmitter::emit_word_compare(Scalar left, Scalar right, std::string_view operation)
+Scalar ScalarEmitter::multiply(Scalar left, Scalar right)
+{
+    require(left.bits == right.bits && (left.bits == 32 || left.bits == 64));
+    if (left.immediate && right.immediate)
+        return {left.bits, 0, llvm::APInt(left.bits, left.literal * right.literal).getZExtValue(), true};
+    const auto first = in_register(left);
+    const auto second = in_register(right);
+    const auto result = allocate(left.bits);
+    if (left.bits == 32) {
+        out << "    imad__v_vvv dst=" << word(result) << ", src0=" << word(first)
+            << ", src1=" << word(second) << ", src2=RZ, mod.is_signed=unsigned\n";
+        return result;
+    }
+    out << "    imad_wide__vp_vvv dst=" << word(result) << ", pout0=PT, src0=" << word(first)
+        << ", src1=" << word(second) << ", src2=RZ, mod.is_signed=unsigned\n";
+    out << "    imad__v_vvv dst=" << word(result, 1) << ", src0=" << word(first, 1)
+        << ", src1=" << word(second) << ", src2=" << word(result, 1) << ", mod.is_signed=unsigned\n";
+    out << "    imad__v_vvv dst=" << word(result, 1) << ", src0=" << word(first)
+        << ", src1=" << word(second, 1) << ", src2=" << word(result, 1) << ", mod.is_signed=unsigned\n";
+    return result;
+}
+
+Scalar ScalarEmitter::special_register(unsigned intrinsic)
+{
+    using namespace llvm::Intrinsic;
+    require(intrinsic == nvvm_read_ptx_sreg_tid_x || intrinsic == nvvm_read_ptx_sreg_ctaid_x);
+    const auto destination = allocate(32);
+    const auto source = intrinsic == nvvm_read_ptx_sreg_tid_x ? "tid_x" : "ctaid_x";
+    out << "    s2r__v_ dst=" << word(destination) << ", mod.sr_id=" << source << ", mod.sr_sz=b32\n";
+    return destination;
+}
+
+void ScalarEmitter::emit_word_compare(Scalar left, Scalar right, Comparison comparison)
 {
     out << (right.immediate ? "    isetp__p_vip" : "    isetp__p_vvp")
-        << " pout0=P0, src0=" << word(left) << ", src1=" << word(right)
-        << ", pin0=PT, mod.int_cmp_type=" << operation
-        << ", mod.pred_comb=and, mod.is_signed=unsigned\n";
+        << " pout0=P0, src0=" << word(left, comparison.word_index)
+        << ", src1=" << word(right, comparison.word_index)
+        << ", pin0=" << (comparison.use_predicate ? "P0" : "PT")
+        << ", mod.int_cmp_type=" << comparison.operation
+        << ", mod.pred_comb=" << comparison.combination << ", mod.is_signed=unsigned\n";
 }
 
 void ScalarEmitter::compare_equality(Scalar left, Scalar right, bool equal)
 {
     const auto operation = equal ? "eq" : "ne";
-    emit_word_compare(left, right, operation);
-    if (left.bits != 64) return;
-    out << (right.immediate ? "    isetp__p_vip" : "    isetp__p_vvp")
-        << " pout0=P0, src0=" << word(left, 1) << ", src1=" << word(right, 1)
-        << ", pin0=P0, mod.int_cmp_type=" << operation
-        << ", mod.pred_comb=" << (equal ? "and" : "or") << ", mod.is_signed=unsigned\n";
+    emit_word_compare(left, right, {operation});
+    if (left.bits == 64)
+        emit_word_compare(left, right, {operation, equal ? "and" : "or", true, 1});
+}
+
+void ScalarEmitter::compare_unsigned_less(Scalar left, Scalar right)
+{
+    emit_word_compare(left, right, {"lt"});
+    if (left.bits == 64) {
+        emit_word_compare(left, right, {"eq", "and", true, 1});
+        emit_word_compare(left, right, {"lt", "or", true, 1});
+    }
+}
+
+void ScalarEmitter::compare_signed_less(Scalar left, Scalar right)
+{
+    require(right.immediate && (left.bits == 32 || (left.bits == 64 && right.literal == 0)));
+    out << "    isetp__p_vip pout0=P0, src0=" << word(left, left.bits == 64 ? 1 : 0)
+        << ", src1=" << word(right)
+        << ", pin0=PT, mod.int_cmp_type=lt, mod.pred_comb=and, mod.is_signed=signed\n";
 }
 
 void ScalarEmitter::set_predicate(Scalar value)

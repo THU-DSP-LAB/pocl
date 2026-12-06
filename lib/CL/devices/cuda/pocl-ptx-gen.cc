@@ -215,6 +215,8 @@ prepareOwnedGpidlCodegen(const llvm::Module &Original,
   auto Work = llvm::CloneModule(Original);
   if (Request.Profile == POCL_TYPED_KERNEL_V1)
     Work = pocl::cuda::materializeTypedWorkItemFences(std::move(Work));
+  if (!Work)
+    return std::nullopt;
   auto Alignments = preparePtxModule(Work.get(), TransformOptions);
   if (!Alignments)
     return std::nullopt;
@@ -225,6 +227,8 @@ prepareOwnedGpidlCodegen(const llvm::Module &Original,
     return PreparedPtxModule{ScopedPtxModule(nullptr, {Request.Lock}),
                             nullptr, {}, {}, Lowered.Status};
   auto Restored = pocl::cuda::restorePtxWorkItemFences(std::move(Lowered.IR));
+  if (!Restored)
+    return std::nullopt;
   auto *IR = Restored.release();
   return PreparedPtxModule{ScopedPtxModule(IR, {Request.Lock}), IR,
                            std::move(Alignments), std::move(Lowered.TypedKernels)};

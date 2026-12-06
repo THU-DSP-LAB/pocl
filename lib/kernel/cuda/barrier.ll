@@ -46,7 +46,13 @@ entry:
   ret void
 }
 
-define void @_Z26_cl_atomic_work_item_fencej12memory_order12memory_scope(i32 %flags, i32 %order, i32 %scope) noinline noduplicate "pocl.gpidl.opencl_work_item_fence" {
+define void @_Z26_cl_atomic_work_item_fencej12memory_order12memory_scope(i32 %flags, i32 %order, i32 %scope) noduplicate {
+entry:
+  call void @__pocl_cuda_work_item_fence_native_v1(i32 %flags, i32 %order, i32 %scope)
+  ret void
+}
+
+define void @__pocl_cuda_work_item_fence_native_v1(i32 %flags, i32 %order, i32 %scope) noduplicate "pocl.cuda.native_work_item_fence" {
 entry:
   ; OpenCL memory_order_relaxed is Clang's __ATOMIC_RELAXED (0).
   %is_relaxed = icmp eq i32 %order, 0
