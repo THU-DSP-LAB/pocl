@@ -21,6 +21,7 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_buffer_fill.h"
 #include "pocl_cl.h"
 #include "pocl_cmdbuf.h"
 #include "pocl_util.h"
@@ -45,26 +46,26 @@ POname (clCommandFillBufferKHR) (
       command_buffer, properties, mutable_handle);
   if (errcode != CL_SUCCESS)
     return errcode;
-  SETUP_MUTABLE_HANDLE;
+  const pocl_buffer_fill_request request = {
+    .command_buffer = command_buffer, .queue = command_queue, .buffer = buffer,
+    .pattern = pattern, .pattern_size = pattern_size, .offset = offset,
+    .size = size, .wait_count = num_sync_points_in_wait_list,
+    .sync_point_wait_list = sync_point_wait_list
+  };
+  pocl_buffer_fill_result fill = pocl_prepare_buffer_fill (request, NULL);
+  if (fill.status != CL_SUCCESS)
+    return fill.status;
 
-  errcode = pocl_fill_buffer_common (
-    command_buffer, command_queue, buffer, pattern, pattern_size, offset, size,
-    num_sync_points_in_wait_list, NULL, NULL, sync_point_wait_list, sync_point,
-    mutable_handle);
+  errcode = pocl_cmdbuf_record_command (command_buffer, fill.node, sync_point);
+  if (errcode == CL_SUCCESS)
+    {
+      if (mutable_handle != NULL)
+        *mutable_handle = fill.node;
+      return CL_SUCCESS;
+    }
 
-  if (errcode != CL_SUCCESS)
-    return errcode;
-
-  errcode
-    = pocl_cmdbuf_record_command (command_buffer, *mutable_handle, sync_point);
-  if (errcode != CL_SUCCESS)
-    goto ERROR;
-
-  return CL_SUCCESS;
-
-ERROR:
-  pocl_aligned_free ((*mutable_handle)->command.memfill.pattern);
-  pocl_mem_manager_free_command (*mutable_handle);
+  pocl_aligned_free (fill.node->command.memfill.pattern);
+  pocl_mem_manager_free_command (fill.node);
   return errcode;
 }
 POsym (clCommandFillBufferKHR)

@@ -21,6 +21,7 @@
    THE SOFTWARE.
 */
 
+#include "pocl_buffer_fill.h"
 #include "pocl_shared.h"
 #include "pocl_util.h"
 
@@ -36,25 +37,22 @@ POname(clEnqueueFillBuffer)(cl_command_queue  command_queue,
                            cl_event*         event)
 CL_API_SUFFIX__VERSION_1_2
 {
-  int errcode = CL_SUCCESS;
-  _cl_command_node *cmd = NULL;
-
   POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (command_queue)),
                           CL_INVALID_COMMAND_QUEUE);
 
   POCL_RETURN_ERROR_COND ((*(command_queue->device->available) == CL_FALSE),
                           CL_DEVICE_NOT_AVAILABLE);
 
-  errcode = pocl_fill_buffer_common (
-      NULL, command_queue, buffer, pattern, pattern_size, offset, size,
-      num_events_in_wait_list, event_wait_list, event, NULL, NULL, &cmd);
+  const pocl_buffer_fill_request request = {
+    .queue = command_queue, .buffer = buffer, .pattern = pattern,
+    .pattern_size = pattern_size, .offset = offset, .size = size,
+    .wait_count = num_events_in_wait_list, .event_wait_list = event_wait_list
+  };
+  pocl_buffer_fill_result fill = pocl_prepare_buffer_fill (request, event);
+  if (fill.status != CL_SUCCESS)
+    return fill.status;
 
-  if (errcode != CL_SUCCESS)
-    return errcode;
-
-  pocl_command_enqueue(command_queue, cmd);
-
+  pocl_command_enqueue (command_queue, fill.node);
   return CL_SUCCESS;
-
 }
 POsym(clEnqueueFillBuffer)

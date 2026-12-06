@@ -21,6 +21,8 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_buffer_aliases.h"
+#include "pocl_buffer_fill.h"
 #include "pocl_cl.h"
 #include "pocl_cmdbuf.h"
 #include "pocl_image_util.h"
@@ -72,64 +74,74 @@ pocl_validate_fill_buffer (cl_command_queue command_queue, cl_mem buffer,
   return CL_SUCCESS;
 }
 
-cl_int
-pocl_fill_buffer_common (cl_command_buffer_khr command_buffer,
-                         cl_command_queue command_queue, cl_mem buffer,
-                         const void *pattern, size_t pattern_size,
-                         size_t offset, size_t size,
-                         cl_uint num_items_in_wait_list,
-                         const cl_event *event_wait_list, cl_event *event,
-                         const cl_sync_point_khr *sync_point_wait_list,
-                         cl_sync_point_khr *sync_point, _cl_command_node **cmd)
+static cl_int
+validate_buffer_fill (const pocl_buffer_fill_request *request)
 {
-  cl_int errcode;
-  POCL_VALIDATE_WAIT_LIST_PARAMS;
-
-  errcode = pocl_validate_fill_buffer (command_queue, buffer, pattern,
-                                       pattern_size, offset, size);
-  if (errcode != CL_SUCCESS)
-    return errcode;
-
-  POCL_RETURN_ERROR_ON ((buffer->flags & CL_MEM_IMMUTABLE_EXT),
+  cl_int status = pocl_validate_fill_buffer (
+      request->queue, request->buffer, request->pattern,
+      request->pattern_size, request->offset, request->size);
+  if (status != CL_SUCCESS)
+    return status;
+  POCL_RETURN_ERROR_ON ((request->buffer->flags & CL_MEM_IMMUTABLE_EXT),
                         CL_INVALID_OPERATION, "Cannot modify immutable buffer\n");
-
   POCL_RETURN_ERROR_ON (
-      (buffer->size > command_queue->device->max_mem_alloc_size),
+      (request->buffer->size > request->queue->device->max_mem_alloc_size),
       CL_OUT_OF_RESOURCES,
       "buffer is larger than device's MAX_MEM_ALLOC_SIZE\n");
-
-  char rdonly = 0;
-  if (command_buffer == NULL)
-    {
-      errcode = pocl_check_event_wait_list (
-          command_queue, num_items_in_wait_list, event_wait_list);
-      if (errcode != CL_SUCCESS)
-        return errcode;
-      errcode = pocl_create_command (
-        cmd, command_queue, CL_COMMAND_FILL_BUFFER, event,
-        num_items_in_wait_list, event_wait_list,
-        pocl_append_unique_migration_info (NULL, buffer, rdonly));
-    }
-  else
-    {
-      errcode = pocl_cmdbuf_create_command (
-        cmd, command_buffer, command_queue, CL_COMMAND_FILL_BUFFER,
-        num_items_in_wait_list, sync_point_wait_list,
-        pocl_append_unique_migration_info (NULL, buffer, rdonly));
-    }
-  if (errcode != CL_SUCCESS)
-    return errcode;
-
-  _cl_command_node *c = *cmd;
-  c->command.memfill.size = size;
-  c->command.memfill.offset = offset;
-  void *p = pocl_aligned_malloc (pattern_size, pattern_size);
-  memcpy (p, pattern, pattern_size);
-  c->command.memfill.pattern = p;
-  c->command.memfill.pattern_size = pattern_size;
-  c->command.memfill.dst = buffer;
-
+  if (request->command_buffer == NULL)
+    return pocl_check_event_wait_list (request->queue, request->wait_count,
+                                       request->event_wait_list);
   return CL_SUCCESS;
+}
+
+static pocl_buffer_fill_result
+create_fill_node (const pocl_buffer_fill_request *request, cl_event *event)
+{
+  pocl_buffer_migration_info *usage = NULL;
+  cl_int status = pocl_append_buffer_usage (&usage, request->buffer, 0);
+  if (status != CL_SUCCESS)
+    return (pocl_buffer_fill_result){ .status = status };
+
+  _cl_command_node *node = NULL;
+  if (request->command_buffer == NULL)
+    status = pocl_create_command (&node, request->queue, CL_COMMAND_FILL_BUFFER,
+                                  event, request->wait_count,
+                                  request->event_wait_list, usage);
+  else
+    status = pocl_cmdbuf_create_command (
+        &node, request->command_buffer, request->queue, CL_COMMAND_FILL_BUFFER,
+        request->wait_count, request->sync_point_wait_list, usage);
+  if (status != CL_SUCCESS)
+    pocl_discard_alias_migrations (usage);
+  return (pocl_buffer_fill_result){ .status = status, .node = node };
+}
+
+pocl_buffer_fill_result
+pocl_prepare_buffer_fill (pocl_buffer_fill_request request, cl_event *event)
+{
+  cl_int status = validate_buffer_fill (&request);
+  if (status != CL_SUCCESS)
+    return (pocl_buffer_fill_result){ .status = status };
+
+  /* Keep the pattern local until the command owns it. */
+  void *pattern = pocl_aligned_malloc (request.pattern_size, request.pattern_size);
+  if (pattern == NULL)
+    return (pocl_buffer_fill_result){ .status = CL_OUT_OF_HOST_MEMORY };
+  memcpy (pattern, request.pattern, request.pattern_size);
+
+  pocl_buffer_fill_result fill = create_fill_node (&request, event);
+  if (fill.status != CL_SUCCESS)
+    {
+      pocl_aligned_free (pattern);
+      return fill;
+    }
+
+  fill.node->command.memfill.size = request.size;
+  fill.node->command.memfill.offset = request.offset;
+  fill.node->command.memfill.pattern = pattern;
+  fill.node->command.memfill.pattern_size = request.pattern_size;
+  fill.node->command.memfill.dst = request.buffer;
+  return fill;
 }
 
 cl_int

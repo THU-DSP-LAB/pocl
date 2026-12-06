@@ -229,14 +229,6 @@ cl_int pocl_copy_image_common (
     cl_event *event, const cl_sync_point_khr *sync_point_wait_list,
     cl_sync_point_khr *sync_point, _cl_command_node **cmd);
 
-cl_int pocl_fill_buffer_common (
-    cl_command_buffer_khr command_buffer, cl_command_queue command_queue,
-    cl_mem buffer, const void *pattern, size_t pattern_size, size_t offset,
-    size_t size, cl_uint num_items_in_wait_list,
-    const cl_event *event_wait_list, cl_event *event,
-    const cl_sync_point_khr *sync_point_wait_list,
-    cl_sync_point_khr *sync_point, _cl_command_node **cmd);
-
 cl_int pocl_fill_image_common (cl_command_buffer_khr command_buffer,
                                cl_command_queue command_queue,
                                cl_mem image,
