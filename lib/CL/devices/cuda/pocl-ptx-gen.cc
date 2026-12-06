@@ -155,8 +155,8 @@ LoweredGpidlModule lowerOwnedGpidlMemory(std::unique_ptr<llvm::Module> Module,
   if (!pocl::cuda::verifyModule(Work.get(), "partitionGpidlFlatMemory"))
     return {};
   dumpNvvm(*Work, "GPIDL named-address NVVM");
-  auto Typed = TypedProfile == POCL_TYPED_KERNEL_V1
-      ? pocl::cuda::lowerTypedKernels(*Work) : pocl::cuda::TypedLoweringResult{CL_SUCCESS, {}};
+  auto Typed = TypedProfile != 0
+      ? pocl::cuda::lowerTypedKernels(*Work, TypedProfile) : pocl::cuda::TypedLoweringResult{CL_SUCCESS, {}};
   if (Typed.status != CL_SUCCESS)
     return {{}, {}, Typed.status};
   Work = pocl::cuda::emitGpidlScopedAtomics(std::move(Work));
@@ -213,7 +213,7 @@ prepareOwnedGpidlCodegen(const llvm::Module &Original,
   // The canonical program IR remains available for binary serialization
   // and later resource queries. Only this PTX cache miss owns a work copy.
   auto Work = llvm::CloneModule(Original);
-  if (Request.Profile == POCL_TYPED_KERNEL_V1)
+  if (Request.Profile != 0)
     Work = pocl::cuda::materializeTypedWorkItemFences(std::move(Work));
   if (!Work)
     return std::nullopt;

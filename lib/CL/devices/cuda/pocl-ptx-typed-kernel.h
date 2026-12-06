@@ -21,7 +21,7 @@ struct TypedLoweringResult {
   TypedKernels kernels;
 };
 
-TypedLoweringResult lowerTypedKernels(const llvm::Module &module);
+TypedLoweringResult lowerTypedKernels(const llvm::Module &module, uint32_t profile);
 
 } // namespace pocl::cuda
 

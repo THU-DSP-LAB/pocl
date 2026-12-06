@@ -36,7 +36,8 @@ struct AtomicInstruction {
 std::optional<AtomicInstruction> classify(const Instruction& instruction)
 {
     if (const auto* op = dyn_cast<AtomicRMWInst>(&instruction)) {
-        if (op->getOperation() != AtomicRMWInst::Xchg) return std::nullopt;
+        if (op->getOperation() != AtomicRMWInst::Xchg &&
+            op->getOperation() != AtomicRMWInst::Add) return std::nullopt;
         return AtomicInstruction{op->getPointerOperand(), op->getType(), op->getAlign(),
             op->getOrdering(), op->getSyncScopeID(), true, true};
     }

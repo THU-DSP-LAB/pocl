@@ -14,19 +14,25 @@ extern CUresult cuGPIDLModuleRegisterTypedKernelV1 (
     CUmodule module, const pocl_typed_kernel_registration *input)
     __attribute__ ((weak));
 
+extern CUresult cuGPIDLModuleRegisterTypedKernelV2 (
+    CUmodule module, const pocl_typed_kernel_registration_v2 *input)
+    __attribute__ ((weak));
+
 static cl_int
 pocl_cuda_verify_typed_provider (void)
 {
   const void *profile = (const void *)cuGPIDLContextGetTypedKernelProfileV1;
   const void *install = (const void *)cuGPIDLModuleRegisterTypedKernelV1;
-  if (!profile && !install)
+  const void *symbols = (const void *)cuGPIDLModuleRegisterTypedKernelV2;
+  if (!profile && !install && !symbols)
     return CL_SUCCESS;
   Dl_info provider;
   POCL_RETURN_ERROR_ON (!profile || !install || !dladdr (profile, &provider),
                         CL_INVALID_DEVICE,
                         "Incomplete CUDA typed GPIDL kernel provider\n");
   const void *runtime[] = {
-    install, (const void *)cuCtxCreate, (const void *)cuCtxDestroy,
+    install, symbols ? symbols : install,
+    (const void *)cuCtxCreate, (const void *)cuCtxDestroy,
     (const void *)cuModuleLoad, (const void *)cuModuleLoadDataEx,
     (const void *)cuModuleUnload, (const void *)cuLaunchKernel,
   };
@@ -67,15 +73,19 @@ pocl_cuda_query_typed_profile (CUcontext context)
       POCL_MSG_ERR ("Unsupported CUDA typed GPIDL kernel ABI %u\n", result.version);
       return (pocl_cuda_typed_profile){ CL_INVALID_DEVICE, 0 };
     }
-  return (pocl_cuda_typed_profile){ CL_SUCCESS, result.version };
+  const uint32_t version
+      = result.version == POCL_TYPED_KERNEL_V1 && cuGPIDLModuleRegisterTypedKernelV2
+          ? POCL_TYPED_KERNEL_V2 : result.version;
+  return (pocl_cuda_typed_profile){ CL_SUCCESS, version };
 }
 
 static int
 pocl_cuda_install_typed_kernel (
-    void *module, const pocl_typed_kernel_registration *input)
+    void *module, const pocl_typed_kernel_registration_v2 *input)
 {
-  const CUresult status = cuGPIDLModuleRegisterTypedKernelV1 ((CUmodule)module,
-                                                            input);
+  const CUresult status = input->kernel.version == POCL_TYPED_KERNEL_V2
+      ? cuGPIDLModuleRegisterTypedKernelV2 ((CUmodule)module, input)
+      : cuGPIDLModuleRegisterTypedKernelV1 ((CUmodule)module, &input->kernel);
   CUDA_CHECK_ERROR (status, "install GPIDL typed kernel");
   return status;
 }

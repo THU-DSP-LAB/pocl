@@ -1,4 +1,5 @@
 #include "pocl-ptx-typed-kernel.h"
+#include "pocl-ptx-typed-address.h"
 #include "pocl-ptx-typed-kernel-data.h"
 #include "pocl-ptx-typed-local-layout.h"
 #include "pocl-ptx-typed-control-emitter.h"
@@ -6,6 +7,7 @@
 #include "pocl-ptx-typed-scalar-emitter.h"
 #include "pocl-ptx-typed-atomic-contract.h"
 #include "pocl-ptx-typed-scalar.h"
+#include "pocl-ptx-typed-symbols.h"
 #include <CL/cl.h>
 
 #include <llvm/ADT/DenseMap.h>
@@ -70,6 +72,7 @@ class Lowering : private ControlEmitter {
     DenseMap<const Value*, Scalar> values;
     DenseMap<const Value*, CompareResult> comparisons;
     std::array<std::vector<Scalar>, 2> phi_temporaries;
+    const uint32_t profile;
     SharedLayout shared;
     std::vector<pocl_typed_kernel_argument> arguments;
 
@@ -78,7 +81,10 @@ class Lowering : private ControlEmitter {
         if (auto* number = dyn_cast<ConstantInt>(value))
             return constant(value->getType(), number->getZExtValue());
         if (isa<ConstantPointerNull>(value)) return constant(value->getType(), 0);
-        if (auto* shared = dyn_cast<GlobalVariable>(value)) return this->shared.address(*shared);
+        if (auto* expression = dyn_cast<ConstantExpr>(value); expression && preservingGlobalConstant(*expression))
+            return input(expression->getOperand(0));
+        if (auto* global = dyn_cast<GlobalVariable>(value); global && global->getAddressSpace() == TypedSharedSpace)
+            return shared.address(*global);
         require(values.contains(value));
         return values.lookup(value);
     }
@@ -126,28 +132,6 @@ class Lowering : private ControlEmitter {
         return emit_basic_binary(opcode, left, right);
     }
 
-    static bool supported_extension(unsigned source, unsigned destination)
-    {
-        if (source == 1) return destination == 32 || destination == 64;
-        return source == 32 && destination == 64;
-    }
-
-    static bool supported_cast(const CastInst& instruction, unsigned source, unsigned destination)
-    {
-        switch (instruction.getOpcode()) {
-        case Instruction::BitCast:
-        case Instruction::PtrToInt:
-        case Instruction::IntToPtr:
-            return source == destination;
-        case Instruction::AddrSpaceCast:
-            return instruction.getSrcTy()->getPointerAddressSpace() == TypedGlobalSpace &&
-                   instruction.getDestTy()->getPointerAddressSpace() == 0;
-        case Instruction::Trunc: return source == 64 && destination == 32;
-        case Instruction::ZExt: return supported_extension(source, destination);
-        default: return false;
-        }
-    }
-
     Scalar cast(const CastInst& instruction)
     {
         const auto source = input(instruction.getOperand(0));
@@ -156,7 +140,7 @@ class Lowering : private ControlEmitter {
             require(bits == 64);
             return extend_signed_word(source);
         }
-        require(supported_cast(instruction, source.bits, bits));
+        require(supportedScalarCast(instruction, source.bits, bits));
         if (source.immediate) return constant(instruction.getType(), source.literal);
         if (source.bits >= bits || register_words(source.bits) == register_words(bits))
             return {bits, source.reg};
@@ -281,15 +265,16 @@ class Lowering : private ControlEmitter {
         return result;
     }
 
-    Scalar exchange(const AtomicRMWInst& instruction)
+    Scalar read_modify_write(const AtomicRMWInst& instruction)
     {
         const auto access = pocl::cuda::analyzeTypedAtomic(instruction);
         require(access.has_value());
         const auto address = in_register(input(instruction.getPointerOperand()));
         const auto operand = in_register(input(instruction.getValOperand()));
         const auto destination = allocate(access->bits);
+        const auto opcode = instruction.getOperation() == AtomicRMWInst::Xchg ? "exch" : "add";
         out << encodeFence(*access, access->before)
-            << encodeRmw(*access, {address, operand, destination}, "exch")
+            << encodeRmw(*access, {address, operand, destination}, opcode)
             << encodeFence(*access, access->after);
         return destination;
     }
@@ -386,7 +371,7 @@ class Lowering : private ControlEmitter {
     {
         if (auto* op = dyn_cast<StoreInst>(&instruction)) store(*op);
         else if (auto* op = dyn_cast<AtomicRMWInst>(&instruction))
-            values.try_emplace(op, exchange(*op));
+            values.try_emplace(op, read_modify_write(*op));
         else if (auto* op = dyn_cast<AtomicCmpXchgInst>(&instruction))
             comparisons.try_emplace(op, perform_cas(*op));
         else if (auto* op = dyn_cast<LoadInst>(&instruction))
@@ -423,6 +408,14 @@ class Lowering : private ControlEmitter {
             lower_memory(instruction);
     }
 
+    void bind_slot(const Value& value, unsigned bits, uint32_t index)
+    {
+        const auto location = allocate(bits);
+        values.insert({&value, location});
+        out << "    ldc__v_vi dst=" << word(location) << ", src0=RZ, src1="
+            << std::size_t{index} * POCL_TYPED_C0_SLOT_BYTES << ", mod.ldst_length=b" << bits << '\n';
+    }
+
     void parameters(const Function& kernel)
     {
         for (const auto& arg : kernel.args()) {
@@ -432,31 +425,33 @@ class Lowering : private ControlEmitter {
             const unsigned bits = width(arg.getType());
             require(bits == 32 || bits == 64);
             const unsigned index = arg.getArgNo();
-            const auto location = allocate(bits);
-            values.insert({&arg, location});
+            bind_slot(arg, bits, index);
             arguments.push_back({index, bits / 8});
-            out << "    ldc__v_vi dst=" << word(location) << ", src0=RZ, src1="
-                << index * POCL_TYPED_C0_SLOT_BYTES << ", mod.ldst_length=b" << bits << '\n';
         }
     }
 
 public:
-    explicit Lowering(ControlFlow plan) : ControlEmitter(std::move(plan)) {}
+    Lowering(ControlFlow plan, uint32_t version) : ControlEmitter(std::move(plan)), profile(version) {}
     TypedArtifact emit(const Function& kernel)
     {
         require(kernel.getReturnType()->isVoidTy());
         out << ".gpidl 0.6\n.kernel " << kernel.getName().str() << '\n';
         parameters(kernel);
+        std::vector<TypedSymbol> symbols;
+        for (auto& symbol : module_symbols(kernel, flow, profile)) {
+            bind_slot(*symbol.variable, 64, symbol.object.slot);
+            symbols.push_back(std::move(symbol.object));
+        }
         for (const auto* block : flow.order)
             for (const auto& phi : block->phis())
                 if (flow.live.contains(&phi) && !aggregate_phi(phi))
                     values.try_emplace(&phi, allocate(width(phi.getType())));
         emit_cfg();
-        return {kernel.getName().str(), text(), std::move(arguments), shared.static_bytes()};
+        return {kernel.getName().str(), text(), std::move(arguments), shared.static_bytes(), std::move(symbols)};
     }
 };
 
-pocl::cuda::TypedKernels select_target_kernels(const llvm::Module& module)
+pocl::cuda::TypedKernels select_target_kernels(const llvm::Module& module, uint32_t profile)
 {
     auto kernels = pocl::cuda::TypedKernels(new pocl_typed_kernels);
     for (const auto& kernel : module) {
@@ -465,7 +460,7 @@ pocl::cuda::TypedKernels select_target_kernels(const llvm::Module& module)
         try {
             if (!pocl::cuda::needsTypedMemoryOrder(kernel)) continue;
             auto plan = planControlFlow(kernel);
-            if (plan) kernels->entries.push_back(Lowering(std::move(*plan)).emit(kernel));
+            if (plan) kernels->entries.push_back(Lowering(std::move(*plan), profile).emit(kernel));
         } catch (const UnsupportedShape&) {
             // The existing PTX compiler owns source outside this lowering contract.
         }
@@ -474,10 +469,10 @@ pocl::cuda::TypedKernels select_target_kernels(const llvm::Module& module)
 }
 } // namespace
 
-pocl::cuda::TypedLoweringResult pocl::cuda::lowerTypedKernels(const llvm::Module& module)
+pocl::cuda::TypedLoweringResult pocl::cuda::lowerTypedKernels(const llvm::Module& module, uint32_t profile)
 {
     try {
-        return {CL_SUCCESS, select_target_kernels(module)};
+        return {CL_SUCCESS, select_target_kernels(module, profile)};
     } catch (const std::bad_alloc&) {
         return {CL_OUT_OF_HOST_MEMORY, {}};
     }

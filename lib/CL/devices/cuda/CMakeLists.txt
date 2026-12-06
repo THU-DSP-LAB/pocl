@@ -45,6 +45,8 @@ set(CUDA_PTX_SOURCES
   pocl-ptx-typed-memory.cc
   pocl-ptx-typed-scalar-emitter.cc
   pocl-ptx-typed-kernel.cc
+  pocl-ptx-typed-symbols.cc
+  pocl-ptx-typed-address.cc
   pocl-ptx-typed-kernel-data.cc
   pocl-ptx-scoped-atomic-emission.cc
   pocl-ptx-gpidl-addresses.cc
@@ -98,6 +100,9 @@ set_property(SOURCE
   pocl-ptx-typed-fence-ir.cc
   pocl-ptx-typed-local-layout.cc
   pocl-ptx-typed-kernel.cc
+  pocl-ptx-typed-kernel-data.cc
+  pocl-ptx-typed-symbols.cc
+  pocl-ptx-typed-address.cc
   pocl-ptx-typed-memory.cc
   pocl-ptx-typed-scalar-emitter.cc
   APPEND_STRING PROPERTY COMPILE_FLAGS " -fexceptions")

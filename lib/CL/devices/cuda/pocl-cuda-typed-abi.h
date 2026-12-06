@@ -7,6 +7,7 @@
 enum
 {
   POCL_TYPED_KERNEL_V1 = 1,
+  POCL_TYPED_KERNEL_V2 = 2,
   POCL_TYPED_GPIDL_ASSEMBLY = 1,
   POCL_TYPED_C0_SLOT_BYTES = 8
 };
@@ -29,9 +30,24 @@ typedef struct
   size_t static_shared_bytes;
 } pocl_typed_kernel_registration;
 
+typedef struct
+{
+  const char *name;
+  size_t bytes;
+  size_t alignment;
+  uint32_t slot;
+} pocl_typed_module_symbol;
+
+typedef struct
+{
+  pocl_typed_kernel_registration kernel;
+  const pocl_typed_module_symbol *symbols;
+  size_t symbol_count;
+} pocl_typed_kernel_registration_v2;
+
 typedef struct pocl_typed_kernels pocl_typed_kernels;
 typedef int (*pocl_typed_kernel_installer) (
-    void *owner, const pocl_typed_kernel_registration *input);
+    void *owner, const pocl_typed_kernel_registration_v2 *input);
 
 #ifdef __cplusplus
 extern "C" {

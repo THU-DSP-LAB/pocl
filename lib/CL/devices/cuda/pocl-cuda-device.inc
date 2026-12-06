@@ -233,7 +233,7 @@ pocl_cuda_legacy_binary_matches_v2 (const struct _cl_device_id *device,
   if (old.available && identity == old.identity)
     return CL_TRUE;
   const pocl_cuda_device_data_t *data = device->data;
-  if (data == NULL || data->typed_kernel_profile != POCL_TYPED_KERNEL_V1)
+  if (data == NULL || data->typed_kernel_profile == 0)
     return CL_FALSE;
   const char *atomic_suffix = old.available ? POCL_REGISTERED_SVM_ATOMICS_V1_SUFFIX : "";
   const cuda_build_identity previous
@@ -251,8 +251,10 @@ pocl_cuda_build_hash (cl_device_id device)
   if (pocl_cuda_has_registered_binary_profile (device))
     atomic_suffix = POCL_REGISTERED_SVM_ATOMICS_V1_SUFFIX;
   const pocl_cuda_device_data_t *data = device->data;
-  if (data != NULL && data->typed_kernel_profile == POCL_TYPED_KERNEL_V1)
-    typed_suffix = "+requires=gpidl-typed-atomics-v3";
+  if (data != NULL && data->typed_kernel_profile == POCL_TYPED_KERNEL_V2)
+    typed_suffix = "+requires=gpidl-typed-module-v4";
+  else if (data != NULL && data->typed_kernel_profile == POCL_TYPED_KERNEL_V1)
+    typed_suffix = "+requires=gpidl-typed-atomics-v4";
 #endif
   const cuda_build_identity identity
       = pocl_cuda_format_build_identity (device, atomic_suffix, typed_suffix);
