@@ -93,6 +93,10 @@ class Lowering : private ScalarEmitter {
         const auto left = input(instruction.getOperand(0));
         const auto right = input(instruction.getOperand(1));
         const auto opcode = instruction.getOpcode();
+        if (opcode == Instruction::Shl) {
+            require(right.immediate && right.literal < left.bits);
+            return shift_left(left, right.literal);
+        }
         if (left.immediate && right.immediate)
             return constant(instruction.getType(), evaluate_binary(opcode, left.literal, right.literal));
         require(!left.immediate);

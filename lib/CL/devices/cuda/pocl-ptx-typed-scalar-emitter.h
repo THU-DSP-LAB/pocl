@@ -11,6 +11,7 @@ namespace pocl::cuda::typed {
 
 class ScalarEmitter {
     unsigned registers = 0;
+    void emit_left_shift(Scalar destination, Scalar source, unsigned amount);
     void emit_word_compare(Scalar left, Scalar right, std::string_view operation);
 
 protected:
@@ -18,6 +19,7 @@ protected:
     Scalar allocate(unsigned bits);
     void move(Scalar destination, Scalar source, const std::string& guard = {});
     Scalar in_register(Scalar source);
+    Scalar shift_left(Scalar source, unsigned amount);
     void set_predicate(Scalar value);
     Scalar predicate_value();
     void compare_equality(Scalar left, Scalar right, bool equal);

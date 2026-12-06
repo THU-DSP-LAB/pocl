@@ -31,6 +31,32 @@ Scalar ScalarEmitter::in_register(Scalar source)
     return reg;
 }
 
+void ScalarEmitter::emit_left_shift(Scalar destination, Scalar source, unsigned amount)
+{
+    for (unsigned index = 0; index < register_words(destination.bits); ++index) {
+        out << "    shf__v_vvi dst=" << word(destination, index) << ", src0=" << word(source)
+            << ", src1=" << word(source, 1) << ", src2=" << amount
+            << ", mod.shf_dir=l, mod.bound_mode=wrap, mod.shf_fmt=u" << destination.bits
+            << ", mod.shf_window=" << (index == 0 ? "lo" : "hi") << '\n';
+    }
+}
+
+Scalar ScalarEmitter::shift_left(Scalar source, unsigned amount)
+{
+    require(amount < source.bits && source.bits > 1);
+    if (amount == 0) return source;
+    if (source.immediate)
+        return {source.bits, 0, llvm::APInt(source.bits, source.literal).shl(amount).getZExtValue(), true};
+    const auto destination = allocate(source.bits);
+    if (amount < 32) {
+        emit_left_shift(destination, source, amount);
+        return destination;
+    }
+    move(Scalar{32, destination.reg}, Scalar{32, 0, 0, true});
+    emit_left_shift(Scalar{32, destination.reg + 1}, Scalar{32, source.reg}, amount - 32);
+    return destination;
+}
+
 void ScalarEmitter::emit_word_compare(Scalar left, Scalar right, std::string_view operation)
 {
     out << (right.immediate ? "    isetp__p_vip" : "    isetp__p_vvp")
