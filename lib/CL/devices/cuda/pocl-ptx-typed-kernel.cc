@@ -1,6 +1,7 @@
 #include "pocl-ptx-typed-kernel.h"
 #include "pocl-ptx-typed-kernel-data.h"
 #include "pocl-ptx-typed-atomic-contract.h"
+#include "pocl-ptx-typed-scalar.h"
 #include <CL/cl.h>
 
 #include <llvm/ADT/DenseMap.h>
@@ -23,58 +24,7 @@ using pocl::cuda::TypedGlobalSpace;
 using pocl::cuda::TypedSharedSpace;
 using pocl::cuda::TypedAtomicOperation;
 
-struct UnsupportedShape {};
-
-void require(bool condition)
-{
-    if (!condition) throw UnsupportedShape{};
-}
-
-unsigned width(Type* type)
-{
-    if (auto* ptr = dyn_cast<PointerType>(type)) {
-        const auto space = ptr->getAddressSpace();
-        require(space == 0 || space == TypedGlobalSpace || space == TypedSharedSpace);
-        return space == TypedSharedSpace ? 32 : 64;
-    }
-    require(type->isIntegerTy());
-    const auto bits = type->getIntegerBitWidth();
-    require(bits == 1 || bits == 32 || bits == 64);
-    return bits;
-}
-
-struct Scalar {
-    unsigned bits;
-    unsigned reg = 0;
-    uint64_t literal = 0;
-    bool immediate = false;
-    bool predicate = false;
-};
-
-Scalar constant(Type* type, uint64_t value)
-{
-    const auto bits = width(type);
-    return {bits, 0, bits == 32 ? uint32_t(value) : value, true};
-}
-
-std::string vreg(unsigned number)
-{
-    return "R" + std::to_string(number);
-}
-
-std::string preg(Scalar scalar)
-{
-    require(scalar.predicate && !scalar.immediate);
-    return "P" + std::to_string(scalar.reg);
-}
-
-std::string word(Scalar scalar, unsigned index = 0)
-{
-    require(!scalar.predicate);
-    if (scalar.immediate) return std::to_string(uint32_t(scalar.literal >> (index * 32)));
-    if (scalar.bits == 32 && index == 1) return "RZ";
-    return vreg(scalar.reg + index);
-}
+using namespace pocl::cuda::typed;
 
 std::string binary_leaf(unsigned opcode, bool immediate)
 {
@@ -107,17 +57,12 @@ class Lowering {
     std::ostringstream out;
     DenseMap<const Value*, Scalar> values;
     unsigned registers = 0;
-    unsigned predicates = 0;
     unsigned shared_bytes = 0;
     std::vector<pocl_typed_kernel_argument> arguments;
 
     Scalar allocate(unsigned bits)
     {
-        if (bits == 1) {
-            require(predicates < 7);
-            return {bits, predicates++, 0, false, true};
-        }
-        const auto words = bits / 32;
+        const auto words = register_words(bits);
         registers = alignTo(registers, words);
         const unsigned base = registers;
         registers += words;
@@ -137,7 +82,7 @@ class Lowering {
 
     void move(Scalar destination, Scalar source, const std::string& guard = {})
     {
-        for (unsigned index = 0; index < destination.bits / 32; ++index) {
+        for (unsigned index = 0; index < register_words(destination.bits); ++index) {
             out << "    " << guard;
             out << (source.immediate ? "mov__v_i" : "mov__v_v");
             out << " dst=" << word(destination, index) << ", src0=" << word(source, index) << '\n';
@@ -173,7 +118,7 @@ class Lowering {
         const bool logical = instruction.isBitwiseLogicOp();
         require(logical || (right.immediate && left.bits == 32));
         const auto destination = allocate(left.bits);
-        for (unsigned index = 0; index < left.bits / 32; ++index) {
+        for (unsigned index = 0; index < register_words(left.bits); ++index) {
             out << "    " << binary_leaf(opcode, right.immediate) << " dst=" << word(destination, index)
                 << ", src0=" << word(left, index) << ", src1=";
             if (opcode == Instruction::Sub)
@@ -198,7 +143,8 @@ class Lowering {
             return instruction.getSrcTy()->getPointerAddressSpace() == TypedGlobalSpace &&
                    instruction.getDestTy()->getPointerAddressSpace() == 0;
         case Instruction::Trunc: return source == 64 && destination == 32;
-        case Instruction::ZExt: return source == 32 && destination == 64;
+        case Instruction::ZExt: return (source == 32 && destination == 64) ||
+                                      (source == 1 && (destination == 32 || destination == 64));
         default: return false;
         }
     }
@@ -209,7 +155,8 @@ class Lowering {
         const auto bits = width(instruction.getType());
         require(supported_cast(instruction, source.bits, bits));
         if (source.immediate) return constant(instruction.getType(), source.literal);
-        if (source.bits >= bits) return {bits, source.reg};
+        if (source.bits >= bits || register_words(source.bits) == register_words(bits))
+            return {bits, source.reg};
         const auto destination = allocate(64);
         move(destination, source);
         return destination;
@@ -246,11 +193,39 @@ class Lowering {
         return destination;
     }
 
-    static bool supported_compare(Scalar left, Scalar right, CmpInst::Predicate condition)
+    void emit_word_compare(Scalar left, Scalar right, std::string_view operation)
     {
-        if (!right.immediate) return false;
-        if (left.bits == 64) return condition == CmpInst::ICMP_SLT && right.literal == 0;
-        return left.bits == 32 && (condition == CmpInst::ICMP_EQ || condition == CmpInst::ICMP_SLT);
+        out << (right.immediate ? "    isetp__p_vip" : "    isetp__p_vvp")
+            << " pout0=P0, src0=" << word(left) << ", src1=" << word(right)
+            << ", pin0=PT, mod.int_cmp_type=" << operation
+            << ", mod.pred_comb=and, mod.is_signed=unsigned\n";
+    }
+
+    void compare_equality(Scalar left, Scalar right, bool equal)
+    {
+        const auto operation = equal ? "eq" : "ne";
+        emit_word_compare(left, right, operation);
+        if (left.bits != 64) return;
+        out << (right.immediate ? "    isetp__p_vip" : "    isetp__p_vvp")
+            << " pout0=P0, src0=" << word(left, 1) << ", src1=" << word(right, 1)
+            << ", pin0=P0, mod.int_cmp_type=" << operation
+            << ", mod.pred_comb=" << (equal ? "and" : "or") << ", mod.is_signed=unsigned\n";
+    }
+
+    void set_predicate(Scalar value)
+    {
+        require(value.bits == 1);
+        out << "    isetp__p_vip pout0=P0, src0=" << (value.immediate ? "RZ" : word(value))
+            << ", src1=" << (value.immediate ? word(value) : "0")
+            << ", pin0=PT, mod.int_cmp_type=ne, mod.pred_comb=and, mod.is_signed=unsigned\n";
+    }
+
+    Scalar predicate_value()
+    {
+        const auto result = allocate(1);
+        out << "    @P0 mov__v_i dst=" << word(result) << ", src0=1\n";
+        out << "    @!P0 mov__v_i dst=" << word(result) << ", src0=0\n";
+        return result;
     }
 
     Scalar compare(const ICmpInst& instruction)
@@ -262,16 +237,17 @@ class Lowering {
             return constant(instruction.getType(),
                             ICmpInst::compare(APInt(left.bits, left.literal),
                                              APInt(right.bits, right.literal), condition));
-        require(supported_compare(left, right, condition));
-        const bool equal = condition == CmpInst::ICMP_EQ;
-        const auto destination = allocate(1);
-        out << "    isetp__p_vip pout0=" << preg(destination)
-            << ", src0=" << word(left, left.bits == 64 ? 1 : 0)
-            << ", src1=" << word(right) << ", pin0=PT, mod.int_cmp_type="
-            << (equal ? "eq" : "lt")
-            << ", mod.pred_comb=and, mod.is_signed="
-            << (equal ? "unsigned" : "signed") << '\n';
-        return destination;
+        require(!left.immediate);
+        if (condition == CmpInst::ICMP_EQ || condition == CmpInst::ICMP_NE) {
+            compare_equality(left, right, condition == CmpInst::ICMP_EQ);
+            return predicate_value();
+        }
+        require(condition == CmpInst::ICMP_SLT && right.immediate &&
+                (left.bits == 32 || (left.bits == 64 && right.literal == 0)));
+        out << "    isetp__p_vip pout0=P0, src0=" << word(left, left.bits == 64 ? 1 : 0)
+            << ", src1=" << word(right)
+            << ", pin0=PT, mod.int_cmp_type=lt, mod.pred_comb=and, mod.is_signed=signed\n";
+        return predicate_value();
     }
 
     Scalar select(const SelectInst& instruction)
@@ -281,8 +257,9 @@ class Lowering {
         const auto no = input(instruction.getFalseValue());
         if (condition.immediate) return condition.literal ? yes : no;
         const auto destination = allocate(width(instruction.getType()));
-        move(destination, yes, "@" + preg(condition) + " ");
-        move(destination, no, "@!" + preg(condition) + " ");
+        set_predicate(condition);
+        move(destination, yes, "@P0 ");
+        move(destination, no, "@!P0 ");
         return destination;
     }
 
@@ -294,6 +271,7 @@ class Lowering {
         const unsigned space = instruction.getPointerAddressSpace();
         require(space == TypedSharedSpace || space == TypedGlobalSpace);
         require(instruction.getAlign().value() >= value.bits / 8);
+        require(value.bits == 32 || value.bits == 64);
         const bool local = space == TypedSharedSpace;
         out << (local ? "    sts___vvi" : "    stg___vvi");
         out << " src0=" << word(address) << ", src1=" << word(value)
@@ -359,8 +337,8 @@ class Lowering {
                 isa<ReturnInst>(merge->getTerminator()) &&
                 taken.getSinglePredecessor() == head.getParent() &&
                 other.getSinglePredecessor() == head.getParent());
-        out << "    mset___x_p dst=UR0, src0=" << preg(input(head.getCondition()))
-            << ", mod.mask_op=and\n";
+        set_predicate(input(head.getCondition()));
+        out << "    mset___x_p dst=UR0, src0=P0, mod.mask_op=and\n";
         out << "    mbz__i target=other_arm\n";
         emit_arm(taken, *merge);
         out << "other_arm:\n";
