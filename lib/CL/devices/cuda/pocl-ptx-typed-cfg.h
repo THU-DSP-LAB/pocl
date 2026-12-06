@@ -4,6 +4,7 @@
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/DenseSet.h>
 
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -11,6 +12,7 @@ namespace llvm {
 class BasicBlock;
 class Function;
 class Instruction;
+class Module;
 }
 
 namespace pocl::cuda::typed {
@@ -23,6 +25,7 @@ struct ControlFlow {
     bool cyclic = false;
 };
 
+std::unique_ptr<llvm::Module> normalizeTypedControl(const llvm::Module& module);
 std::optional<ControlFlow> planControlFlow(const llvm::Function& function);
 
 } // namespace pocl::cuda::typed

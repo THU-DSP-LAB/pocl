@@ -11,7 +11,12 @@ namespace pocl::cuda::typed {
 
 class ScalarEmitter {
     unsigned registers = 0;
-    void emit_left_shift(Scalar destination, Scalar source, unsigned amount);
+    struct FunnelShift {
+        Scalar value;
+        Scalar amount;
+        unsigned opcode;
+    };
+    void emit_funnel_shift(Scalar result, FunnelShift request);
     struct Comparison {
         std::string_view operation;
         std::string_view combination = "and";
@@ -27,8 +32,12 @@ protected:
     void move(Scalar destination, Scalar source, const std::string& guard = {});
     Scalar in_register(Scalar source);
     Scalar shift_left(Scalar source, unsigned amount);
+    Scalar shift(unsigned opcode, Scalar source, Scalar amount);
     Scalar add(Scalar left, Scalar right);
+    Scalar subtract(Scalar left, Scalar right);
     Scalar multiply(Scalar left, Scalar right);
+    Scalar fused_double(Scalar left, Scalar right, Scalar addend);
+    Scalar count_bits(Scalar source);
     Scalar special_register(unsigned intrinsic);
     Scalar extend_signed_word(Scalar input);
     void compare_unsigned_less(Scalar left, Scalar right);

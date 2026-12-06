@@ -1,5 +1,6 @@
 #include "pocl-ptx-typed-atomic-contract.h"
 #include "pocl-ptx-scoped-atomics.h"
+#include "pocl-ptx-scoped-rmw.h"
 #include "pocl-ptx-typed-fence-ir.h"
 
 #include <llvm/ADT/SmallVector.h>
@@ -36,8 +37,7 @@ struct AtomicInstruction {
 std::optional<AtomicInstruction> classify(const Instruction& instruction)
 {
     if (const auto* op = dyn_cast<AtomicRMWInst>(&instruction)) {
-        if (op->getOperation() != AtomicRMWInst::Xchg &&
-            op->getOperation() != AtomicRMWInst::Add) return std::nullopt;
+        if (!findScopedRmw(op->getOperation())) return std::nullopt;
         return AtomicInstruction{op->getPointerOperand(), op->getType(), op->getAlign(),
             op->getOrdering(), op->getSyncScopeID(), true, true};
     }

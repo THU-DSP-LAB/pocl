@@ -21,9 +21,38 @@ entry:
 }
 
 
-define void @_Z22_cl_work_group_barrierj12memory_scope(i32, i32) noduplicate {
+; The CTA rendezvous orders its participants' shared and global accesses.
+; A wider explicit scope only applies to CLK_GLOBAL_MEM_FENCE (2).
+define internal void @cuda_barrier_global_fence(i32 %flags, i32 %scope) alwaysinline {
 entry:
+  %global_flag = and i32 %flags, 2
+  %global = icmp ne i32 %global_flag, 0
+  %device = icmp eq i32 %scope, 2
+  %device_fence = and i1 %global, %device
+  br i1 %device_fence, label %device_scope, label %check_system
+
+device_scope:
+  call void @_Z26_cl_atomic_work_item_fencej12memory_order12memory_scope(i32 2, i32 4, i32 2)
+  ret void
+
+check_system:
+  %system = icmp eq i32 %scope, 3
+  %system_fence = and i1 %global, %system
+  br i1 %system_fence, label %system_scope, label %exit
+
+system_scope:
+  call void @_Z26_cl_atomic_work_item_fencej12memory_order12memory_scope(i32 2, i32 4, i32 3)
+  br label %exit
+
+exit:
+  ret void
+}
+
+define void @_Z22_cl_work_group_barrierj12memory_scope(i32 %flags, i32 %scope) noduplicate {
+entry:
+  call void @cuda_barrier_global_fence(i32 %flags, i32 %scope)
   call void @llvm.nvvm.barrier0()
+  call void @cuda_barrier_global_fence(i32 %flags, i32 %scope)
   ret void
 }
 

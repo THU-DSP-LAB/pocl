@@ -2,6 +2,7 @@
 
 #include <llvm/Support/Alignment.h>
 #include <llvm/IR/IntrinsicsNVPTX.h>
+#include <llvm/IR/Instructions.h>
 
 namespace pocl::cuda::typed {
 
@@ -32,30 +33,69 @@ Scalar ScalarEmitter::in_register(Scalar source)
     return reg;
 }
 
-void ScalarEmitter::emit_left_shift(Scalar destination, Scalar source, unsigned amount)
+namespace {
+
+llvm::APInt shift_constant(llvm::APInt value, unsigned amount, unsigned opcode)
 {
-    for (unsigned index = 0; index < register_words(destination.bits); ++index) {
-        out << "    shf__v_vvi dst=" << word(destination, index) << ", src0=" << word(source)
-            << ", src1=" << word(source, 1) << ", src2=" << amount
-            << ", mod.shf_dir=l, mod.bound_mode=wrap, mod.shf_fmt=u" << destination.bits
-            << ", mod.shf_window=" << (index == 0 ? "lo" : "hi") << '\n';
+    switch (opcode) {
+    case llvm::Instruction::Shl: return value.shl(amount);
+    case llvm::Instruction::AShr: return value.ashr(amount);
+    default: return value.lshr(amount);
     }
 }
 
+struct FunnelWords {
+    std::string low;
+    std::string high;
+    bool high_window = false;
+};
+
+FunnelWords shift_words(Scalar value, bool left)
+{
+    // A narrow right shift uses the high half so arithmetic sign fill comes
+    // from the actual 32-bit operand rather than the zero-extended low half.
+    if (value.bits == 32 && !left) return {"RZ", word(value), true};
+    return {word(value), word(value, 1)};
+}
+
+} // namespace
+
 Scalar ScalarEmitter::shift_left(Scalar source, unsigned amount)
 {
-    require(amount < source.bits && source.bits > 1);
-    if (amount == 0) return source;
-    if (source.immediate)
-        return {source.bits, 0, llvm::APInt(source.bits, source.literal).shl(amount).getZExtValue(), true};
-    const auto destination = allocate(source.bits);
-    if (amount < 32) {
-        emit_left_shift(destination, source, amount);
-        return destination;
+    return shift(llvm::Instruction::Shl, source, {source.bits, 0, amount, true});
+}
+
+Scalar ScalarEmitter::shift(unsigned opcode, Scalar source, Scalar amount)
+{
+    require(source.bits == amount.bits && (source.bits == 32 || source.bits == 64));
+    if (amount.immediate) {
+        require(amount.literal < source.bits);
+        if (amount.literal == 0) return source;
+        if (source.immediate) {
+            const auto bits = shift_constant(llvm::APInt(source.bits, source.literal), amount.literal, opcode);
+            return {source.bits, 0, bits.getZExtValue(), true};
+        }
     }
-    move(Scalar{32, destination.reg}, Scalar{32, 0, 0, true});
-    emit_left_shift(Scalar{32, destination.reg + 1}, Scalar{32, source.reg}, amount - 32);
-    return destination;
+    const auto result = allocate(source.bits);
+    emit_funnel_shift(result, {in_register(source), amount, opcode});
+    return result;
+}
+
+void ScalarEmitter::emit_funnel_shift(Scalar result, FunnelShift request)
+{
+    const auto& value = request.value;
+    const bool small = request.amount.immediate && request.amount.literal < 32;
+    const auto shift = small ? request.amount : in_register(request.amount);
+    const bool left = request.opcode == llvm::Instruction::Shl;
+    const auto source = shift_words(value, left);
+    const auto sign = request.opcode == llvm::Instruction::AShr ? "s" : "u";
+    const auto leaf = small ? "    shf__v_vvi" : "    shf__v_vvv";
+    for (unsigned index = 0; index < register_words(value.bits); ++index) {
+        out << leaf << " dst=" << word(result, index) << ", src0=" << source.low << ", src1=" << source.high
+            << ", src2=" << word(shift) << ", mod.shf_dir=" << (left ? "l" : "r")
+            << ", mod.bound_mode=wrap, mod.shf_fmt=" << sign << value.bits
+            << ", mod.shf_window=" << (source.high_window || index == 1 ? "hi" : "lo") << '\n';
+    }
 }
 
 Scalar ScalarEmitter::add(Scalar left, Scalar right)
@@ -73,6 +113,23 @@ Scalar ScalarEmitter::add(Scalar left, Scalar right)
         emit_word_compare(result, left, {"lt"});
         out << "    @P0 iadd3__v_viv dst=" << word(result, 1) << ", src0=" << word(result, 1)
             << ", src1=1, src2=RZ\n";
+    }
+    return result;
+}
+
+Scalar ScalarEmitter::subtract(Scalar left, Scalar right)
+{
+    require(left.bits == right.bits && (left.bits == 32 || left.bits == 64));
+    if (right.immediate) return add(left, {right.bits, 0, 0 - right.literal, true});
+    const auto first = in_register(left);
+    const auto result = allocate(left.bits);
+    for (unsigned index = 0; index < register_words(left.bits); ++index)
+        out << "    iadd3__v_vvv dst=" << word(result, index) << ", src0=" << word(first, index)
+            << ", src1=" << word(right, index) << ", omod.src1.src_int_modi=neg, src2=RZ\n";
+    if (left.bits == 64) {
+        emit_word_compare(first, right, {"lt"});
+        out << "    @P0 iadd3__v_viv dst=" << word(result, 1) << ", src0=" << word(result, 1)
+            << ", src1=4294967295, src2=RZ\n";
     }
     return result;
 }
@@ -96,6 +153,34 @@ Scalar ScalarEmitter::multiply(Scalar left, Scalar right)
         << ", src1=" << word(second) << ", src2=" << word(result, 1) << ", mod.is_signed=unsigned\n";
     out << "    imad__v_vvv dst=" << word(result, 1) << ", src0=" << word(first)
         << ", src1=" << word(second, 1) << ", src2=" << word(result, 1) << ", mod.is_signed=unsigned\n";
+    return result;
+}
+
+Scalar ScalarEmitter::fused_double(Scalar left, Scalar right, Scalar addend)
+{
+    const auto result = allocate(64);
+    const auto first = in_register(left);
+    const auto second = in_register(right);
+    const auto third = in_register(addend);
+    out << "    dfma__v_vvv dst=" << word(result) << ", src0=" << word(first)
+        << ", src1=" << word(second) << ", src2=" << word(third) << ", mod.rnd_mode_fp=rne\n";
+    return result;
+}
+
+Scalar ScalarEmitter::count_bits(Scalar source)
+{
+    if (source.bits == 1) return source;
+    if (source.immediate)
+        return {source.bits, 0, llvm::APInt(source.bits, source.literal).popcount(), true};
+
+    const auto result = allocate(source.bits);
+    for (unsigned index = 0; index < register_words(source.bits); ++index)
+        out << "    popc__v_v dst=" << word(result, index) << ", src0=" << word(source, index) << '\n';
+    if (source.bits == 64) {
+        out << "    iadd3__v_vvv dst=" << word(result) << ", src0=" << word(result)
+            << ", src1=" << word(result, 1) << ", src2=RZ\n";
+        out << "    mov__v_i dst=" << word(result, 1) << ", src0=0\n";
+    }
     return result;
 }
 

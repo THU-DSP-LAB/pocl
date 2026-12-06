@@ -1,8 +1,9 @@
 #include "pocl-ptx-typed-cfg.h"
+#include "pocl-ptx-typed-atomic-contract.h"
 
 #include <llvm/ADT/PostOrderIterator.h>
 #include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/SCCIterator.h>
+#include <llvm/Analysis/LoopInfo.h>
 #include <llvm/Analysis/PostDominators.h>
 #include <llvm/IR/CFG.h>
 #include <llvm/IR/Function.h>
@@ -10,6 +11,10 @@
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/IntrinsicsNVPTX.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/IR/Module.h>
+#include <llvm/Passes/PassBuilder.h>
+#include <llvm/Transforms/Utils/Cloning.h>
+#include <llvm/Transforms/Utils/LowerSwitch.h>
 
 namespace pocl::cuda::typed {
 namespace {
@@ -25,6 +30,8 @@ bool backward_edge(const llvm::BasicBlock& block, const ControlFlow& flow)
 bool work_group_barrier(const llvm::Instruction& instruction)
 {
     const auto* call = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
+    // NVVM IR requires all CTA threads to reach the same barrier0 operation.
+    // The dispatcher waits for the warp's full entry mask at that exact block.
     return call && call->getIntrinsicID() == llvm::Intrinsic::nvvm_barrier0;
 }
 
@@ -42,37 +49,6 @@ std::optional<llvm::DenseSet<const llvm::BasicBlock*>> find_collectives(const Co
         barriers.insert(block);
     }
     return barriers;
-}
-
-bool in_source_loop(const llvm::Function& function,
-                    const llvm::DenseSet<const llvm::BasicBlock*>& barriers)
-{
-    for (auto group = llvm::scc_begin(&function); !group.isAtEnd(); ++group)
-        if (group.hasCycle() && llvm::any_of(*group, [&](const auto* block) {
-                return barriers.contains(block);
-            }))
-            return true;
-    return false;
-}
-
-bool ordered_collectives(const llvm::Function& function, const ControlFlow& flow)
-{
-    if (flow.collective.empty()) return true;
-    if (in_source_loop(function, flow.collective)) return false;
-
-    auto& ir = const_cast<llvm::Function&>(function); // Analyses read the existing function.
-    const llvm::DominatorTree dominators(ir);
-    const llvm::PostDominatorTree postdom(ir);
-    const llvm::BasicBlock* prior = &function.getEntryBlock();
-    for (const auto* block : flow.order) {
-        if (!flow.collective.contains(block)) continue;
-        // Each site is mandatory, there is no re-entry, and every active
-        // work-item encounters the sites in this same order.
-        if (!postdom.dominates(block, &function.getEntryBlock()) || !dominators.dominates(prior, block))
-            return false;
-        prior = block;
-    }
-    return true;
 }
 
 bool observable(const llvm::Instruction& instruction)
@@ -99,7 +75,45 @@ llvm::DenseSet<const llvm::Instruction*> dependencies(const ControlFlow& flow)
     return seen;
 }
 
+template<class Function>
+auto interior_barriers(Function& function)
+{
+    using Site = decltype(&*function.begin()->begin());
+    llvm::SmallVector<Site> sites;
+    for (auto& block : function) {
+        auto tail = llvm::make_range(std::next(block.getFirstNonPHI()->getIterator()), block.end());
+        for (auto& instruction : tail)
+            if (work_group_barrier(instruction)) sites.push_back(&instruction);
+    }
+    return sites;
+}
+
+bool needs_collective_control(const llvm::Function& function)
+{
+    if (function.getCallingConv() != llvm::CallingConv::SPIR_KERNEL) return false;
+    const bool has_switch = llvm::any_of(function, [](const auto& block) {
+        return llvm::isa<llvm::SwitchInst>(block.getTerminator());
+    });
+    return (has_switch || !interior_barriers(function).empty())
+           && pocl::cuda::needsTypedMemoryOrder(function);
+}
+
 } // namespace
+
+std::unique_ptr<llvm::Module> normalizeTypedControl(const llvm::Module& module)
+{
+    if (!llvm::any_of(module, needs_collective_control)) return {};
+    auto owned = llvm::CloneModule(module);
+    llvm::FunctionAnalysisManager analyses;
+    llvm::PassBuilder{}.registerFunctionAnalyses(analyses);
+    for (auto& function : *owned) {
+        if (!needs_collective_control(function)) continue;
+        llvm::LowerSwitchPass{}.run(function, analyses);
+        for (auto* site : interior_barriers(function))
+            site->getParent()->splitBasicBlock(site);
+    }
+    return owned;
+}
 
 std::optional<ControlFlow> planControlFlow(const llvm::Function& function)
 {
@@ -118,7 +132,6 @@ std::optional<ControlFlow> planControlFlow(const llvm::Function& function)
     auto collectives = find_collectives(flow);
     if (!collectives) return std::nullopt;
     flow.collective = std::move(*collectives);
-    if (!ordered_collectives(function, flow)) return std::nullopt;
     flow.live = dependencies(flow);
     return flow;
 }

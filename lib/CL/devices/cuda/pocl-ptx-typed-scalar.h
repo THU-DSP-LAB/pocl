@@ -29,6 +29,8 @@ inline unsigned width(Type* type)
         require(space == 0 || space == TypedGlobalSpace || space == TypedSharedSpace);
         return space == TypedSharedSpace ? 32 : 64;
     }
+    if (type->isFloatTy()) return 32;
+    if (type->isDoubleTy()) return 64;
     require(type->isIntegerTy());
     const auto bits = type->getIntegerBitWidth();
     require(bits == 1 || bits == 32 || bits == 64);

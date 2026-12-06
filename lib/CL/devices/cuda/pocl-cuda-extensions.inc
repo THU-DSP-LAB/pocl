@@ -6,6 +6,7 @@
 #include <dlfcn.h>
 #include "pocl_image_util.h"
 #include "pocl-cuda-image-formats.inc"
+#include "pocl-cuda-typed-abi.h"
 /* Private profile probe exported by the GPIDL shim. */
 extern CUresult cuGPIDLDeviceIsSm89Sbt (int *enabled, CUdevice device)
     __attribute__ ((weak));
@@ -206,6 +207,24 @@ pocl_cuda_validate_recorded_kernel (cl_kernel kernel, unsigned device_i)
   return CL_SUCCESS;
 }
 
+static bool
+pocl_cuda_has_work_group_int64_atomics (const struct _cl_device_id *device)
+{
+#ifdef __linux__
+  const pocl_cuda_device_data_t *data = device->data;
+  /* The live queries bind the SBT toolchain and typed ELF consumer.
+     This profile exposes device memory atomics without shared host SVM. */
+  return data && device->compiler_available && device->svm_caps == 0
+         && data->typed_kernel_profile == POCL_TYPED_KERNEL_V2
+         && data->registered_host_atomics == CUDA_OPENCL_SVM_ATOMICS_V1
+         && device->kernellib_name
+         && strcmp (device->kernellib_name, GPIDL_CUDA_GENERIC_KERNEL_LIBRARY) == 0;
+#else
+  (void) device;
+  return false;
+#endif
+}
+
 static char *
 pocl_cuda_join_optional_extensions (const struct _cl_device_id *device)
 {
@@ -221,6 +240,8 @@ pocl_cuda_join_optional_extensions (const struct _cl_device_id *device)
     device->cmdbuf_khr_1_0 ? " " CL_KHR_COMMAND_BUFFER_EXTENSION_NAME : "",
     device->cmdbuf_mutable_dispatch_capabilities
         ? " " CL_KHR_COMMAND_BUFFER_MUTABLE_DISPATCH_EXTENSION_NAME : "",
+    pocl_cuda_has_work_group_int64_atomics (device)
+        ? " cl_khr_int64_base_atomics cl_khr_int64_extended_atomics" : "",
   };
   return pocl_strcatdup_v (
       sizeof (extensions) / sizeof (extensions[0]), extensions);

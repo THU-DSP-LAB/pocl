@@ -8,6 +8,7 @@
 #include "pocl-ptx-typed-atomic-contract.h"
 #include "pocl-ptx-typed-scalar.h"
 #include "pocl-ptx-typed-symbols.h"
+#include "pocl-ptx-scoped-rmw.h"
 #include <CL/cl.h>
 
 #include <llvm/ADT/DenseMap.h>
@@ -32,28 +33,12 @@ using namespace pocl::cuda::typed;
 using pocl::cuda::TypedGlobalSpace;
 using pocl::cuda::TypedSharedSpace;
 
-std::string binary_leaf(unsigned opcode, bool immediate)
-{
-    switch (opcode) {
-    case Instruction::Xor:
-    case Instruction::Or:
-    case Instruction::And:
-        return immediate ? "lop3__v_vivi" : "lop3__v_vvvi";
-    case Instruction::Sub:
-        return "iadd3__v_viv";
-    default:
-        throw UnsupportedShape{};
-    }
-}
-
 uint64_t evaluate_binary(unsigned opcode, uint64_t left, uint64_t right)
 {
     switch (opcode) {
     case Instruction::Xor: return left ^ right;
     case Instruction::Or: return left | right;
     case Instruction::And: return left & right;
-    case Instruction::Add: return left + right;
-    case Instruction::Sub: return left - right;
     default: throw UnsupportedShape{};
     }
 }
@@ -80,6 +65,8 @@ class Lowering : private ControlEmitter {
     {
         if (auto* number = dyn_cast<ConstantInt>(value))
             return constant(value->getType(), number->getZExtValue());
+        if (auto* number = dyn_cast<ConstantFP>(value))
+            return constant(value->getType(), number->getValueAPF().bitcastToAPInt().getZExtValue());
         if (isa<ConstantPointerNull>(value)) return constant(value->getType(), 0);
         if (auto* expression = dyn_cast<ConstantExpr>(value); expression && preservingGlobalConstant(*expression))
             return input(expression->getOperand(0));
@@ -101,32 +88,39 @@ class Lowering : private ControlEmitter {
 
     Scalar emit_basic_binary(unsigned opcode, Scalar left, Scalar right)
     {
-        require(!left.immediate);
-        const auto logical = Instruction::isBitwiseLogicOp(opcode);
-        require(logical || (right.immediate && left.bits == 32));
-        const auto operand = opcode == Instruction::Sub
-            ? Scalar{32, 0, uint32_t(-right.literal), true} : right;
+        require(Instruction::isBitwiseLogicOp(opcode));
+        if (left.immediate) return emit_basic_binary(opcode, right, left);
+        const auto* leaf = right.immediate ? "lop3__v_vivi" : "lop3__v_vvvi";
+        const auto lut = bit_lut(opcode);
         const auto destination = allocate(left.bits);
         for (unsigned index = 0; index < register_words(left.bits); ++index) {
-            out << "    " << binary_leaf(opcode, operand.immediate) << " dst=" << word(destination, index)
-                << ", src0=" << word(left, index) << ", src1=" << word(operand, index) << ", src2=RZ";
-            if (logical) out << ", imm8=" << bit_lut(opcode);
-            out << '\n';
+            out << "    " << leaf << " dst=" << word(destination, index)
+                << ", src0=" << word(left, index) << ", src1=" << word(right, index)
+                << ", src2=RZ, imm8=" << lut << '\n';
         }
         return destination;
     }
 
-    Scalar binary(const BinaryOperator& instruction)
+    Scalar floating_sign_flip(const UnaryOperator& instruction)
     {
+        require(instruction.getOpcode() == Instruction::FNeg);
+        const auto value = input(instruction.getOperand(0));
+        const auto sign = uint64_t{1} << (value.bits - 1);
+        if (value.immediate) return constant(instruction.getType(), value.literal ^ sign);
+        return emit_basic_binary(Instruction::Xor, value, {value.bits, 0, sign, true});
+    }
+
+    Scalar binary(const Instruction& instruction)
+    {
+        if (const auto* unary = dyn_cast<UnaryOperator>(&instruction))
+            return floating_sign_flip(*unary);
         const auto left = input(instruction.getOperand(0));
         const auto right = input(instruction.getOperand(1));
         const auto opcode = instruction.getOpcode();
         if (opcode == Instruction::Add && left.bits > 1) return add(left, right);
+        if (opcode == Instruction::Sub) return subtract(left, right);
         if (opcode == Instruction::Mul) return multiply(left, right);
-        if (opcode == Instruction::Shl) {
-            require(right.immediate && right.literal < left.bits);
-            return shift_left(left, right.literal);
-        }
+        if (Instruction::isShift(opcode)) return shift(opcode, left, right);
         if (left.immediate && right.immediate)
             return constant(instruction.getType(), evaluate_binary(opcode, left.literal, right.literal));
         return emit_basic_binary(opcode, left, right);
@@ -189,6 +183,11 @@ class Lowering : private ControlEmitter {
 
     Scalar intrinsic(const IntrinsicInst& op)
     {
+        if (op.getIntrinsicID() == Intrinsic::ctpop)
+            return count_bits(input(op.getArgOperand(0)));
+        if (op.getIntrinsicID() == Intrinsic::fma && op.getType()->isDoubleTy())
+            return fused_double(input(op.getArgOperand(0)), input(op.getArgOperand(1)),
+                                input(op.getArgOperand(2)));
         return special_register(op.getIntrinsicID());
     }
 
@@ -270,9 +269,13 @@ class Lowering : private ControlEmitter {
         const auto access = pocl::cuda::analyzeTypedAtomic(instruction);
         require(access.has_value());
         const auto address = in_register(input(instruction.getPointerOperand()));
-        const auto operand = in_register(input(instruction.getValOperand()));
+        const auto* operation = pocl::cuda::findScopedRmw(instruction.getOperation());
+        require(operation);
+        const auto input_operand = input(instruction.getValOperand());
+        const auto operand = in_register(operation->Operation == AtomicRMWInst::Sub
+            ? multiply(input_operand, {access->bits, 0, UINT64_MAX, true}) : input_operand);
         const auto destination = allocate(access->bits);
-        const auto opcode = instruction.getOperation() == AtomicRMWInst::Xchg ? "exch" : "add";
+        const std::string_view opcode{operation->GpidlOpcode.data(), operation->GpidlOpcode.size()};
         out << encodeFence(*access, access->before)
             << encodeRmw(*access, {address, operand, destination}, opcode)
             << encodeFence(*access, access->after);
@@ -384,27 +387,31 @@ class Lowering : private ControlEmitter {
             throw UnsupportedShape{};
     }
 
+    std::optional<Scalar> lower_register_result(const Instruction& instruction)
+    {
+        if (isa<BinaryOperator, UnaryOperator>(instruction)) return binary(instruction);
+        if (const auto* op = dyn_cast<CastInst>(&instruction)) return cast(*op);
+        if (const auto* op = dyn_cast<ICmpInst>(&instruction)) return compare(*op);
+        if (const auto* op = dyn_cast<SelectInst>(&instruction)) return select(*op);
+        if (const auto* op = dyn_cast<ExtractValueInst>(&instruction)) return extract(*op);
+        if (const auto* op = dyn_cast<GetElementPtrInst>(&instruction)) return pointer_offset(*op);
+        return std::nullopt;
+    }
+
     void lower(const Instruction& instruction) override
     {
-        if (auto* op = dyn_cast<BinaryOperator>(&instruction))
-            values.try_emplace(op, binary(*op));
-        else if (auto* op = dyn_cast<CastInst>(&instruction))
-            values.try_emplace(op, cast(*op));
-        else if (auto* op = dyn_cast<ICmpInst>(&instruction))
-            values.try_emplace(op, compare(*op));
-        else if (auto* op = dyn_cast<SelectInst>(&instruction))
-            values.try_emplace(op, select(*op));
-        else if (auto* op = dyn_cast<ExtractValueInst>(&instruction))
-            values.try_emplace(op, extract(*op));
-        else if (auto* op = dyn_cast<GetElementPtrInst>(&instruction))
-            values.try_emplace(op, pointer_offset(*op));
-        else if (auto* op = dyn_cast<IntrinsicInst>(&instruction)) {
+        if (const auto result = lower_register_result(instruction)) {
+            values.try_emplace(&instruction, *result);
+            return;
+        }
+        if (const auto* op = dyn_cast<IntrinsicInst>(&instruction)) {
             if (op->getIntrinsicID() == Intrinsic::nvvm_barrier0)
                 out << "    bar_sync___i src0=0\n";
             else
                 values.try_emplace(op, intrinsic(*op));
+            return;
         }
-        else if (!isa<PHINode>(instruction))
+        if (!isa<PHINode>(instruction))
             lower_memory(instruction);
     }
 
@@ -472,7 +479,8 @@ pocl::cuda::TypedKernels select_target_kernels(const llvm::Module& module, uint3
 pocl::cuda::TypedLoweringResult pocl::cuda::lowerTypedKernels(const llvm::Module& module, uint32_t profile)
 {
     try {
-        return {CL_SUCCESS, select_target_kernels(module, profile)};
+        const auto normalized = typed::normalizeTypedControl(module);
+        return {CL_SUCCESS, select_target_kernels(normalized ? *normalized : module, profile)};
     } catch (const std::bad_alloc&) {
         return {CL_OUT_OF_HOST_MEMORY, {}};
     }
