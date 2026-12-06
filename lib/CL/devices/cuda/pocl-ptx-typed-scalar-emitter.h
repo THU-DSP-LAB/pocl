@@ -20,6 +20,7 @@ protected:
     void move(Scalar destination, Scalar source, const std::string& guard = {});
     Scalar in_register(Scalar source);
     Scalar shift_left(Scalar source, unsigned amount);
+    Scalar add(Scalar left, Scalar right);
     void set_predicate(Scalar value);
     Scalar predicate_value();
     void compare_equality(Scalar left, Scalar right, bool equal);

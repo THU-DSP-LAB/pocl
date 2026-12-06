@@ -1,6 +1,7 @@
 #include "pocl-ptx-typed-cfg.h"
 
 #include <llvm/ADT/PostOrderIterator.h>
+#include <llvm/ADT/STLExtras.h>
 #include <llvm/IR/CFG.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Instructions.h>
@@ -8,14 +9,12 @@
 namespace pocl::cuda::typed {
 namespace {
 
-bool forward_block(const llvm::BasicBlock& block, const ControlFlow& flow)
+bool backward_edge(const llvm::BasicBlock& block, const ControlFlow& flow)
 {
-    const auto* last = block.getTerminator();
-    if (!llvm::isa<llvm::ReturnInst, llvm::BranchInst>(last)) return false;
     const unsigned current = flow.index.lookup(&block);
-    for (const auto* successor : llvm::successors(&block))
-        if (flow.index.lookup(successor) <= current) return false;
-    return true;
+    return llvm::any_of(llvm::successors(&block), [&](const auto* successor) {
+        return flow.index.lookup(successor) <= current;
+    });
 }
 
 bool observable(const llvm::Instruction& instruction)
@@ -44,7 +43,7 @@ llvm::DenseSet<const llvm::Instruction*> dependencies(const ControlFlow& flow)
 
 } // namespace
 
-std::optional<ControlFlow> planForwardControlFlow(const llvm::Function& function)
+std::optional<ControlFlow> planControlFlow(const llvm::Function& function)
 {
     const llvm::ReversePostOrderTraversal<const llvm::Function*> reachable(&function);
     ControlFlow flow;
@@ -53,8 +52,11 @@ std::optional<ControlFlow> planForwardControlFlow(const llvm::Function& function
         flow.index.insert({block, index});
         flow.order.push_back(block);
     }
-    for (const auto* block : flow.order)
-        if (!forward_block(*block, flow)) return std::nullopt;
+    for (const auto* block : flow.order) {
+        if (!llvm::isa<llvm::ReturnInst, llvm::BranchInst>(block->getTerminator()))
+            return std::nullopt;
+        flow.cyclic |= backward_edge(*block, flow);
+    }
     flow.live = dependencies(flow);
     return flow;
 }

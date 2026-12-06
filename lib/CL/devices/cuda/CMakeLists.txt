@@ -39,6 +39,8 @@ set(CUDA_PTX_SOURCES
   pocl-ptx-scoped-atomics.cc
   pocl-ptx-typed-atomic-contract.cc
   pocl-ptx-typed-cfg.cc
+  pocl-ptx-typed-control-emitter.cc
+  pocl-ptx-typed-fence-ir.cc
   pocl-ptx-typed-memory.cc
   pocl-ptx-typed-scalar-emitter.cc
   pocl-ptx-typed-kernel.cc
@@ -91,6 +93,8 @@ set_source_files_properties(${CUDA_PTX_SOURCES}
 set_property(SOURCE
   pocl-ptx-typed-atomic-contract.cc
   pocl-ptx-typed-cfg.cc
+  pocl-ptx-typed-control-emitter.cc
+  pocl-ptx-typed-fence-ir.cc
   pocl-ptx-typed-kernel.cc
   pocl-ptx-typed-memory.cc
   pocl-ptx-typed-scalar-emitter.cc

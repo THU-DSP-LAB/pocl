@@ -57,6 +57,25 @@ Scalar ScalarEmitter::shift_left(Scalar source, unsigned amount)
     return destination;
 }
 
+Scalar ScalarEmitter::add(Scalar left, Scalar right)
+{
+    require(left.bits == right.bits && (left.bits == 32 || left.bits == 64));
+    if (left.immediate && right.immediate)
+        return {left.bits, 0, llvm::APInt(left.bits, left.literal + right.literal).getZExtValue(), true};
+    if (left.immediate) return add(right, left);
+    const auto result = allocate(left.bits);
+    const auto leaf = right.immediate ? "iadd3__v_viv" : "iadd3__v_vvv";
+    for (unsigned index = 0; index < register_words(left.bits); ++index)
+        out << "    " << leaf << " dst=" << word(result, index) << ", src0=" << word(left, index)
+            << ", src1=" << word(right, index) << ", src2=RZ\n";
+    if (left.bits == 64) {
+        emit_word_compare(result, left, "lt");
+        out << "    @P0 iadd3__v_viv dst=" << word(result, 1) << ", src0=" << word(result, 1)
+            << ", src1=1, src2=RZ\n";
+    }
+    return result;
+}
+
 void ScalarEmitter::emit_word_compare(Scalar left, Scalar right, std::string_view operation)
 {
     out << (right.immediate ? "    isetp__p_vip" : "    isetp__p_vvp")

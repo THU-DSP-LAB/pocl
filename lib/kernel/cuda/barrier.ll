@@ -46,7 +46,7 @@ entry:
   ret void
 }
 
-define void @_Z26_cl_atomic_work_item_fencej12memory_order12memory_scope(i32 %flags, i32 %order, i32 %scope) noduplicate {
+define void @_Z26_cl_atomic_work_item_fencej12memory_order12memory_scope(i32 %flags, i32 %order, i32 %scope) noinline noduplicate "pocl.gpidl.opencl_work_item_fence" {
 entry:
   ; OpenCL memory_order_relaxed is Clang's __ATOMIC_RELAXED (0).
   %is_relaxed = icmp eq i32 %order, 0

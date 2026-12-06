@@ -6,6 +6,7 @@
 #include "pocl-ptx-gen-internal.h"
 #include "pocl-ptx-gen.h"
 #include "pocl-ptx-typed-kernel.h"
+#include "pocl-ptx-typed-fence-ir.h"
 #include "pocl-ptx-scoped-atomics.h"
 #include "pocl-cuda-printf-buffer.h"
 #include "pocl-ptx-printf.h"
@@ -199,6 +200,36 @@ bool isGpidlGeneric(const _cl_device_id &Device) {
   return std::strcmp(Device.kernellib_name, GPIDL_CUDA_GENERIC_KERNEL_LIBRARY) == 0;
 }
 
+struct OwnedIrRequest {
+  uint32_t Profile;
+  pocl_lock_t *Lock;
+  bool GpidlGeneric;
+};
+
+std::optional<PreparedPtxModule>
+prepareOwnedGpidlCodegen(const llvm::Module &Original,
+                        const PtxTransformOptions &TransformOptions,
+                        OwnedIrRequest Request) {
+  // The canonical program IR remains available for binary serialization
+  // and later resource queries. Only this PTX cache miss owns a work copy.
+  auto Work = llvm::CloneModule(Original);
+  if (Request.Profile == POCL_TYPED_KERNEL_V1)
+    Work = pocl::cuda::materializeTypedWorkItemFences(std::move(Work));
+  auto Alignments = preparePtxModule(Work.get(), TransformOptions);
+  if (!Alignments)
+    return std::nullopt;
+  auto Lowered = Request.GpidlGeneric
+    ? lowerOwnedGpidlMemory(std::move(Work), Request.Profile)
+    : LoweredGpidlModule{std::move(Work), {}, CL_SUCCESS};
+  if (!Lowered.IR)
+    return PreparedPtxModule{ScopedPtxModule(nullptr, {Request.Lock}),
+                            nullptr, {}, {}, Lowered.Status};
+  auto Restored = pocl::cuda::restorePtxWorkItemFences(std::move(Lowered.IR));
+  auto *IR = Restored.release();
+  return PreparedPtxModule{ScopedPtxModule(IR, {Request.Lock}), IR,
+                           std::move(Alignments), std::move(Lowered.TypedKernels)};
+}
+
 std::optional<PreparedPtxModule>
 prepareForCodegen(const pocl_ptx_gen_options_t &Options, PtxContext Context) {
   PoclCompilerMutexGuard Guard(&Context.Context->Lock);
@@ -210,21 +241,10 @@ prepareForCodegen(const pocl_ptx_gen_options_t &Options, PtxContext Context) {
       Context.Device->device_side_printf ? Context.Device->printf_buffer_size : 0,
   };
   const bool GpidlGeneric = isGpidlGeneric(*Context.Device);
-  if (GpidlGeneric && pocl::cuda::hasGpidlScopedAtomicCalls(*Original)) {
-    // The canonical program IR remains available for binary serialization
-    // and later resource queries. Only this PTX cache miss owns a work copy.
-    auto Work = llvm::CloneModule(*Original);
-    auto Alignments = preparePtxModule(Work.get(), TransformOptions);
-    if (!Alignments)
-      return std::nullopt;
-    auto Lowered = lowerOwnedGpidlMemory(std::move(Work), Options.typed_profile);
-    if (!Lowered.IR)
-      return PreparedPtxModule{ScopedPtxModule(nullptr, {&Context.Context->Lock}),
-                              nullptr, {}, {}, Lowered.Status};
-    auto *IR = Lowered.IR.release();
-    return PreparedPtxModule{ScopedPtxModule(IR, {&Context.Context->Lock}), IR,
-                             std::move(Alignments), std::move(Lowered.TypedKernels)};
-  }
+  const bool PreserveFences = pocl::cuda::hasTypedWorkItemFences(*Original);
+  if (PreserveFences || (GpidlGeneric && pocl::cuda::hasGpidlScopedAtomicCalls(*Original)))
+    return prepareOwnedGpidlCodegen(*Original, TransformOptions,
+        {Options.typed_profile, &Context.Context->Lock, GpidlGeneric});
 
   if (Options.cached_ptx) {
     auto Alignments = std::make_unique<pocl::cuda::AlignmentMap>();

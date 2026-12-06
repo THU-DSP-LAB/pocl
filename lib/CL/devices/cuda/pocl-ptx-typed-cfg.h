@@ -19,9 +19,10 @@ struct ControlFlow {
     std::vector<const llvm::BasicBlock*> order;
     llvm::DenseMap<const llvm::BasicBlock*, unsigned> index;
     llvm::DenseSet<const llvm::Instruction*> live;
+    bool cyclic = false;
 };
 
-std::optional<ControlFlow> planForwardControlFlow(const llvm::Function& function);
+std::optional<ControlFlow> planControlFlow(const llvm::Function& function);
 
 } // namespace pocl::cuda::typed
 

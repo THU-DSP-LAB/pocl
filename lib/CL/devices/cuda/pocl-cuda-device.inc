@@ -252,7 +252,7 @@ pocl_cuda_build_hash (cl_device_id device)
     atomic_suffix = POCL_REGISTERED_SVM_ATOMICS_V1_SUFFIX;
   const pocl_cuda_device_data_t *data = device->data;
   if (data != NULL && data->typed_kernel_profile == POCL_TYPED_KERNEL_V1)
-    typed_suffix = "+requires=gpidl-typed-atomics-v2";
+    typed_suffix = "+requires=gpidl-typed-atomics-v3";
 #endif
   const cuda_build_identity identity
       = pocl_cuda_format_build_identity (device, atomic_suffix, typed_suffix);

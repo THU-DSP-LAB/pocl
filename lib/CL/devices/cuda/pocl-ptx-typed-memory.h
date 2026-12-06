@@ -2,11 +2,14 @@
 #define POCL_PTX_TYPED_MEMORY_H
 
 #include "pocl-ptx-typed-scalar.h"
+#include "pocl-ptx-typed-fence-ir.h"
 
 #include <string>
 #include <string_view>
 
 namespace pocl::cuda::typed {
+
+std::string encodeWorkItemFence(TypedFenceOperation operation);
 
 struct RmwOperands {
     Scalar address;

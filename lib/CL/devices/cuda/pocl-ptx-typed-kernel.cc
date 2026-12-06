@@ -1,6 +1,6 @@
 #include "pocl-ptx-typed-kernel.h"
 #include "pocl-ptx-typed-kernel-data.h"
-#include "pocl-ptx-typed-cfg.h"
+#include "pocl-ptx-typed-control-emitter.h"
 #include "pocl-ptx-typed-memory.h"
 #include "pocl-ptx-typed-scalar-emitter.h"
 #include "pocl-ptx-typed-atomic-contract.h"
@@ -16,6 +16,8 @@
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 
+#include <array>
+#include <llvm/Support/MathExtras.h>
 #include <cstdint>
 #include <sstream>
 #include <string>
@@ -59,17 +61,19 @@ struct CompareResult {
     Scalar success;
 };
 
-std::string label(unsigned index) { return "block_" + std::to_string(index); }
-std::string mask(unsigned index) { return "UR" + std::to_string(index + 2); }
+struct PhiTransfer {
+    Scalar destination;
+    Scalar source;
+};
 
-class Lowering : private ScalarEmitter {
-    const ControlFlow flow;
+class Lowering : private ControlEmitter {
     DenseMap<const Value*, Scalar> values;
     DenseMap<const Value*, CompareResult> comparisons;
+    std::array<std::vector<Scalar>, 2> phi_temporaries;
     unsigned shared_bytes = 0;
     std::vector<pocl_typed_kernel_argument> arguments;
 
-    Scalar input(const Value* value)
+    Scalar input(const Value* value) override
     {
         if (auto* number = dyn_cast<ConstantInt>(value))
             return constant(value->getType(), number->getZExtValue());
@@ -89,33 +93,36 @@ class Lowering : private ScalarEmitter {
         }
     }
 
+    Scalar emit_basic_binary(unsigned opcode, Scalar left, Scalar right)
+    {
+        require(!left.immediate);
+        const auto logical = Instruction::isBitwiseLogicOp(opcode);
+        require(logical || (right.immediate && left.bits == 32));
+        const auto operand = opcode == Instruction::Sub
+            ? Scalar{32, 0, uint32_t(-right.literal), true} : right;
+        const auto destination = allocate(left.bits);
+        for (unsigned index = 0; index < register_words(left.bits); ++index) {
+            out << "    " << binary_leaf(opcode, operand.immediate) << " dst=" << word(destination, index)
+                << ", src0=" << word(left, index) << ", src1=" << word(operand, index) << ", src2=RZ";
+            if (logical) out << ", imm8=" << bit_lut(opcode);
+            out << '\n';
+        }
+        return destination;
+    }
+
     Scalar binary(const BinaryOperator& instruction)
     {
         const auto left = input(instruction.getOperand(0));
         const auto right = input(instruction.getOperand(1));
         const auto opcode = instruction.getOpcode();
+        if (opcode == Instruction::Add && left.bits > 1) return add(left, right);
         if (opcode == Instruction::Shl) {
             require(right.immediate && right.literal < left.bits);
             return shift_left(left, right.literal);
         }
         if (left.immediate && right.immediate)
             return constant(instruction.getType(), evaluate_binary(opcode, left.literal, right.literal));
-        require(!left.immediate);
-        const bool logical = instruction.isBitwiseLogicOp();
-        require(logical || (right.immediate && left.bits == 32));
-        const auto destination = allocate(left.bits);
-        for (unsigned index = 0; index < register_words(left.bits); ++index) {
-            out << "    " << binary_leaf(opcode, right.immediate) << " dst=" << word(destination, index)
-                << ", src0=" << word(left, index) << ", src1=";
-            if (opcode == Instruction::Sub)
-                out << static_cast<uint32_t>(-right.literal);
-            else
-                out << word(right, index);
-            out << ", src2=RZ";
-            if (logical) out << ", imm8=" << bit_lut(opcode);
-            out << '\n';
-        }
-        return destination;
+        return emit_basic_binary(opcode, left, right);
     }
 
     static bool supported_extension(unsigned source, unsigned destination)
@@ -153,27 +160,42 @@ class Lowering : private ScalarEmitter {
         return destination;
     }
 
-    Scalar pointer_offset(const GetElementPtrInst& instruction)
+    Scalar scale_i32(Scalar base, Scalar index, uint32_t scale)
     {
-        const auto& layout = instruction.getModule()->getDataLayout();
-        MapVector<Value*, APInt> variable_offsets;
-        APInt constant_offset(64, 0);
-        require(instruction.collectOffset(layout, 64, variable_offsets, constant_offset) &&
-                constant_offset.isZero() && variable_offsets.size() == 1);
-        const auto position = variable_offsets.front();
-        const auto* widened = dyn_cast<ZExtInst>(position.first);
-        require(widened && widened->getSrcTy()->isIntegerTy(32) && position.second.isIntN(32));
-        const auto index = input(widened->getOperand(0));
-        const auto base = in_register(input(instruction.getPointerOperand()));
         const auto destination = allocate(base.bits);
         const bool wide = base.bits == 64;
         out << (wide ? "    imad_wide__vp_viv" : "    imad__v_viv");
         out << " dst=" << word(destination) << ", src0=" << word(index)
-            << ", src1=" << position.second.getZExtValue() << ", src2=" << word(base)
-            << ", mod.is_signed=unsigned";
+            << ", src1=" << scale << ", src2=" << word(base) << ", mod.is_signed=unsigned";
         if (wide) out << ", pout0=PT";
         out << '\n';
         return destination;
+    }
+
+    Scalar scaled_pointer(Scalar base, const Value& value, uint64_t scale)
+    {
+        const auto* widened = dyn_cast<ZExtInst>(&value);
+        if (widened && widened->getSrcTy()->isIntegerTy(32) && scale <= UINT32_MAX)
+            return scale_i32(in_register(base), in_register(input(widened->getOperand(0))), scale);
+        auto offset = input(&value);
+        require(offset.bits == 64 && llvm::isPowerOf2_64(scale));
+        if (base.bits == 32) offset.bits = 32;
+        const unsigned shift = llvm::Log2_64(scale);
+        return add(base, shift_left(offset, shift));
+    }
+
+    Scalar pointer_offset(const GetElementPtrInst& instruction)
+    {
+        const auto& layout = instruction.getModule()->getDataLayout();
+        MapVector<Value*, APInt> offsets;
+        APInt fixed(64, 0);
+        require(instruction.collectOffset(layout, 64, offsets, fixed) && offsets.size() <= 1);
+        const auto base = input(instruction.getPointerOperand());
+        const auto addend = base.bits == 32 ? uint32_t(fixed.getZExtValue()) : fixed.getZExtValue();
+        const auto fixed_base = addend == 0 ? base : add(base, {base.bits, 0, addend, true});
+        if (offsets.empty()) return fixed_base;
+        const auto position = offsets.front();
+        return scaled_pointer(fixed_base, *position.first, position.second.getZExtValue());
     }
 
     Scalar intrinsic(const IntrinsicInst& instruction)
@@ -310,76 +332,51 @@ class Lowering : private ScalarEmitter {
         return instruction.getIndices()[0] == 0 ? compound.old : compound.success;
     }
 
-    void copy_phi(const PHINode& phi, const Value& source)
+    std::vector<PhiTransfer> phi_transfers(const BasicBlock& source, const BasicBlock& target)
     {
-        if (!comparisons.contains(&phi)) {
-            move(input(&phi), input(&source));
+        std::vector<PhiTransfer> transfers;
+        for (const auto& phi : target.phis()) {
+            if (!flow.live.contains(&phi)) continue;
+            const auto* prior = phi.getIncomingValueForBlock(&source);
+            if (comparisons.contains(&phi)) {
+                require(comparisons.contains(prior));
+                const auto result = comparisons.lookup(&phi);
+                const auto incoming = comparisons.lookup(prior);
+                transfers.push_back({result.old, incoming.old});
+                transfers.push_back({result.success, incoming.success});
+            } else {
+                transfers.push_back({input(&phi), input(prior)});
+            }
+        }
+        return transfers;
+    }
+
+    Scalar phi_temporary(unsigned bits, unsigned position)
+    {
+        auto& bank = phi_temporaries[register_words(bits) - 1];
+        if (bank.size() <= position) bank.push_back(allocate(bits == 64 ? 64 : 32));
+        return {bits, bank[position].reg};
+    }
+
+    void inherit_phi(const BasicBlock& source, const BasicBlock& target) override
+    {
+        const auto transfers = phi_transfers(source, target);
+        if (!flow.cyclic) {
+            for (const auto& next : transfers) move(next.destination, next.source);
             return;
         }
-        require(comparisons.contains(&source));
-        const auto result = comparisons.lookup(&phi);
-        const auto prior = comparisons.lookup(&source);
-        move(result.old, prior.old);
-        move(result.success, prior.success);
-    }
 
-    void inherit_phi(const BasicBlock& predecessor, const BasicBlock& successor)
-    {
-        for (const auto& phi : successor.phis())
-            if (flow.live.contains(&phi)) copy_phi(phi, *phi.getIncomingValueForBlock(&predecessor));
-    }
-
-    void forward_edge(const BasicBlock& block, const BasicBlock& successor)
-    {
-        inherit_phi(block, successor);
-        const auto target = mask(flow.index.lookup(&successor));
-        out << "    mset___x_x dst=UR1, src0=URZ, mod.mask_op=or\n";
-        out << "    ulop3__x_xxxi dst=" << target << ", src0=" << target
-            << ", src1=UR1, src2=URZ, lut=252\n";
-    }
-
-    void branch(const BranchInst& instruction)
-    {
-        const auto& block = *instruction.getParent();
-        const auto index = flow.index.lookup(&block);
-        if (instruction.isUnconditional()) {
-            forward_edge(block, *instruction.getSuccessor(0));
-            return;
+        // At loop edges two simultaneous PHIs can exchange each other's
+        // previous values. Stage all inputs before updating any destination.
+        std::array<unsigned, 2> positions{};
+        std::vector<PhiTransfer> commit;
+        for (const auto& next : transfers) {
+            const unsigned bits = next.destination.bits;
+            const auto saved = phi_temporary(bits, positions[register_words(bits) - 1]++);
+            move(saved, next.source);
+            commit.push_back({next.destination, saved});
         }
-        set_predicate(input(instruction.getCondition()));
-        const auto other = label(index) + "_false";
-        out << "    mset___x_p dst=UR0, src0=P0, mod.mask_op=and\n";
-        out << "    mbz__i target=" << other << '\n';
-        forward_edge(block, *instruction.getSuccessor(0));
-        out << other << ":\n";
-        out << "    mset___x_x dst=URZ, src0=UR0, mod.mask_op=andn2\n";
-        out << "    mbz__i target=" << label(index + 1) << '\n';
-        forward_edge(block, *instruction.getSuccessor(1));
-    }
-
-    void emit_block(const BasicBlock& block)
-    {
-        const auto index = flow.index.lookup(&block);
-        out << label(index) << ":\n";
-        out << "    mset___x_x dst=URZ, src0=" << mask(index) << ", mod.mask_op=nop\n";
-        out << "    mbz__i target=" << label(index + 1) << '\n';
-        for (const auto& instruction : block)
-            if (!instruction.isTerminator() && flow.live.contains(&instruction)) lower(instruction);
-        if (const auto* transfer = dyn_cast<BranchInst>(block.getTerminator()))
-            branch(*transfer);
-    }
-
-    void emit_cfg()
-    {
-        // UR0/1 are edge scratch, UR2 keeps the original entry mask.
-        require(flow.order.size() <= 61);
-        out << "    mset___x_x dst=UR2, src0=URZ, mod.mask_op=or\n";
-        for (unsigned index = 1; index < flow.order.size(); ++index)
-            out << "    umov__x_i dst=" << mask(index) << ", src0=0\n";
-        for (const auto* block : flow.order) emit_block(*block);
-        out << label(flow.order.size()) << ":\n";
-        out << "    mset___x_x dst=URZ, src0=UR2, mod.mask_op=nop\n";
-        out << "    exit__u\n.end\n";
+        for (const auto& next : commit) move(next.destination, next.source);
     }
 
     void lower_memory(const Instruction& instruction)
@@ -391,11 +388,15 @@ class Lowering : private ScalarEmitter {
             comparisons.try_emplace(op, perform_cas(*op));
         else if (auto* op = dyn_cast<LoadInst>(&instruction))
             values.try_emplace(op, load(*op));
-        else
+        else if (auto* op = dyn_cast<FenceInst>(&instruction)) {
+            const auto fence = pocl::cuda::analyzeTypedWorkItemFence(*op);
+            require(fence.has_value());
+            out << encodeWorkItemFence(*fence);
+        } else
             throw UnsupportedShape{};
     }
 
-    void lower(const Instruction& instruction)
+    void lower(const Instruction& instruction) override
     {
         if (auto* op = dyn_cast<BinaryOperator>(&instruction))
             values.try_emplace(op, binary(*op));
@@ -451,7 +452,7 @@ class Lowering : private ScalarEmitter {
     }
 
 public:
-    explicit Lowering(ControlFlow plan) : flow(std::move(plan)) {}
+    explicit Lowering(ControlFlow plan) : ControlEmitter(std::move(plan)) {}
     TypedArtifact emit(const Function& kernel)
     {
         require(kernel.getReturnType()->isVoidTy());
@@ -474,7 +475,7 @@ pocl::cuda::TypedKernels select_target_kernels(const llvm::Module& module)
             continue;
         try {
             if (!pocl::cuda::needsTypedMemoryOrder(kernel)) continue;
-            auto plan = planForwardControlFlow(kernel);
+            auto plan = planControlFlow(kernel);
             if (plan) kernels->entries.push_back(Lowering(std::move(*plan)).emit(kernel));
         } catch (const UnsupportedShape&) {
             // The existing PTX compiler owns source outside this lowering contract.

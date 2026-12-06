@@ -1,5 +1,6 @@
 #include "pocl-ptx-typed-atomic-contract.h"
 #include "pocl-ptx-scoped-atomics.h"
+#include "pocl-ptx-typed-fence-ir.h"
 
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/Function.h>
@@ -126,7 +127,11 @@ bool needsTypedMemoryOrder(const llvm::Function& kernel)
 {
     for (const auto& block : kernel)
         for (const auto& instruction : block)
-            if (wide_fence(analyzeTypedAtomic(instruction))) return true;
+            if (const auto* fence = llvm::dyn_cast<llvm::FenceInst>(&instruction)) {
+                if (analyzeTypedWorkItemFence(*fence)) return true;
+            } else if (wide_fence(analyzeTypedAtomic(instruction))) {
+                return true;
+            }
     return false;
 }
 
