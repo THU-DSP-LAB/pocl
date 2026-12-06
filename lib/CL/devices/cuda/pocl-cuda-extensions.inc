@@ -10,6 +10,8 @@
 /* Private profile probe exported by the GPIDL shim. */
 extern CUresult cuGPIDLDeviceIsSm89Sbt (int *enabled, CUdevice device)
     __attribute__ ((weak));
+extern CUresult cuGPIDLDeviceGetOpenclFp16Support (int *supported, CUdevice device)
+    __attribute__ ((weak));
 extern CUresult cuGPIDLContextGetRegisteredHostAtomicProfile (CUcontext context,
                                                              uint32_t *profile)
     __attribute__ ((weak));

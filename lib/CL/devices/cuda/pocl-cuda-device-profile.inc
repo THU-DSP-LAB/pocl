@@ -349,7 +349,7 @@ pocl_cuda_setup_language_and_memory (cl_device_id dev,
 }
 
 #if GPIDL_CUDA_FUNCTIONAL_MODEL
-static void
+static cl_int
 pocl_cuda_setup_simulator_profile (cl_device_id dev,
                                    pocl_cuda_device_data_t *data,
                                    unsigned index)
@@ -362,7 +362,9 @@ pocl_cuda_setup_simulator_profile (cl_device_id dev,
       && !pocl_get_bool_option ("POCL_CUDA_WAVE1_OUT_OF_ORDER_DISABLED", 0))
     dev->on_host_queue_props |= CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE;
 #if defined(__linux__)
-  pocl_cuda_setup_sm89_sbt_features (dev, data);
+  const cl_int status = pocl_cuda_setup_sm89_sbt_features (dev, data);
+  if (status != CL_SUCCESS)
+    return status;
 #endif
 #ifdef ENABLE_SPIRV
 #define GPIDL_SPIRV_TRANSLATOR_EXTENSIONS \
@@ -375,6 +377,7 @@ pocl_cuda_setup_simulator_profile (cl_device_id dev,
             : GPIDL_SPIRV_TRANSLATOR_EXTENSIONS;
 #undef GPIDL_SPIRV_TRANSLATOR_EXTENSIONS
 #endif
+  return CL_SUCCESS;
 }
 #endif
 

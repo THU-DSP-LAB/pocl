@@ -46,9 +46,10 @@ typedef struct
 } sm89_compiler_features;
 
 static sm89_compiler_features
-pocl_cuda_sm89_compiler_features (void)
+pocl_cuda_sm89_compiler_features (bool fp16_available)
 {
-  const bool fp16 = !pocl_get_bool_option ("POCL_CUDA_DISABLE_FP16", 0);
+  const bool fp16 = fp16_available
+                    && !pocl_get_bool_option ("POCL_CUDA_DISABLE_FP16", 0);
   const bool optional = !pocl_get_bool_option (
       "POCL_CUDA_WAVE1_OPTIONAL_FEATURES_DISABLED", 0);
   const bool generic = optional && sizeof (void *) == 8;
@@ -63,6 +64,16 @@ pocl_cuda_has_sm89_sbt (const pocl_cuda_device_data_t *data)
   return data->sm == 89 && cuGPIDLDeviceIsSm89Sbt != NULL
          && cuGPIDLDeviceIsSm89Sbt (&enabled, data->device) == CUDA_SUCCESS
          && enabled == 1;
+}
+
+static cl_int
+pocl_cuda_query_opencl_fp16 (CUdevice device, int *supported)
+{
+  if (cuGPIDLDeviceGetOpenclFp16Support == NULL)
+    return CL_SUCCESS;
+  const CUresult result = cuGPIDLDeviceGetOpenclFp16Support (supported, device);
+  return CUDA_CHECK_ERROR (result, "cuGPIDLDeviceGetOpenclFp16Support")
+             ? CL_DEVICE_NOT_AVAILABLE : CL_SUCCESS;
 }
 
 static const char *
@@ -116,16 +127,21 @@ pocl_cuda_sm89_cooperative_matrix (sm89_compiler_features features,
 #endif
 }
 
-static void
+static cl_int
 pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
                                   pocl_cuda_device_data_t *data)
 {
   if (!pocl_cuda_has_sm89_sbt (data))
-    return;
+    return CL_SUCCESS;
 
   dev->extensions = CUDA_DEVICE_EXTENSIONS " cl_khr_extended_bit_ops";
   if (!dev->compiler_available)
-    return;
+    return CL_SUCCESS;
+
+  int fp16_available = 0;
+  const cl_int status = pocl_cuda_query_opencl_fp16 (data->device, &fp16_available);
+  if (status != CL_SUCCESS)
+    return status;
 
   if (dev->address_bits == 64 && dev->endian_little)
     dev->supported_spir_versions = "1.2";
@@ -143,7 +159,8 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
       dev->spirv_optnone_supported = CL_TRUE;
     }
 #endif
-  const sm89_compiler_features features = pocl_cuda_sm89_compiler_features ();
+  const sm89_compiler_features features
+      = pocl_cuda_sm89_compiler_features (fp16_available != 0);
   const bool cooperative_matrix
       = pocl_cuda_sm89_cooperative_matrix (features, dev, data);
   dev->extensions = pocl_cuda_sm89_extensions (features, cooperative_matrix);
@@ -181,6 +198,7 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
   // The device library provides a generic implementation.
   dev->dot_product_caps = CL_DEVICE_INTEGER_DOT_PRODUCT_INPUT_4x8BIT_KHR
                           | CL_DEVICE_INTEGER_DOT_PRODUCT_INPUT_4x8BIT_PACKED_KHR;
+  return CL_SUCCESS;
 }
 #undef GPIDL_GENERIC_C_FEATURES
 #undef GPIDL_REGISTERED_SVM_C_FEATURES

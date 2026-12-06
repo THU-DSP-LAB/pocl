@@ -141,7 +141,7 @@ pocl_cuda_initialize_device (unsigned index, cl_device_id dev)
   pocl_cuda_setup_language_and_memory (dev, data, status);
 #if GPIDL_CUDA_FUNCTIONAL_MODEL
   if (status == CL_SUCCESS)
-    pocl_cuda_setup_simulator_profile (dev, data, index);
+    status = pocl_cuda_setup_simulator_profile (dev, data, index);
 #endif
   return (pocl_static_probe_init_result){
     pocl_cuda_finish_device_profile (dev, data, status),
