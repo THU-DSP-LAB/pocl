@@ -38,6 +38,9 @@ set(CUDA_PTX_SOURCES
   pocl-ptx-gpidl-flat-memory.cc
   pocl-ptx-scoped-atomics.cc
   pocl-ptx-typed-atomic-contract.cc
+  pocl-ptx-typed-cfg.cc
+  pocl-ptx-typed-memory.cc
+  pocl-ptx-typed-scalar-emitter.cc
   pocl-ptx-typed-kernel.cc
   pocl-ptx-typed-kernel-data.cc
   pocl-ptx-scoped-atomic-emission.cc

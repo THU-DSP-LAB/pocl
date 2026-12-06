@@ -1,5 +1,8 @@
 #include "pocl-ptx-typed-kernel.h"
 #include "pocl-ptx-typed-kernel-data.h"
+#include "pocl-ptx-typed-cfg.h"
+#include "pocl-ptx-typed-memory.h"
+#include "pocl-ptx-typed-scalar-emitter.h"
 #include "pocl-ptx-typed-atomic-contract.h"
 #include "pocl-ptx-typed-scalar.h"
 #include <CL/cl.h>
@@ -53,22 +56,17 @@ uint64_t evaluate_binary(unsigned opcode, uint64_t left, uint64_t right)
     }
 }
 
-class Lowering {
-    std::ostringstream out;
+struct CompareResult {
+    Scalar old;
+    Scalar success;
+};
+
+class Lowering : private ScalarEmitter {
+    const ControlFlow flow;
     DenseMap<const Value*, Scalar> values;
-    unsigned registers = 0;
+    DenseMap<const Value*, CompareResult> comparisons;
     unsigned shared_bytes = 0;
     std::vector<pocl_typed_kernel_argument> arguments;
-
-    Scalar allocate(unsigned bits)
-    {
-        const auto words = register_words(bits);
-        registers = alignTo(registers, words);
-        const unsigned base = registers;
-        registers += words;
-        require(registers <= 255);
-        return {bits, base};
-    }
 
     Scalar input(const Value* value)
     {
@@ -78,23 +76,6 @@ class Lowering {
         if (auto* shared = dyn_cast<GlobalVariable>(value)) return layout_shared(*shared);
         require(values.contains(value));
         return values.lookup(value);
-    }
-
-    void move(Scalar destination, Scalar source, const std::string& guard = {})
-    {
-        for (unsigned index = 0; index < register_words(destination.bits); ++index) {
-            out << "    " << guard;
-            out << (source.immediate ? "mov__v_i" : "mov__v_v");
-            out << " dst=" << word(destination, index) << ", src0=" << word(source, index) << '\n';
-        }
-    }
-
-    Scalar in_register(Scalar source)
-    {
-        if (!source.immediate) return source;
-        const auto reg = allocate(source.bits);
-        move(reg, source);
-        return reg;
     }
 
     static unsigned bit_lut(unsigned opcode)
@@ -193,41 +174,6 @@ class Lowering {
         return destination;
     }
 
-    void emit_word_compare(Scalar left, Scalar right, std::string_view operation)
-    {
-        out << (right.immediate ? "    isetp__p_vip" : "    isetp__p_vvp")
-            << " pout0=P0, src0=" << word(left) << ", src1=" << word(right)
-            << ", pin0=PT, mod.int_cmp_type=" << operation
-            << ", mod.pred_comb=and, mod.is_signed=unsigned\n";
-    }
-
-    void compare_equality(Scalar left, Scalar right, bool equal)
-    {
-        const auto operation = equal ? "eq" : "ne";
-        emit_word_compare(left, right, operation);
-        if (left.bits != 64) return;
-        out << (right.immediate ? "    isetp__p_vip" : "    isetp__p_vvp")
-            << " pout0=P0, src0=" << word(left, 1) << ", src1=" << word(right, 1)
-            << ", pin0=P0, mod.int_cmp_type=" << operation
-            << ", mod.pred_comb=" << (equal ? "and" : "or") << ", mod.is_signed=unsigned\n";
-    }
-
-    void set_predicate(Scalar value)
-    {
-        require(value.bits == 1);
-        out << "    isetp__p_vip pout0=P0, src0=" << (value.immediate ? "RZ" : word(value))
-            << ", src1=" << (value.immediate ? word(value) : "0")
-            << ", pin0=PT, mod.int_cmp_type=ne, mod.pred_comb=and, mod.is_signed=unsigned\n";
-    }
-
-    Scalar predicate_value()
-    {
-        const auto result = allocate(1);
-        out << "    @P0 mov__v_i dst=" << word(result) << ", src0=1\n";
-        out << "    @!P0 mov__v_i dst=" << word(result) << ", src0=0\n";
-        return result;
-    }
-
     Scalar compare(const ICmpInst& instruction)
     {
         const auto left = input(instruction.getOperand(0));
@@ -265,89 +211,175 @@ class Lowering {
 
     void store(const StoreInst& instruction)
     {
-        require(!instruction.isAtomic());
         const auto value = in_register(input(instruction.getValueOperand()));
         const auto address = in_register(input(instruction.getPointerOperand()));
         const unsigned space = instruction.getPointerAddressSpace();
         require(space == TypedSharedSpace || space == TypedGlobalSpace);
-        require(instruction.getAlign().value() >= value.bits / 8);
         require(value.bits == 32 || value.bits == 64);
-        const bool local = space == TypedSharedSpace;
-        out << (local ? "    sts___vvi" : "    stg___vvi");
-        out << " src0=" << word(address) << ", src1=" << word(value)
-            << ", src2=0, mod.ldst_length=b" << value.bits;
-        if (!local)
-            out << ", mod.mem_sem=weak, mod.consistency_scope=sys, mod.cache_evict=en";
-        out << '\n';
+        require(instruction.getAlign().value() >= value.bits / 8);
+        if (!instruction.isAtomic()) {
+            out << encodeMemoryStore(address, value, space);
+            return;
+        }
+        const auto access = pocl::cuda::analyzeTypedAtomic(instruction);
+        require(access.has_value());
+        out << encodeFence(*access, access->before) << encodeStore(*access, address, value);
     }
 
-    std::string fence(TypedAtomicOperation operation) const
+    Scalar load(const LoadInst& instruction)
     {
-        return operation.scope == "sm" ? "    fence_cta___i src0=0\n" :
-            "    fence_wide___i src0=" + std::to_string(operation.fence_code) + "\n";
+        const unsigned space = instruction.getPointerAddressSpace();
+        const auto bits = width(instruction.getType());
+        require(space == TypedSharedSpace || space == TypedGlobalSpace);
+        require(bits == 32 || bits == 64);
+        require(instruction.getAlign().value() >= bits / 8);
+        const auto address = in_register(input(instruction.getPointerOperand()));
+        const auto result = allocate(bits);
+        if (!instruction.isAtomic()) {
+            out << encodeMemoryLoad(address, result, space);
+            return result;
+        }
+        const auto access = pocl::cuda::analyzeTypedAtomic(instruction);
+        require(access.has_value());
+        out << encodeFence(*access, access->before) << encodeLoad(*access, address, result)
+            << encodeFence(*access, access->after);
+        return result;
     }
 
     Scalar exchange(const AtomicRMWInst& instruction)
     {
-        const auto access = pocl::cuda::analyzeTypedExchange(instruction);
+        const auto access = pocl::cuda::analyzeTypedAtomic(instruction);
         require(access.has_value());
-        const auto operation = *access;
         const auto address = in_register(input(instruction.getPointerOperand()));
         const auto operand = in_register(input(instruction.getValOperand()));
-        const auto destination = allocate(operation.bits);
-        const bool local = operation.address_space == TypedSharedSpace;
-        out << fence(operation) << (local ? "    atoms__v_vvi" : "    atomg__v_vvi")
-            << " dst=" << word(destination) << ", src0=" << word(address)
-            << ", src1=" << word(operand) << ", src2=0, mod.atom_op=exch, mod.ldst_length=b"
-            << operation.bits;
-        if (!local)
-            out << ", mod.atom_mem_sem=strong, mod.consistency_scope=" << operation.scope
-                << ", mod.cache_evict=en";
-        out << '\n' << fence(operation);
+        const auto destination = allocate(access->bits);
+        out << encodeFence(*access, access->before)
+            << encodeRmw(*access, {address, operand, destination}, "exch")
+            << encodeFence(*access, access->after);
         return destination;
+    }
+
+    CompareResult perform_cas(const AtomicCmpXchgInst& instruction)
+    {
+        const auto access = pocl::cuda::analyzeTypedAtomic(instruction);
+        require(access.has_value());
+        const auto address = in_register(input(instruction.getPointerOperand()));
+        const unsigned bits = access->bits;
+        const auto expected = input(instruction.getCompareOperand());
+        const auto desired = input(instruction.getNewValOperand());
+        const auto pair = allocate(64);
+        if (bits == 64) (void)allocate(64);
+        const Scalar packed_expected{bits, pair.reg};
+        const Scalar packed_desired{bits, pair.reg + register_words(bits)};
+        move(packed_expected, expected);
+        move(packed_desired, desired);
+        const auto old = allocate(bits);
+        out << encodeFence(*access, access->before)
+            << encodeRmw(*access, {address, packed_expected, old}, "cas");
+        compare_equality(old, expected, true);
+        out << encodeFence(*access, access->after, access->acquire_on_success ? "@P0 " : "");
+        return {old, predicate_value()};
+    }
+
+    bool aggregate_phi(const PHINode& phi)
+    {
+        const auto* tuple = dyn_cast<StructType>(phi.getType());
+        if (!tuple) return false;
+        require(tuple->getNumElements() == 2 && tuple->getElementType(1)->isIntegerTy(1));
+        const auto bits = width(tuple->getElementType(0));
+        require(bits == 32 || bits == 64);
+        comparisons.try_emplace(&phi, CompareResult{allocate(bits), allocate(1)});
+        return true;
+    }
+
+    Scalar extract(const ExtractValueInst& instruction)
+    {
+        const auto* value = instruction.getAggregateOperand();
+        require(comparisons.contains(value) && instruction.getIndices().size() == 1);
+        const auto compound = comparisons.lookup(value);
+        return instruction.getIndices()[0] == 0 ? compound.old : compound.success;
+    }
+
+    void copy_phi(const PHINode& phi, const Value& source)
+    {
+        if (!comparisons.contains(&phi)) {
+            move(input(&phi), input(&source));
+            return;
+        }
+        require(comparisons.contains(&source));
+        const auto result = comparisons.lookup(&phi);
+        const auto prior = comparisons.lookup(&source);
+        move(result.old, prior.old);
+        move(result.success, prior.success);
     }
 
     void inherit_phi(const BasicBlock& predecessor, const BasicBlock& successor)
     {
         for (const auto& phi : successor.phis())
-            move(input(&phi), input(phi.getIncomingValueForBlock(&predecessor)));
+            if (flow.live.contains(&phi)) copy_phi(phi, *phi.getIncomingValueForBlock(&predecessor));
     }
 
-    void emit_body(const BasicBlock& block)
+    static std::string label(unsigned index)
     {
-        for (const auto& instruction : block)
-            if (!instruction.isTerminator()) lower(instruction);
+        return "block_" + std::to_string(index);
     }
 
-    void emit_arm(const BasicBlock& arm, const BasicBlock& merge)
+    static std::string mask(unsigned index)
     {
-        require(arm.phis().empty());
-        emit_body(arm);
-        inherit_phi(arm, merge);
+        return "UR" + std::to_string(index + 2);
     }
 
-    void emit_diamond(const BranchInst& head)
+    void forward_edge(const BasicBlock& block, const BasicBlock& successor)
     {
-        require(head.isConditional());
-        const auto& taken = *head.getSuccessor(0);
-        const auto& other = *head.getSuccessor(1);
-        const auto* merge = taken.getUniqueSuccessor();
-        require(merge && &taken != &other && merge == other.getUniqueSuccessor() &&
-                &taken != merge && &other != merge && head.getParent() != merge &&
-                isa<ReturnInst>(merge->getTerminator()) &&
-                taken.getSinglePredecessor() == head.getParent() &&
-                other.getSinglePredecessor() == head.getParent());
-        set_predicate(input(head.getCondition()));
+        inherit_phi(block, successor);
+        const auto target = mask(flow.index.lookup(&successor));
+        out << "    mset___x_x dst=UR1, src0=URZ, mod.mask_op=or\n";
+        out << "    ulop3__x_xxxi dst=" << target << ", src0=" << target
+            << ", src1=UR1, src2=URZ, lut=252\n";
+    }
+
+    void branch(const BranchInst& instruction)
+    {
+        const auto& block = *instruction.getParent();
+        const auto index = flow.index.lookup(&block);
+        if (instruction.isUnconditional()) {
+            forward_edge(block, *instruction.getSuccessor(0));
+            return;
+        }
+        set_predicate(input(instruction.getCondition()));
+        const auto other = label(index) + "_false";
         out << "    mset___x_p dst=UR0, src0=P0, mod.mask_op=and\n";
-        out << "    mbz__i target=other_arm\n";
-        emit_arm(taken, *merge);
-        out << "other_arm:\n";
+        out << "    mbz__i target=" << other << '\n';
+        forward_edge(block, *instruction.getSuccessor(0));
+        out << other << ":\n";
         out << "    mset___x_x dst=URZ, src0=UR0, mod.mask_op=andn2\n";
-        out << "    mbz__i target=join_arms\n";
-        emit_arm(other, *merge);
-        out << "join_arms:\n";
-        out << "    mset___x_x dst=URZ, src0=UR0, mod.mask_op=nop\n";
-        emit_body(*merge);
+        out << "    mbz__i target=" << label(index + 1) << '\n';
+        forward_edge(block, *instruction.getSuccessor(1));
+    }
+
+    void emit_block(const BasicBlock& block)
+    {
+        const auto index = flow.index.lookup(&block);
+        out << label(index) << ":\n";
+        out << "    mset___x_x dst=URZ, src0=" << mask(index) << ", mod.mask_op=nop\n";
+        out << "    mbz__i target=" << label(index + 1) << '\n';
+        for (const auto& instruction : block)
+            if (!instruction.isTerminator() && flow.live.contains(&instruction)) lower(instruction);
+        if (const auto* transfer = dyn_cast<BranchInst>(block.getTerminator()))
+            branch(*transfer);
+    }
+
+    void emit_cfg()
+    {
+        // UR0/1 are edge scratch, UR2 keeps the original entry mask.
+        require(flow.order.size() <= 61);
+        out << "    mset___x_x dst=UR2, src0=URZ, mod.mask_op=or\n";
+        for (unsigned index = 1; index < flow.order.size(); ++index)
+            out << "    umov__x_i dst=" << mask(index) << ", src0=0\n";
+        for (const auto* block : flow.order) emit_block(*block);
+        out << label(flow.order.size()) << ":\n";
+        out << "    mset___x_x dst=URZ, src0=UR2, mod.mask_op=nop\n";
+        out << "    exit__u\n.end\n";
     }
 
     void lower(const Instruction& instruction)
@@ -364,6 +396,12 @@ class Lowering {
             store(*op);
         else if (auto* op = dyn_cast<AtomicRMWInst>(&instruction))
             values.try_emplace(op, exchange(*op));
+        else if (auto* op = dyn_cast<AtomicCmpXchgInst>(&instruction))
+            comparisons.try_emplace(op, perform_cas(*op));
+        else if (auto* op = dyn_cast<ExtractValueInst>(&instruction))
+            values.try_emplace(op, extract(*op));
+        else if (auto* op = dyn_cast<LoadInst>(&instruction))
+            values.try_emplace(op, load(*op));
         else if (auto* op = dyn_cast<GetElementPtrInst>(&instruction))
             values.try_emplace(op, pointer_offset(*op));
         else if (auto* op = dyn_cast<IntrinsicInst>(&instruction))
@@ -408,22 +446,18 @@ class Lowering {
     }
 
 public:
+    explicit Lowering(ControlFlow plan) : flow(std::move(plan)) {}
     TypedArtifact emit(const Function& kernel)
     {
         require(kernel.getReturnType()->isVoidTy());
         out << ".gpidl 0.6\n.kernel " << kernel.getName().str() << '\n';
         parameters(kernel);
-        for (const auto& block : kernel)
-            for (const auto& phi : block.phis())
-                values.try_emplace(&phi, allocate(width(phi.getType())));
-        require(kernel.size() == 4);
-        const auto& entry = kernel.getEntryBlock();
-        emit_body(entry);
-        const auto* head = dyn_cast<BranchInst>(entry.getTerminator());
-        require(head);
-        emit_diamond(*head);
-        out << "    exit__u\n.end\n";
-        return {kernel.getName().str(), out.str(), std::move(arguments), shared_bytes};
+        for (const auto* block : flow.order)
+            for (const auto& phi : block->phis())
+                if (flow.live.contains(&phi) && !aggregate_phi(phi))
+                    values.try_emplace(&phi, allocate(width(phi.getType())));
+        emit_cfg();
+        return {kernel.getName().str(), text(), std::move(arguments), shared_bytes};
     }
 };
 
@@ -434,8 +468,9 @@ pocl::cuda::TypedKernels select_target_kernels(const llvm::Module& module)
         if (kernel.isDeclaration() || kernel.getCallingConv() != llvm::CallingConv::SPIR_KERNEL)
             continue;
         try {
-            if (pocl::cuda::containsMixedTypedExchange(kernel))
-                kernels->entries.push_back(Lowering().emit(kernel));
+            if (!pocl::cuda::needsTypedMemoryOrder(kernel)) continue;
+            auto plan = planForwardControlFlow(kernel);
+            if (plan) kernels->entries.push_back(Lowering(std::move(*plan)).emit(kernel));
         } catch (const UnsupportedShape&) {
             // The existing PTX compiler owns source outside this lowering contract.
         }
