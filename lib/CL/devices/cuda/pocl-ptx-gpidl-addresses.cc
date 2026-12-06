@@ -1,6 +1,7 @@
 #include "pocl-ptx-gen-internal.h"
 
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
@@ -38,6 +39,18 @@ llvm::Constant *normalizeConstant(llvm::Constant *Value) {
 }
 
 } // namespace
+
+bool hasGpidlSharedOrigin(const llvm::Value &Pointer) {
+  constexpr unsigned Generic = 0;
+  constexpr unsigned Shared = 3;
+  if (Pointer.getType()->getPointerAddressSpace() != Generic)
+    return false;
+  llvm::SmallVector<const llvm::Value *, 4> Bases;
+  llvm::getUnderlyingObjects(&Pointer, Bases);
+  return !Bases.empty() && llvm::all_of(Bases, [](const llvm::Value *Base) {
+    return Base->getType()->getPointerAddressSpace() == Shared;
+  });
+}
 
 void normalizeGpidlNullCasts(llvm::Module &Module) {
   for (auto &Global : Module.globals())

@@ -1,3 +1,4 @@
+#include "pocl-ptx-gen-internal.h"
 #include "pocl-ptx-scoped-atomics.h"
 #include "pocl-ptx-scoped-rmw.h"
 
@@ -132,9 +133,9 @@ Value *field(IRBuilder<> &Builder, Value *Vector, unsigned Index) {
   return Builder.CreateExtractElement(Vector, Index);
 }
 
+constexpr unsigned Generic = 0;
+constexpr unsigned Shared = 3;
 Value *atomicAddress(Value *Pointer) {
-  constexpr unsigned Generic = 0;
-  constexpr unsigned Shared = 3;
   auto *Cast = dyn_cast<AddrSpaceCastOperator>(Pointer);
   // Preserve known local provenance before the CUDA flat-pointer pass
   // encodes this cast as integer address bits.
@@ -144,8 +145,9 @@ Value *atomicAddress(Value *Pointer) {
   return Pointer;
 }
 
-Operands unpack(IRBuilder<> &Builder, const AtomicCall &Atomic) {
+Operands unpack(const AtomicCall &Atomic) {
   auto &Call = *Atomic.Call;
+  IRBuilder<> Builder(&Call);
   Value *Compare = nullptr;
   Value *Write = nullptr;
   if (Atomic.Kind == Operation::CompareExchange) {
@@ -155,7 +157,12 @@ Operands unpack(IRBuilder<> &Builder, const AtomicCall &Atomic) {
     Write = Call.getArgOperand(1);
   }
   auto *Control = Call.getArgOperand(Call.arg_size() - 1);
-  return {atomicAddress(Call.getArgOperand(0)),
+  auto *Address = atomicAddress(Call.getArgOperand(0));
+  // Keep shared-only joins in the work-group domain before pointer encoding.
+  if (hasGpidlSharedOrigin(*Address))
+    Address = Builder.CreateAddrSpaceCast(
+        Address, PointerType::get(Builder.getContext(), Shared));
+  return {Address,
           Compare,
           Write,
           field(Builder, Control, 0),
@@ -354,7 +361,7 @@ void lowerDynamic(AtomicCall Atomic, const Operands &Input,
 
 bool lower(AtomicCall Atomic) {
   IRBuilder<> Builder(Atomic.Call);
-  const auto Input = unpack(Builder, Atomic);
+  const auto Input = unpack(Atomic);
   const auto Choices = variants(Atomic.Kind, Input);
   if (Choices.empty())
     return false;
