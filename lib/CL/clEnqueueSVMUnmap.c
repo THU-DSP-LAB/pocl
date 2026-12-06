@@ -26,51 +26,77 @@
 #include "pocl_cl.h"
 #include "pocl_util.h"
 
-CL_API_ENTRY cl_int CL_API_CALL
-POname(clEnqueueSVMUnmap) (cl_command_queue command_queue,
-                   void *svm_ptr,
-                   cl_uint num_events_in_wait_list,
-                   const cl_event *event_wait_list,
-                   cl_event *event) CL_API_SUFFIX__VERSION_2_0
+typedef struct
 {
-  cl_int errcode;
+  cl_command_queue queue;
+  void *pointer;
+  cl_uint wait_count;
+  const cl_event *wait_list;
+} pocl_svm_unmap_request;
 
-  POCL_RETURN_ERROR_COND ((!IS_CL_OBJECT_VALID (command_queue)),
-                          CL_INVALID_COMMAND_QUEUE);
+static cl_int
+check_svm_unmap (const pocl_svm_unmap_request *request)
+{
+  cl_command_queue queue = request->queue;
+  if (!IS_CL_OBJECT_VALID (queue))
+    return CL_INVALID_COMMAND_QUEUE;
+  if (queue->context->svm_allocdev == NULL)
+    return CL_INVALID_OPERATION;
+  if (*queue->device->available == CL_FALSE)
+    return CL_DEVICE_NOT_AVAILABLE;
+  if (request->pointer == NULL)
+    return CL_INVALID_VALUE;
+  return pocl_check_event_wait_list (queue, request->wait_count,
+                                     request->wait_list);
+}
+
+static cl_int
+enqueue_svm_system_unmap (const pocl_svm_unmap_request *request, cl_event *event)
+{
+  if (!(request->queue->device->svm_caps & CL_DEVICE_SVM_FINE_GRAIN_SYSTEM))
+    return CL_INVALID_OPERATION;
+
+  _cl_command_node *node = NULL;
+  cl_int status = pocl_create_command (
+      &node, request->queue, CL_COMMAND_SVM_UNMAP, event, request->wait_count,
+      request->wait_list, NULL);
+  if (status != CL_SUCCESS)
+    return status;
+
+  node->command.svm_unmap.svm_ptr = request->pointer;
+  pocl_command_enqueue (request->queue, node);
+  return CL_SUCCESS;
+}
+
+CL_API_ENTRY cl_int CL_API_CALL
+POname (clEnqueueSVMUnmap) (cl_command_queue command_queue, void *svm_ptr,
+                            cl_uint num_events_in_wait_list,
+                            const cl_event *event_wait_list,
+                            cl_event *event) CL_API_SUFFIX__VERSION_2_0
+{
+  const pocl_svm_unmap_request request = {
+    .queue = command_queue, .pointer = svm_ptr,
+    .wait_count = num_events_in_wait_list, .wait_list = event_wait_list
+  };
+  cl_int status = check_svm_unmap (&request);
+  if (status != CL_SUCCESS)
+    return status;
 
   cl_context context = command_queue->context;
+  const pocl_raw_ptr *backing = pocl_find_raw_ptr_with_vm_ptr (context, svm_ptr);
+  if (backing == NULL)
+    return enqueue_svm_system_unmap (&request, event);
 
-  POCL_RETURN_ERROR_ON (
-      (context->svm_allocdev == NULL), CL_INVALID_OPERATION,
-      "None of the devices in this context is SVM-capable\n");
+  status = pocl_svm_check_pointer (context, svm_ptr, 1, NULL);
+  if (status != CL_SUCCESS)
+    return status;
 
-  POCL_RETURN_ERROR_COND ((*(command_queue->device->available) == CL_FALSE),
-                          CL_DEVICE_NOT_AVAILABLE);
-
-  POCL_RETURN_ERROR_COND ((svm_ptr == NULL), CL_INVALID_VALUE);
-
-  errcode = pocl_check_event_wait_list (command_queue, num_events_in_wait_list,
-                                        event_wait_list);
-  if (errcode != CL_SUCCESS)
-    return errcode;
-
-  size_t svm_buf_size;
-  errcode = pocl_svm_check_pointer (context, svm_ptr, 1, &svm_buf_size);
-  if (errcode != CL_SUCCESS)
-    return errcode;
-
-  pocl_raw_ptr *svm_ptr_pocl
-      = pocl_find_raw_ptr_with_vm_ptr (context, svm_ptr);
-
-  if (svm_ptr_pocl == NULL)
-    return CL_SUCCESS;
-
-  assert (svm_ptr_pocl->shadow_cl_mem != NULL);
-  const pocl_buffer_unmap_request request = {
-    .queue = command_queue, .buffer = svm_ptr_pocl->shadow_cl_mem,
+  assert (backing->shadow_cl_mem != NULL);
+  const pocl_buffer_unmap_request registered = {
+    .queue = command_queue, .buffer = backing->shadow_cl_mem,
     .mapped_ptr = svm_ptr, .event_type = CL_COMMAND_SVM_UNMAP,
     .wait_count = num_events_in_wait_list, .wait_list = event_wait_list
   };
-  return pocl_enqueue_unmap_buffer (request, event);
+  return pocl_enqueue_unmap_buffer (registered, event);
 }
-POsym(clEnqueueSVMUnmap)
+POsym (clEnqueueSVMUnmap)

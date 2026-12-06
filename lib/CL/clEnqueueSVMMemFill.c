@@ -44,13 +44,44 @@ static cl_int
 check_svm_fill_range (const pocl_svm_fill_request *request)
 {
   const size_t width = request->pattern_size;
-  if (request->svm_ptr == NULL || width == 0 || width > 128 ||
-      (width & (width - 1)) != 0 || request->size == 0)
+  if (request->svm_ptr == NULL || request->pattern == NULL || width == 0
+      || width > 128 || (width & (width - 1)) != 0)
     return CL_INVALID_VALUE;
   if ((uintptr_t)request->svm_ptr % width != 0 || request->size % width != 0)
     return CL_INVALID_VALUE;
-  return pocl_svm_check_pointer (request->queue->context, request->svm_ptr,
-                                 request->size, NULL);
+  return CL_SUCCESS;
+}
+
+static cl_int
+enqueue_svm_system_fill (const pocl_svm_fill_request *request, cl_event *event)
+{
+  if (*request->queue->device->available == CL_FALSE)
+    return CL_DEVICE_NOT_AVAILABLE;
+  if (!(request->queue->device->svm_caps & CL_DEVICE_SVM_FINE_GRAIN_SYSTEM))
+    return CL_INVALID_OPERATION;
+
+  void *pattern = pocl_aligned_malloc (request->pattern_size,
+                                       request->pattern_size);
+  if (pattern == NULL)
+    return CL_OUT_OF_HOST_MEMORY;
+  memcpy (pattern, request->pattern, request->pattern_size);
+
+  _cl_command_node *node = NULL;
+  cl_int status = pocl_create_command (
+      &node, request->queue, CL_COMMAND_SVM_MEMFILL, event, request->wait_count,
+      request->event_wait_list, NULL);
+  if (status != CL_SUCCESS)
+    {
+      pocl_aligned_free (pattern);
+      return status;
+    }
+
+  node->command.svm_fill = (_cl_command_svm_fill){
+    .svm_ptr = request->svm_ptr, .size = request->size, .pattern = pattern,
+    .pattern_size = request->pattern_size
+  };
+  pocl_command_enqueue (request->queue, node);
+  return CL_SUCCESS;
 }
 
 static cl_int
@@ -86,6 +117,16 @@ pocl_svm_memfill_common (pocl_svm_fill_request request, cl_event *event,
 
   const pocl_raw_ptr *backing = pocl_find_raw_ptr_with_vm_ptr (
       request.queue->context, request.svm_ptr);
+  if (backing == NULL && request.command_buffer == NULL
+      && request.event_type == CL_COMMAND_SVM_MEMFILL)
+    return enqueue_svm_system_fill (&request, event);
+
+  if (request.size == 0)
+    return CL_INVALID_VALUE;
+  status = pocl_svm_check_pointer (request.queue->context, request.svm_ptr,
+                                   request.size, NULL);
+  if (status != CL_SUCCESS)
+    return status;
   if (request.command_buffer == NULL)
     return enqueue_svm_shadow_fill (&request, backing, event);
 
