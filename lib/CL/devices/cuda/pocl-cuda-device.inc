@@ -17,6 +17,7 @@ typedef struct
     CUDA_CONTEXT_REJECTED_HELD
   } state;
   pocl_cuda_registered_host_atomics registered_host_atomics;
+  uint32_t typed_kernel_profile;
 } cuda_device_context;
 
 static cuda_device_context
@@ -25,16 +26,19 @@ pocl_cuda_check_context_contract (cuda_device_context created)
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
   const registered_host_atomic_result result
       = pocl_cuda_probe_registered_host_atomics (created.handle);
-  if (result.status != CL_SUCCESS)
+  const pocl_cuda_typed_profile typed
+      = result.status == CL_SUCCESS ? pocl_cuda_query_typed_profile (created.handle)
+                                    : (pocl_cuda_typed_profile){ result.status, 0 };
+  if (typed.status != CL_SUCCESS)
     {
       const CUresult cleanup = cuCtxDestroy (created.handle);
       if (CUDA_CHECK_ERROR (cleanup, "cuCtxDestroy after registered host atomic probe"))
-        return (cuda_device_context){ result.status, created.handle,
+        return (cuda_device_context){ typed.status, created.handle,
                                       CUDA_CONTEXT_REJECTED_HELD };
-      return (cuda_device_context){ result.status, NULL, CUDA_CONTEXT_REJECTED_RELEASED };
+      return (cuda_device_context){ typed.status, NULL, CUDA_CONTEXT_REJECTED_RELEASED };
     }
   return (cuda_device_context){ CL_SUCCESS, created.handle, created.state,
-                                result.profile };
+                                result.profile, typed.version };
 #else
   return created;
 #endif
@@ -96,7 +100,7 @@ pocl_cuda_initialize_device (unsigned index, cl_device_id dev)
 {
   assert (dev->data == NULL);
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
-  const cl_int provider_status = pocl_cuda_verify_atomic_provider ();
+  const cl_int provider_status = pocl_cuda_verify_device_providers ();
   if (provider_status != CL_SUCCESS)
     return (pocl_static_probe_init_result){ provider_status,
                                            POCL_STATIC_PROBE_BACKEND_RELEASED };
@@ -124,6 +128,7 @@ pocl_cuda_initialize_device (unsigned index, cl_device_id dev)
       = pocl_cuda_initialize_context (data->device, status);
   data->context = created.handle;
   data->registered_host_atomics = created.registered_host_atomics;
+  data->typed_kernel_profile = created.typed_kernel_profile;
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
   if (created.state != CUDA_CONTEXT_REGULAR)
     return pocl_cuda_handle_context_rejection (dev, created);
@@ -179,7 +184,7 @@ typedef struct
 
 static cuda_build_identity
 pocl_cuda_format_build_identity (const struct _cl_device_id *device,
-                                 const char *atomic_suffix)
+                                 const char *atomic_suffix, const char *typed_suffix)
 {
   cuda_build_identity identity = { 0 };
   const char *dot_suffix = "";
@@ -194,10 +199,10 @@ pocl_cuda_format_build_identity (const struct _cl_device_id *device,
       ? "-integer-dot-product-copy-fence-subgroups-ifp-extended-types-arithmetic-generic-extended-copy-subgroup-shuffle-rotate-vote-ballot"
       : "-integer-dot-product-copy-fence-subgroups-ifp-extended-types-arithmetic-extended-copy-subgroup-shuffle-rotate-vote-ballot";
 #endif
-  snprintf (identity.value, sizeof (identity.value), "CUDA-%s-v%s%s%s%s%s%s",
+  snprintf (identity.value, sizeof (identity.value), "CUDA-%s-v%s%s%s%s%s%s%s",
             device->llvm_cpu, CUDA_BINARY_FORMAT_VERSION, dot_suffix, clock_suffix,
             device->pipe_support ? "-pipes" : "",
-            device->device_side_printf ? "-buffered-printf" : "", atomic_suffix);
+            device->device_side_printf ? "-buffered-printf" : "", atomic_suffix, typed_suffix);
   return identity;
 }
 
@@ -216,9 +221,24 @@ pocl_cuda_legacy_binary_identity_v1 (const struct _cl_device_id *device)
 {
   if (!pocl_cuda_has_registered_binary_profile (device))
     return (pocl_legacy_binary_identity){ CL_FALSE, 0 };
-  const cuda_build_identity old = pocl_cuda_format_build_identity (device, "");
+  const cuda_build_identity old = pocl_cuda_format_build_identity (device, "", "");
   return (pocl_legacy_binary_identity){ CL_TRUE,
                                        pocl_hash_build_identity (old.value) };
+}
+cl_bool
+pocl_cuda_legacy_binary_matches_v2 (const struct _cl_device_id *device,
+                                   uint64_t identity)
+{
+  const pocl_legacy_binary_identity old = pocl_cuda_legacy_binary_identity_v1 (device);
+  if (old.available && identity == old.identity)
+    return CL_TRUE;
+  const pocl_cuda_device_data_t *data = device->data;
+  if (data == NULL || data->typed_kernel_profile != POCL_TYPED_KERNEL_V1)
+    return CL_FALSE;
+  const char *atomic_suffix = old.available ? POCL_REGISTERED_SVM_ATOMICS_V1_SUFFIX : "";
+  const cuda_build_identity previous
+      = pocl_cuda_format_build_identity (device, atomic_suffix, "");
+  return identity == pocl_hash_build_identity (previous.value);
 }
 #endif
 
@@ -226,12 +246,16 @@ char *
 pocl_cuda_build_hash (cl_device_id device)
 {
   const char *atomic_suffix = "";
+  const char *typed_suffix = "";
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
   if (pocl_cuda_has_registered_binary_profile (device))
     atomic_suffix = POCL_REGISTERED_SVM_ATOMICS_V1_SUFFIX;
+  const pocl_cuda_device_data_t *data = device->data;
+  if (data != NULL && data->typed_kernel_profile == POCL_TYPED_KERNEL_V1)
+    typed_suffix = "+requires=gpidl-typed-kernel-v1";
 #endif
   const cuda_build_identity identity
-      = pocl_cuda_format_build_identity (device, atomic_suffix);
+      = pocl_cuda_format_build_identity (device, atomic_suffix, typed_suffix);
   return strdup (identity.value);
 }
 

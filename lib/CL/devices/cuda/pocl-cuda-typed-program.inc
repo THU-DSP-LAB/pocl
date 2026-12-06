@@ -1,0 +1,82 @@
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+#include "pocl-cuda-typed-abi.h"
+
+typedef struct
+{
+  CUresult status;
+  uint32_t version;
+} pocl_cuda_typed_reply;
+
+extern pocl_cuda_typed_reply cuGPIDLContextGetTypedKernelProfileV1 (
+    CUcontext context) __attribute__ ((weak));
+
+extern CUresult cuGPIDLModuleRegisterTypedKernelV1 (
+    CUmodule module, const pocl_typed_kernel_registration *input)
+    __attribute__ ((weak));
+
+static cl_int
+pocl_cuda_verify_typed_provider (void)
+{
+  const void *profile = (const void *)cuGPIDLContextGetTypedKernelProfileV1;
+  const void *install = (const void *)cuGPIDLModuleRegisterTypedKernelV1;
+  if (!profile && !install)
+    return CL_SUCCESS;
+  Dl_info provider;
+  POCL_RETURN_ERROR_ON (!profile || !install || !dladdr (profile, &provider),
+                        CL_INVALID_DEVICE,
+                        "Incomplete CUDA typed GPIDL kernel provider\n");
+  const void *runtime[] = {
+    install, (const void *)cuCtxCreate, (const void *)cuCtxDestroy,
+    (const void *)cuModuleLoad, (const void *)cuModuleLoadDataEx,
+    (const void *)cuModuleUnload, (const void *)cuLaunchKernel,
+  };
+  for (size_t i = 0; i < sizeof (runtime) / sizeof (runtime[0]); ++i)
+    {
+      Dl_info symbol;
+      POCL_RETURN_ERROR_ON (!dladdr (runtime[i], &symbol)
+                          || symbol.dli_fbase != provider.dli_fbase,
+                           CL_INVALID_DEVICE,
+                           "CUDA typed program and launch providers differ\n");
+    }
+  return CL_SUCCESS;
+}
+
+static cl_int
+pocl_cuda_verify_device_providers (void)
+{
+  const cl_int atomic = pocl_cuda_verify_atomic_provider ();
+  return atomic == CL_SUCCESS ? pocl_cuda_verify_typed_provider () : atomic;
+}
+
+typedef struct
+{
+  cl_int status;
+  uint32_t version;
+} pocl_cuda_typed_profile;
+
+static pocl_cuda_typed_profile
+pocl_cuda_query_typed_profile (CUcontext context)
+{
+  if (cuGPIDLContextGetTypedKernelProfileV1 == NULL)
+    return (pocl_cuda_typed_profile){ CL_SUCCESS, 0 };
+  const pocl_cuda_typed_reply result = cuGPIDLContextGetTypedKernelProfileV1 (context);
+  if (CUDA_CHECK_ERROR (result.status, "CUDA typed kernel profile"))
+    return (pocl_cuda_typed_profile){ CL_INVALID_DEVICE, 0 };
+  if (result.version > POCL_TYPED_KERNEL_V1)
+    {
+      POCL_MSG_ERR ("Unsupported CUDA typed GPIDL kernel ABI %u\n", result.version);
+      return (pocl_cuda_typed_profile){ CL_INVALID_DEVICE, 0 };
+    }
+  return (pocl_cuda_typed_profile){ CL_SUCCESS, result.version };
+}
+
+static int
+pocl_cuda_install_typed_kernel (
+    void *module, const pocl_typed_kernel_registration *input)
+{
+  const CUresult status = cuGPIDLModuleRegisterTypedKernelV1 ((CUmodule)module,
+                                                            input);
+  CUDA_CHECK_ERROR (status, "install GPIDL typed kernel");
+  return status;
+}
+#endif

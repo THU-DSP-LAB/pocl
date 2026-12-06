@@ -5,6 +5,7 @@
 #include "pocl-cuda-gpidl-profile.h"
 #include "pocl-ptx-gen-internal.h"
 #include "pocl-ptx-gen.h"
+#include "pocl-ptx-typed-kernel.h"
 #include "pocl-ptx-scoped-atomics.h"
 #include "pocl-cuda-printf-buffer.h"
 #include "pocl-ptx-printf.h"
@@ -136,22 +137,32 @@ preparePtxModule(llvm::Module *Module, const PtxTransformOptions &Options) {
   return AlignmentMap;
 }
 
-std::unique_ptr<llvm::Module>
-lowerOwnedGpidlMemory(std::unique_ptr<llvm::Module> Module) {
-  Module = pocl::cuda::materializeGpidlScopedAtomics(std::move(Module));
-  if (!Module)
-    return nullptr;
-  pocl::cuda::normalizeGpidlNullCasts(*Module);
-  pocl::cuda::lowerGpidlNamedLocalPointers(*Module);
-  pocl::cuda::partitionGpidlFlatMemory(*Module);
-  if (!pocl::cuda::verifyModule(Module.get(), "partitionGpidlFlatMemory"))
-    return nullptr;
-  dumpNvvm(*Module, "GPIDL named-address NVVM");
-  Module = pocl::cuda::emitGpidlScopedAtomics(std::move(Module));
-  if (!Module || !pocl::cuda::verifyModule(Module.get(), "emitGpidlScopedAtomics"))
-    return nullptr;
-  dumpNvvm(*Module, "GPIDL final NVVM");
-  return Module;
+struct LoweredGpidlModule {
+  std::unique_ptr<llvm::Module> IR;
+  pocl::cuda::TypedKernels TypedKernels;
+  int Status = CL_BUILD_PROGRAM_FAILURE;
+};
+
+LoweredGpidlModule lowerOwnedGpidlMemory(std::unique_ptr<llvm::Module> Module,
+                                       uint32_t TypedProfile) {
+  auto Work = pocl::cuda::materializeGpidlScopedAtomics(std::move(Module));
+  if (!Work)
+    return {};
+  pocl::cuda::normalizeGpidlNullCasts(*Work);
+  pocl::cuda::lowerGpidlNamedLocalPointers(*Work);
+  pocl::cuda::partitionGpidlFlatMemory(*Work);
+  if (!pocl::cuda::verifyModule(Work.get(), "partitionGpidlFlatMemory"))
+    return {};
+  dumpNvvm(*Work, "GPIDL named-address NVVM");
+  auto Typed = TypedProfile == POCL_TYPED_KERNEL_V1
+      ? pocl::cuda::lowerTypedKernels(*Work) : pocl::cuda::TypedLoweringResult{CL_SUCCESS, {}};
+  if (Typed.status != CL_SUCCESS)
+    return {{}, {}, Typed.status};
+  Work = pocl::cuda::emitGpidlScopedAtomics(std::move(Work));
+  if (!Work || !pocl::cuda::verifyModule(Work.get(), "emitGpidlScopedAtomics"))
+    return {};
+  dumpNvvm(*Work, "GPIDL final NVVM");
+  return {std::move(Work), std::move(Typed.kernels), CL_SUCCESS};
 }
 
 struct PtxContext {
@@ -180,6 +191,8 @@ struct PreparedPtxModule {
   ScopedPtxModule Owner;
   llvm::Module *IR;
   std::unique_ptr<pocl::cuda::AlignmentMap> Alignments;
+  pocl::cuda::TypedKernels TypedKernels;
+  int Status = CL_SUCCESS;
 };
 
 bool isGpidlGeneric(const _cl_device_id &Device) {
@@ -204,14 +217,21 @@ prepareForCodegen(const pocl_ptx_gen_options_t &Options, PtxContext Context) {
     auto Alignments = preparePtxModule(Work.get(), TransformOptions);
     if (!Alignments)
       return std::nullopt;
-    Work = lowerOwnedGpidlMemory(std::move(Work));
-    if (!Work)
-      return std::nullopt;
-    auto *IR = Work.release();
+    auto Lowered = lowerOwnedGpidlMemory(std::move(Work), Options.typed_profile);
+    if (!Lowered.IR)
+      return PreparedPtxModule{ScopedPtxModule(nullptr, {&Context.Context->Lock}),
+                              nullptr, {}, {}, Lowered.Status};
+    auto *IR = Lowered.IR.release();
     return PreparedPtxModule{ScopedPtxModule(IR, {&Context.Context->Lock}), IR,
-                             std::move(Alignments)};
+                             std::move(Alignments), std::move(Lowered.TypedKernels)};
   }
 
+  if (Options.cached_ptx) {
+    auto Alignments = std::make_unique<pocl::cuda::AlignmentMap>();
+    pocl::cuda::createAlignmentMap(Original, Alignments.get());
+    return PreparedPtxModule{ScopedPtxModule(nullptr, {&Context.Context->Lock}), Original,
+                             std::move(Alignments), {}};
+  }
   // Existing paths keep their established preparation and address rewrites.
   auto Alignments = preparePtxModule(Original, TransformOptions);
   if (!Alignments)
@@ -263,8 +283,11 @@ pocl_ptx_gen_result_t pocl_ptx_gen(const pocl_ptx_gen_options_t *Options) {
   auto Prepared = prepareForCodegen(*Options, Context);
   if (!Prepared)
     return {CL_BUILD_PROGRAM_FAILURE, nullptr};
-  const int Status = writeGeneratedPtx(*Options, Context, Prepared->IR);
+  if (Prepared->Status != CL_SUCCESS)
+    return {Prepared->Status, nullptr};
+  const int Status = Options->cached_ptx ? CL_SUCCESS
+      : writeGeneratedPtx(*Options, Context, Prepared->IR);
   if (Status != CL_SUCCESS)
     return {Status, nullptr};
-  return {Status, Prepared->Alignments.release()};
+  return {Status, Prepared->Alignments.release(), Prepared->TypedKernels.release()};
 }

@@ -86,8 +86,7 @@ pocl_binary_check_binary (cl_device_id device, const unsigned char *binary,
   if (b.device_id == canonical)
     return 1;
 
-  const pocl_legacy_binary_identity old = pocl_get_legacy_binary_identity (device);
-  if (old.available && b.device_id == old.identity)
+  if (pocl_matches_legacy_binary_identity (device, b.device_id))
     return 1;
 
   POCL_MSG_WARN ("PoCLBinary device id mismatch, DEVICE: %" PRIX64 ", BINARY: %" PRIX64 "\n",

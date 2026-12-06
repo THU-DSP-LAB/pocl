@@ -37,6 +37,9 @@ set(CUDA_PTX_SOURCES
   pocl-ptx-global-storage.cc
   pocl-ptx-gpidl-flat-memory.cc
   pocl-ptx-scoped-atomics.cc
+  pocl-ptx-typed-atomic-contract.cc
+  pocl-ptx-typed-kernel.cc
+  pocl-ptx-typed-kernel-data.cc
   pocl-ptx-scoped-atomic-emission.cc
   pocl-ptx-gpidl-addresses.cc
   pocl-ptx-gpidl-local-pointers.cc
@@ -82,6 +85,7 @@ set_source_files_properties(${CUDA_DRIVER_FRAGMENTS}
   PROPERTIES HEADER_FILE_ONLY TRUE)
 set_source_files_properties(${CUDA_PTX_SOURCES}
   PROPERTIES COMPILE_FLAGS "${LLVM_CXXFLAGS}")
+set_property(SOURCE pocl-ptx-typed-kernel.cc APPEND_STRING PROPERTY COMPILE_FLAGS " -fexceptions")
 include_directories(${LLVM_INCLUDE_DIRS} ${CUDA_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/../../../llvmopencl)
 set(CMAKE_CXX_STANDARD ${POCL_CMAKE_CXX_STANDARD})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

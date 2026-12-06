@@ -148,7 +148,7 @@ pocl_cuda_build_builtin (cl_program program, cl_uint device_i)
 static pocl_ptx_gen_result_t
 pocl_cuda_prepare_ptx (const pocl_ptx_gen_options_t *options)
 {
-  if (!pocl_exists (options->ptx_filename))
+  if (!options->cached_ptx || options->typed_profile)
     return pocl_ptx_gen (options);
 
   void *alignments = NULL;
@@ -217,6 +217,20 @@ pocl_cuda_load_ptx (const char *path)
   CUmodule module = NULL;
   const CUresult result = cuModuleLoad (&module, path);
   return (pocl_cuda_module_load){ result, module };
+}
+
+static pocl_cuda_module_load
+pocl_cuda_load_program (const char *path, pocl_typed_kernels *typed)
+{
+  const pocl_cuda_module_load loaded = pocl_cuda_load_ptx (path);
+  CUresult status = loaded.status;
+#if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+  if (status == CUDA_SUCCESS)
+    status = (CUresult)pocl_cuda_install_typed_kernels (
+        typed, loaded.module, pocl_cuda_install_typed_kernel);
+#endif
+  pocl_cuda_free_typed_kernels (typed);
+  return (pocl_cuda_module_load){ status, loaded.module };
 }
 
 typedef struct
@@ -306,6 +320,8 @@ pocl_cuda_post_build_locked (cl_program program, unsigned device_i,
     .llvm_module = llvm_ir,
     .ptx_filename = ofs_ptx_filename,
     .ptx_version = ddata->ptx,
+    .cached_ptx = pocl_exists (ofs_ptx_filename),
+    .typed_profile = ddata->typed_kernel_profile,
     .flush_denorms = program->device_state[device_i].flush_denorms,
     .libdevice_path = ddata->libdevice,
   };
@@ -313,7 +329,8 @@ pocl_cuda_post_build_locked (cl_program program, unsigned device_i,
   if (prepared.status != CL_SUCCESS)
     return prepared.status;
 
-  const pocl_cuda_module_load loaded = pocl_cuda_load_ptx (ofs_ptx_filename);
+  const pocl_cuda_module_load loaded
+      = pocl_cuda_load_program (ofs_ptx_filename, prepared.typed_kernels);
   result = CL_BUILD_PROGRAM_FAILURE;
   if (CUDA_CHECK_ERROR (loaded.status, "load PTX"))
     goto ERROR_CLEANUP;

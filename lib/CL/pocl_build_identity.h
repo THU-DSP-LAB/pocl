@@ -28,8 +28,8 @@ pocl_hash_build_identity (const char *identity)
 #ifdef __GNUC__
 #pragma GCC visibility push(hidden)
 #endif
-pocl_legacy_binary_identity pocl_get_legacy_binary_identity (
-    const struct _cl_device_id *device);
+cl_bool pocl_matches_legacy_binary_identity (
+    const struct _cl_device_id *device, uint64_t identity);
 #ifdef __GNUC__
 #pragma GCC visibility pop
 #endif
@@ -37,6 +37,14 @@ pocl_legacy_binary_identity pocl_get_legacy_binary_identity (
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__) && defined(BUILD_CUDA)
 typedef pocl_legacy_binary_identity (*pocl_cuda_legacy_binary_identity_v1_cb) (
     const struct _cl_device_id *device);
+typedef cl_bool (*pocl_cuda_legacy_binary_matches_v2_cb) (
+    const struct _cl_device_id *device, uint64_t identity);
+
+#ifdef ENABLE_LOADABLE_DRIVERS
+POCL_EXPORT
+#endif
+cl_bool pocl_cuda_legacy_binary_matches_v2 (
+    const struct _cl_device_id *device, uint64_t identity);
 
 #ifdef ENABLE_LOADABLE_DRIVERS
 POCL_EXPORT

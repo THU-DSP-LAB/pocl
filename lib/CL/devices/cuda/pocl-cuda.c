@@ -215,6 +215,7 @@ typedef struct pocl_cuda_device_data_s
   int supports_cu_mem_host_register;
   int supports_managed_memory;
   pocl_cuda_registered_host_atomics registered_host_atomics;
+  uint32_t typed_kernel_profile;
   int use_queue_threads;
   pocl_cuda_inline_owner inline_progress;
   unsigned sm;  /* Targeted SM version. Represented as MAJOR * 10 + MINOR. */
@@ -247,6 +248,7 @@ extern uint64_t pocl_num_devices;
 #include "pocl-cuda-gpidl-profile.h"
 #include "pocl-cuda-target.inc"
 #include "pocl-cuda-extensions.inc"
+#include "pocl-cuda-typed-program.inc"
 #include "pocl-cuda-device.inc"
 #include "pocl-cuda-memory.inc"
 #include "pocl-cuda-transfer.inc"

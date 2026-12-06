@@ -25,6 +25,7 @@
 #define POCL_PTX_GEN_H
 
 #include "config.h"
+#include "pocl-cuda-typed-abi.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -47,12 +48,15 @@ typedef struct {
   const char *ptx_filename;
   unsigned ptx_version;
   int flush_denorms;
+  int cached_ptx;
+  uint32_t typed_profile;
   const char *libdevice_path;
 } pocl_ptx_gen_options_t;
 
 typedef struct {
   int status;
   void *alignment_map;
+  pocl_typed_kernels *typed_kernels;
 } pocl_ptx_gen_result_t;
 
 pocl_ptx_gen_result_t pocl_ptx_gen(const pocl_ptx_gen_options_t *options);

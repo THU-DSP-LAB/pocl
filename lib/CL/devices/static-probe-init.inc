@@ -96,27 +96,36 @@ pocl_cuda_backend_index (const struct _cl_device_id *device)
 }
 #endif
 
-pocl_legacy_binary_identity
-pocl_get_legacy_binary_identity (const struct _cl_device_id *device)
+cl_bool
+pocl_matches_legacy_binary_identity (const struct _cl_device_id *device,
+                                    uint64_t identity)
 {
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__) && defined(BUILD_CUDA)
 #ifdef ENABLE_LOADABLE_DRIVERS
   const unsigned backend = pocl_cuda_backend_index (device);
-  if (backend < POCL_NUM_DEVICE_TYPES)
+  if (backend == POCL_NUM_DEVICE_TYPES)
+    return CL_FALSE;
+  const pocl_backend_entry v2 = pocl_resolve_backend_entry (
+      backend, "pocl_cuda_legacy_binary_matches_v2");
+  if (v2.status != CL_SUCCESS)
+    return CL_FALSE;
+  if (v2.symbol != NULL)
+    return ((pocl_cuda_legacy_binary_matches_v2_cb)v2.symbol) (device, identity);
+  const pocl_backend_entry v1 = pocl_resolve_backend_entry (
+      backend, "pocl_cuda_legacy_binary_identity_v1");
+  if (v1.status == CL_SUCCESS && v1.symbol != NULL)
     {
-      const pocl_backend_entry entry = pocl_resolve_backend_entry (
-          backend, "pocl_cuda_legacy_binary_identity_v1");
-      const pocl_cuda_legacy_binary_identity_v1_cb call
-          = (pocl_cuda_legacy_binary_identity_v1_cb)entry.symbol;
-      if (entry.status == CL_SUCCESS && call != NULL)
-        return call (device);
+      const pocl_legacy_binary_identity old
+          = ((pocl_cuda_legacy_binary_identity_v1_cb)v1.symbol) (device);
+      return old.available && identity == old.identity;
     }
 #else
   if (device->ops->init == pocl_cuda_init)
-    return pocl_cuda_legacy_binary_identity_v1 (device);
+    return pocl_cuda_legacy_binary_matches_v2 (device, identity);
 #endif
 #else
   (void)device;
+  (void)identity;
 #endif
-  return (pocl_legacy_binary_identity){ CL_FALSE, 0 };
+  return CL_FALSE;
 }

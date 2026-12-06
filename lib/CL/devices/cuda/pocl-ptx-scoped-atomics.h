@@ -17,17 +17,17 @@ enum class AtomicScope : unsigned { WorkGroup = 1, Device = 2, System = 3 };
 inline constexpr std::array AtomicScopes = {
     AtomicScope::WorkGroup, AtomicScope::Device, AtomicScope::System};
 
-inline llvm::SyncScope::ID scopedAtomicId(llvm::LLVMContext &Context,
-                                          AtomicScope Scope) {
+inline llvm::StringRef scopedAtomicName(AtomicScope Scope) {
   switch (Scope) {
-  case AtomicScope::WorkGroup:
-    return Context.getOrInsertSyncScopeID("pocl.gpidl.work_group");
-  case AtomicScope::Device:
-    return Context.getOrInsertSyncScopeID("pocl.gpidl.device");
-  case AtomicScope::System:
-    return Context.getOrInsertSyncScopeID("pocl.gpidl.all_svm_devices");
+  case AtomicScope::WorkGroup: return "pocl.gpidl.work_group";
+  case AtomicScope::Device: return "pocl.gpidl.device";
+  case AtomicScope::System: return "pocl.gpidl.all_svm_devices";
   }
   llvm_unreachable("unknown OpenCL atomic scope");
+}
+
+inline llvm::SyncScope::ID scopedAtomicId(llvm::LLVMContext &Context, AtomicScope Scope) {
+  return Context.getOrInsertSyncScopeID(scopedAtomicName(Scope));
 }
 
 bool hasGpidlScopedAtomicCalls(const llvm::Module &Module);
