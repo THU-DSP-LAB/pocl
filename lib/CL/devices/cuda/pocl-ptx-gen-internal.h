@@ -9,6 +9,7 @@
 
 namespace llvm {
 class Module;
+class Value;
 }
 
 namespace pocl {
