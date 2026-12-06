@@ -6,6 +6,7 @@
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/Operator.h>
 
 namespace pocl::cuda {
 namespace {
@@ -40,6 +41,17 @@ llvm::Constant *normalizeConstant(llvm::Constant *Value) {
 }
 
 } // namespace
+
+llvm::Value *directGpidlAtomicAddress(llvm::Value *Pointer) {
+  constexpr unsigned Generic = 0;
+  constexpr unsigned Shared = 3;
+  auto *Cast = llvm::dyn_cast<llvm::AddrSpaceCastOperator>(Pointer);
+  // A direct shared cast can retain its original named pointer.
+  if (Cast && Cast->getSrcAddressSpace() == Shared &&
+      Cast->getDestAddressSpace() == Generic)
+    return Cast->getPointerOperand();
+  return Pointer;
+}
 
 bool hasGpidlSharedOrigin(const llvm::Value &Pointer) {
   constexpr unsigned Generic = 0;

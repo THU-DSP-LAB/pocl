@@ -133,21 +133,8 @@ Value *field(IRBuilder<> &Builder, Value *Vector, unsigned Index) {
   return Builder.CreateExtractElement(Vector, Index);
 }
 
-constexpr unsigned Generic = 0;
-constexpr unsigned Shared = 3;
-Value *atomicAddress(Value *Pointer) {
-  auto *Cast = dyn_cast<AddrSpaceCastOperator>(Pointer);
-  // Preserve known local provenance before the CUDA flat-pointer pass
-  // encodes this cast as integer address bits.
-  if (Cast && Cast->getSrcAddressSpace() == Shared &&
-      Cast->getDestAddressSpace() == Generic)
-    return Cast->getPointerOperand();
-  return Pointer;
-}
-
-Operands unpack(const AtomicCall &Atomic) {
+Operands unpack(IRBuilder<> &Builder, const AtomicCall &Atomic) {
   auto &Call = *Atomic.Call;
-  IRBuilder<> Builder(&Call);
   Value *Compare = nullptr;
   Value *Write = nullptr;
   if (Atomic.Kind == Operation::CompareExchange) {
@@ -157,12 +144,7 @@ Operands unpack(const AtomicCall &Atomic) {
     Write = Call.getArgOperand(1);
   }
   auto *Control = Call.getArgOperand(Call.arg_size() - 1);
-  auto *Address = atomicAddress(Call.getArgOperand(0));
-  // Keep shared-only joins in the work-group domain before pointer encoding.
-  if (hasGpidlSharedOrigin(*Address))
-    Address = Builder.CreateAddrSpaceCast(
-        Address, PointerType::get(Builder.getContext(), Shared));
-  return {Address,
+  return {directGpidlAtomicAddress(Call.getArgOperand(0)),
           Compare,
           Write,
           field(Builder, Control, 0),
@@ -359,9 +341,11 @@ void lowerDynamic(AtomicCall Atomic, const Operands &Input,
   replaceCall(Call, Result);
 }
 
-bool lower(AtomicCall Atomic) {
+bool lower(AtomicCall Atomic, Value *NamedAddress) {
   IRBuilder<> Builder(Atomic.Call);
-  const auto Input = unpack(Atomic);
+  auto Input = unpack(Builder, Atomic);
+  if (NamedAddress)
+    Input.Pointer = NamedAddress;
   const auto Choices = variants(Atomic.Kind, Input);
   if (Choices.empty())
     return false;
@@ -488,7 +472,16 @@ materializeGpidlScopedAtomics(std::unique_ptr<llvm::Module> Module) {
     return nullptr;
   }
   for (auto Atomic : *Calls) {
-    if (!lower(Atomic)) {
+    constexpr unsigned Shared = 3;
+    auto *Address = Atomic.Call->getArgOperand(0);
+    Value *NamedAddress = nullptr;
+    // Keep shared-only joins in the work-group domain before pointer encoding.
+    if (Address == directGpidlAtomicAddress(Address) && hasGpidlSharedOrigin(*Address)) {
+      IRBuilder<> Builder(Atomic.Call);
+      NamedAddress = Builder.CreateAddrSpaceCast(
+          Address, PointerType::get(Builder.getContext(), Shared));
+    }
+    if (!lower(Atomic, NamedAddress)) {
       POCL_MSG_ERR("[CUDA] invalid GPIDL scoped atomic order or scope\n");
       return nullptr;
     }

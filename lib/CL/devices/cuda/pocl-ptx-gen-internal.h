@@ -20,6 +20,7 @@ using AlignmentMap = std::map<std::string, std::vector<size_t>>;
 bool verifyModule(llvm::Module *Module, const char *Step);
 void partitionGpidlFlatMemory(llvm::Module &Module);
 void normalizeGpidlNullCasts(llvm::Module &Module);
+llvm::Value *directGpidlAtomicAddress(llvm::Value *Pointer);
 bool hasGpidlSharedOrigin(const llvm::Value &Pointer);
 void lowerGpidlNamedLocalPointers(llvm::Module &Module);
 
