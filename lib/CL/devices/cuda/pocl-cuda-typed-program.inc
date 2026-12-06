@@ -7,7 +7,7 @@ typedef struct
   uint32_t version;
 } pocl_cuda_typed_reply;
 
-extern pocl_cuda_typed_reply cuGPIDLContextGetTypedKernelProfileV1 (
+extern pocl_cuda_typed_reply cuGPIDLContextGetBaseIsaTypedKernelProfileV1 (
     CUcontext context) __attribute__ ((weak));
 
 extern CUresult cuGPIDLModuleRegisterTypedKernelV1 (
@@ -21,10 +21,10 @@ extern CUresult cuGPIDLModuleRegisterTypedKernelV2 (
 static cl_int
 pocl_cuda_verify_typed_provider (void)
 {
-  const void *profile = (const void *)cuGPIDLContextGetTypedKernelProfileV1;
+  const void *profile = (const void *)cuGPIDLContextGetBaseIsaTypedKernelProfileV1;
   const void *install = (const void *)cuGPIDLModuleRegisterTypedKernelV1;
   const void *symbols = (const void *)cuGPIDLModuleRegisterTypedKernelV2;
-  if (!profile && !install && !symbols)
+  if (!profile)
     return CL_SUCCESS;
   Dl_info provider;
   POCL_RETURN_ERROR_ON (!profile || !install || !dladdr (profile, &provider),
@@ -63,9 +63,9 @@ typedef struct
 static pocl_cuda_typed_profile
 pocl_cuda_query_typed_profile (CUcontext context)
 {
-  if (cuGPIDLContextGetTypedKernelProfileV1 == NULL)
+  if (cuGPIDLContextGetBaseIsaTypedKernelProfileV1 == NULL)
     return (pocl_cuda_typed_profile){ CL_SUCCESS, 0 };
-  const pocl_cuda_typed_reply result = cuGPIDLContextGetTypedKernelProfileV1 (context);
+  const pocl_cuda_typed_reply result = cuGPIDLContextGetBaseIsaTypedKernelProfileV1 (context);
   if (CUDA_CHECK_ERROR (result.status, "CUDA typed kernel profile"))
     return (pocl_cuda_typed_profile){ CL_INVALID_DEVICE, 0 };
   if (result.version > POCL_TYPED_KERNEL_V1)

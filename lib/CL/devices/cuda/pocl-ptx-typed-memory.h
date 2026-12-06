@@ -17,8 +17,7 @@ struct RmwOperands {
     Scalar result;
 };
 
-std::string encodeFence(const TypedAtomicOperation& access, TypedFence order,
-                        std::string_view guard = {});
+std::string encodeFence(const TypedAtomicOperation& access, TypedFence order);
 std::string encodeRmw(const TypedAtomicOperation& access, RmwOperands operands,
                       std::string_view operation);
 std::string encodeStore(const TypedAtomicOperation& access, Scalar address, Scalar data);

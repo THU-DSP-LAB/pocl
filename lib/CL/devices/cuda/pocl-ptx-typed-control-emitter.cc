@@ -24,6 +24,14 @@ std::string mask(unsigned index, bool cyclic)
 
 ControlEmitter::ControlEmitter(ControlFlow plan) : flow(std::move(plan)) {}
 
+void ControlEmitter::emit_predicated_fence(std::string_view fence)
+{
+    // P0 is the CAS result. UR0 is only live as edge scratch between blocks.
+    out << "    mset___x_p dst=UR0, src0=P0, mod.mask_op=and\n"
+        << fence
+        << "    mset___x_x dst=URZ, src0=UR0, mod.mask_op=nop\n";
+}
+
 void ControlEmitter::enqueue_edge(const llvm::BasicBlock& source, const llvm::BasicBlock& target)
 {
     inherit_phi(source, target);

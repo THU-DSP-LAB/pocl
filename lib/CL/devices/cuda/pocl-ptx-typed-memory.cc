@@ -6,29 +6,33 @@ namespace pocl::cuda::typed {
 
 namespace {
 
-std::string encode_fence(unsigned scope, TypedFence order, std::string_view guard)
+std::string_view fence_scope(AtomicScope scope)
+{
+    if (scope == AtomicScope::WorkGroup) return "cta";
+    if (scope == AtomicScope::System) return "sys";
+    return "gpu";
+}
+
+std::string encode_fence(AtomicScope scope, TypedFence order)
 {
     if (order == TypedFence::None) return {};
-    const bool sequential = order == TypedFence::Sequential;
-    const bool cta = scope == static_cast<unsigned>(AtomicScope::WorkGroup);
-    const auto leaf = cta ? "fence_cta___i" : "fence_wide___i";
-    const auto code = cta ? unsigned(sequential)
-                          : (scope == static_cast<unsigned>(AtomicScope::System)) | (sequential ? 2u : 0u);
-    return "    " + std::string(guard) + leaf + " src0=" + std::to_string(code) + '\n';
+    const auto kind = order == TypedFence::Sequential ? "sc" : "acq_rel";
+    return std::string("    fence__u mod.fence_kind=") + kind
+        + ", mod.consistency_scope=" + std::string(fence_scope(scope)) + '\n';
 }
 
 } // namespace
 
 std::string encodeWorkItemFence(TypedFenceOperation operation)
 {
-    return encode_fence(static_cast<unsigned>(operation.scope), operation.order, {});
+    return encode_fence(operation.scope, operation.order);
 }
 
-std::string encodeFence(const TypedAtomicOperation& access, TypedFence order, std::string_view guard)
+std::string encodeFence(const TypedAtomicOperation& access, TypedFence order)
 {
     const auto scope = access.scope == "sm" ? AtomicScope::WorkGroup
         : (access.fence_scope ? AtomicScope::System : AtomicScope::Device);
-    return encode_fence(static_cast<unsigned>(scope), order, guard);
+    return encode_fence(scope, order);
 }
 
 std::string encodeRmw(const TypedAtomicOperation& access, RmwOperands operands,

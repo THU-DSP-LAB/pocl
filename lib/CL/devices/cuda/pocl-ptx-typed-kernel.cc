@@ -300,7 +300,9 @@ class Lowering : private ControlEmitter {
         out << encodeFence(*access, access->before)
             << encodeRmw(*access, {address, packed_expected, old}, "cas");
         compare_equality(old, expected, true);
-        out << encodeFence(*access, access->after, access->acquire_on_success ? "@P0 " : "");
+        const auto after = encodeFence(*access, access->after);
+        if (access->acquire_on_success) emit_predicated_fence(after);
+        else out << after;
         return {old, predicate_value()};
     }
 
@@ -442,7 +444,7 @@ public:
     TypedArtifact emit(const Function& kernel)
     {
         require(kernel.getReturnType()->isVoidTy());
-        out << ".gpidl 0.6\n.kernel " << kernel.getName().str() << '\n';
+        out << ".gpidl 0.3\n.kernel " << kernel.getName().str() << '\n';
         parameters(kernel);
         std::vector<TypedSymbol> symbols;
         for (auto& symbol : module_symbols(kernel, flow, profile)) {

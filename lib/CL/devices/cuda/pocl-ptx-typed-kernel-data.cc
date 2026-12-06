@@ -13,7 +13,7 @@ int install_kernel(const TypedArtifact& artifact, void* owner, pocl_typed_kernel
 {
     const auto version = artifact.symbols.empty() ? POCL_TYPED_KERNEL_V1 : POCL_TYPED_KERNEL_V2;
     const pocl_typed_kernel_registration kernel{
-        static_cast<uint32_t>(version), POCL_TYPED_GPIDL_ASSEMBLY, artifact.entry.c_str(),
+        static_cast<uint32_t>(version), POCL_TYPED_GPIDL_ASSEMBLY_V03, artifact.entry.c_str(),
         artifact.assembly.data(), artifact.assembly.size(), artifact.arguments.data(),
         artifact.arguments.size(), artifact.shared
     };
