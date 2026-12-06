@@ -1,4 +1,6 @@
 #if GPIDL_CUDA_FUNCTIONAL_MODEL && defined(__linux__)
+#include "pocl_cooperative_matrix.h"
+
 enum {
   GPIDL_PIPE_KERNEL_ARGS = 16,
   GPIDL_PIPE_ACTIVE_RESERVATIONS = 16,
@@ -15,6 +17,8 @@ enum {
   " cl_khr_subgroup_clustered_reduce cl_khr_subgroup_non_uniform_arithmetic" \
   " cl_khr_subgroup_shuffle cl_khr_subgroup_shuffle_relative" \
   " cl_khr_subgroup_rotate cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_ballot"
+#define GPIDL_CXX_EXTENSIONS GPIDL_OPTIONAL_EXTENSIONS " cl_ext_cxx_for_opencl"
+#define GPIDL_FP16_CXX_EXTENSIONS GPIDL_OPTIONAL_EXTENSIONS " cl_khr_fp16 cl_ext_cxx_for_opencl"
 #define GPIDL_SBT_C_FEATURES CUDA_DEVICE_FEATURES_30 " " CUDA_DOT_VECTOR_FEATURE \
   " " CUDA_DOT_PACKED_FEATURE \
   " __opencl_c_images __opencl_c_read_write_images __opencl_c_3d_image_writes"
@@ -83,9 +87,11 @@ pocl_cuda_sm89_extensions (sm89_compiler_features features, bool cooperative_mat
   if (features.generic)
     {
       if (cooperative_matrix)
-        return GPIDL_OPTIONAL_EXTENSIONS " cl_khr_fp16 cl_ext_cxx_for_opencl cl_khr_cooperative_matrix";
-      return features.fp16 ? GPIDL_OPTIONAL_EXTENSIONS " cl_khr_fp16 cl_ext_cxx_for_opencl"
-                           : GPIDL_OPTIONAL_EXTENSIONS " cl_ext_cxx_for_opencl";
+        return features.fp16
+                   ? GPIDL_FP16_CXX_EXTENSIONS " cl_khr_cooperative_matrix"
+                   : GPIDL_CXX_EXTENSIONS " cl_khr_cooperative_matrix";
+      return features.fp16 ? GPIDL_FP16_CXX_EXTENSIONS
+                           : GPIDL_CXX_EXTENSIONS;
     }
 #else
   (void) cooperative_matrix;
@@ -112,15 +118,13 @@ pocl_cuda_sm89_opencl_c_features (sm89_compiler_features features)
 }
 
 static bool
-pocl_cuda_sm89_cooperative_matrix (sm89_compiler_features features,
-                                   const struct _cl_device_id *dev,
-                                   const pocl_cuda_device_data_t *data)
+pocl_cuda_sm89_cooperative_matrix (const struct _cl_device_id *dev,
+                                  const pocl_cuda_device_data_t *data)
 {
 #if defined(ENABLE_SPIRV) && defined(HAVE_LLVM_SPIRV) \
     && !defined(HAVE_LLVM_SPIRV_LIB)
-  return features.fp16 && dev->spirv_optnone_supported && data->warp_size == 32;
+  return dev->spirv_optnone_supported && data->warp_size == POCL_COOPMAT_SUBGROUP;
 #else
-  (void) features;
   (void) dev;
   (void) data;
   return false;
@@ -162,7 +166,7 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
   const sm89_compiler_features features
       = pocl_cuda_sm89_compiler_features (fp16_available != 0);
   const bool cooperative_matrix
-      = pocl_cuda_sm89_cooperative_matrix (features, dev, data);
+      = pocl_cuda_sm89_cooperative_matrix (dev, data);
   dev->extensions = pocl_cuda_sm89_extensions (features, cooperative_matrix);
   dev->features = pocl_cuda_sm89_opencl_c_features (features);
   dev->half_fp_config
@@ -204,6 +208,8 @@ pocl_cuda_setup_sm89_sbt_features (cl_device_id dev,
 #undef GPIDL_REGISTERED_SVM_C_FEATURES
 #undef GPIDL_OPTIONAL_C_FEATURES
 #undef GPIDL_SBT_C_FEATURES
+#undef GPIDL_FP16_CXX_EXTENSIONS
+#undef GPIDL_CXX_EXTENSIONS
 #undef GPIDL_OPTIONAL_EXTENSIONS
 #undef GPIDL_SBT_EXTENSIONS
 #endif

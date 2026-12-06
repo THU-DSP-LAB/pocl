@@ -54,6 +54,28 @@ static const struct matrix_variant matrix_variants[] = {
 };
 #undef MATRIX_VARIANT
 
+enum { MATRIX_VARIANT_COUNT = sizeof (matrix_variants) / sizeof (matrix_variants[0]) };
+
+struct matrix_variant_list
+{
+  struct matrix_variant variants[MATRIX_VARIANT_COUNT];
+  size_t count;
+};
+
+static struct matrix_variant_list
+get_supported_matrix_variants (cl_device_fp_config half_config)
+{
+  struct matrix_variant_list result = { 0 };
+  for (size_t index = 0; index < MATRIX_VARIANT_COUNT; ++index)
+    {
+      const struct matrix_variant variant = matrix_variants[index];
+      if (variant.a == MATRIX_FP16 && half_config == 0)
+        continue;
+      result.variants[result.count++] = variant;
+    }
+  return result;
+}
+
 static cl_int CL_API_CALL
 get_cooperative_matrix_info (cl_device_id device, cl_uint param_name,
                              size_t input_value_size, const void *input_value,
@@ -83,9 +105,9 @@ get_cooperative_matrix_info (cl_device_id device, cl_uint param_name,
     default:
       return CL_INVALID_VALUE;
     }
-  POCL_RETURN_GETINFO_ARRAY (struct matrix_variant,
-                            sizeof (matrix_variants) / sizeof (matrix_variants[0]),
-                            matrix_variants);
+  const struct matrix_variant_list available
+      = get_supported_matrix_variants (device->half_fp_config);
+  POCL_RETURN_GETINFO_ARRAY (struct matrix_variant, available.count, available.variants);
 }
 
 
