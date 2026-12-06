@@ -23,11 +23,9 @@
 
 namespace {
 using namespace llvm;
+using namespace pocl::cuda::typed;
 using pocl::cuda::TypedGlobalSpace;
 using pocl::cuda::TypedSharedSpace;
-using pocl::cuda::TypedAtomicOperation;
-
-using namespace pocl::cuda::typed;
 
 std::string binary_leaf(unsigned opcode, bool immediate)
 {
@@ -60,6 +58,9 @@ struct CompareResult {
     Scalar old;
     Scalar success;
 };
+
+std::string label(unsigned index) { return "block_" + std::to_string(index); }
+std::string mask(unsigned index) { return "UR" + std::to_string(index + 2); }
 
 class Lowering : private ScalarEmitter {
     const ControlFlow flow;
@@ -117,6 +118,12 @@ class Lowering : private ScalarEmitter {
         return destination;
     }
 
+    static bool supported_extension(unsigned source, unsigned destination)
+    {
+        if (source == 1) return destination == 32 || destination == 64;
+        return source == 32 && destination == 64;
+    }
+
     static bool supported_cast(const CastInst& instruction, unsigned source, unsigned destination)
     {
         switch (instruction.getOpcode()) {
@@ -128,8 +135,7 @@ class Lowering : private ScalarEmitter {
             return instruction.getSrcTy()->getPointerAddressSpace() == TypedGlobalSpace &&
                    instruction.getDestTy()->getPointerAddressSpace() == 0;
         case Instruction::Trunc: return source == 64 && destination == 32;
-        case Instruction::ZExt: return (source == 32 && destination == 64) ||
-                                      (source == 1 && (destination == 32 || destination == 64));
+        case Instruction::ZExt: return supported_extension(source, destination);
         default: return false;
         }
     }
@@ -323,16 +329,6 @@ class Lowering : private ScalarEmitter {
             if (flow.live.contains(&phi)) copy_phi(phi, *phi.getIncomingValueForBlock(&predecessor));
     }
 
-    static std::string label(unsigned index)
-    {
-        return "block_" + std::to_string(index);
-    }
-
-    static std::string mask(unsigned index)
-    {
-        return "UR" + std::to_string(index + 2);
-    }
-
     void forward_edge(const BasicBlock& block, const BasicBlock& successor)
     {
         inherit_phi(block, successor);
@@ -386,6 +382,19 @@ class Lowering : private ScalarEmitter {
         out << "    exit__u\n.end\n";
     }
 
+    void lower_memory(const Instruction& instruction)
+    {
+        if (auto* op = dyn_cast<StoreInst>(&instruction)) store(*op);
+        else if (auto* op = dyn_cast<AtomicRMWInst>(&instruction))
+            values.try_emplace(op, exchange(*op));
+        else if (auto* op = dyn_cast<AtomicCmpXchgInst>(&instruction))
+            comparisons.try_emplace(op, perform_cas(*op));
+        else if (auto* op = dyn_cast<LoadInst>(&instruction))
+            values.try_emplace(op, load(*op));
+        else
+            throw UnsupportedShape{};
+    }
+
     void lower(const Instruction& instruction)
     {
         if (auto* op = dyn_cast<BinaryOperator>(&instruction))
@@ -396,22 +405,14 @@ class Lowering : private ScalarEmitter {
             values.try_emplace(op, compare(*op));
         else if (auto* op = dyn_cast<SelectInst>(&instruction))
             values.try_emplace(op, select(*op));
-        else if (auto* op = dyn_cast<StoreInst>(&instruction))
-            store(*op);
-        else if (auto* op = dyn_cast<AtomicRMWInst>(&instruction))
-            values.try_emplace(op, exchange(*op));
-        else if (auto* op = dyn_cast<AtomicCmpXchgInst>(&instruction))
-            comparisons.try_emplace(op, perform_cas(*op));
         else if (auto* op = dyn_cast<ExtractValueInst>(&instruction))
             values.try_emplace(op, extract(*op));
-        else if (auto* op = dyn_cast<LoadInst>(&instruction))
-            values.try_emplace(op, load(*op));
         else if (auto* op = dyn_cast<GetElementPtrInst>(&instruction))
             values.try_emplace(op, pointer_offset(*op));
         else if (auto* op = dyn_cast<IntrinsicInst>(&instruction))
             values.try_emplace(op, intrinsic(*op));
-        else
-            require(isa<PHINode>(instruction));
+        else if (!isa<PHINode>(instruction))
+            lower_memory(instruction);
     }
 
     Scalar layout_shared(const GlobalVariable& variable)
