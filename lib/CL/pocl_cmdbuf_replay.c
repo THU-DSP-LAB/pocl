@@ -267,8 +267,8 @@ validate_replay_queue (cl_command_queue recorded, cl_command_queue execution)
     return CL_INVALID_COMMAND_QUEUE;
   if (execution->context != recorded->context)
     return CL_INVALID_CONTEXT;
-  if (execution->device != recorded->device)
-    return CL_INVALID_DEVICE;
+  POCL_RETURN_ERROR_ON (execution->device != recorded->device, CL_INVALID_DEVICE,
+                        "Execution queue targets a different device than the recorded queue\n");
   cl_command_queue_properties properties = POCL_ATOMIC_LOAD (execution->properties);
   cl_command_queue_properties required = execution->device->cmdbuf_required_properties;
   cl_command_queue_properties supported = execution->device->cmdbuf_supported_properties;
