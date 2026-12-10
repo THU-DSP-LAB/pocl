@@ -158,7 +158,10 @@ bool validCasOrders(AtomicOrdering Success, AtomicOrdering Failure) {
     return true;
   if (Failure == A::SequentiallyConsistent)
     return Success == A::SequentiallyConsistent;
-  return Failure == A::Acquire && isAcquireOrStronger(Success);
+  // Release orders the successful write, while acquire orders the value
+  // observed on failure. Keep each order on its own CAS outcome.
+  return Failure == A::Acquire &&
+         (Success == A::Release || isAcquireOrStronger(Success));
 }
 
 bool validOrders(Operation Kind, Order Success, Order Failure) {

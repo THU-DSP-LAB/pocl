@@ -15,6 +15,7 @@ inline constexpr unsigned TypedGlobalSpace = 1;
 inline constexpr unsigned TypedSharedSpace = 3;
 
 enum class TypedFence { None, AcqRel, Sequential };
+enum class FencePredicate { Always, CasSuccess, CasFailure };
 
 struct TypedAtomicOperation {
     unsigned address_space;
@@ -23,7 +24,7 @@ struct TypedAtomicOperation {
     std::string_view scope;
     TypedFence before;
     TypedFence after;
-    bool acquire_on_success;
+    FencePredicate after_predicate;
 };
 
 std::optional<TypedAtomicOperation> analyzeTypedAtomic(const llvm::Instruction& instruction);

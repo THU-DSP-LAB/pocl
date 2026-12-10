@@ -111,9 +111,9 @@ const char *ordering(bool Acquire, bool Release) {
   return Release ? "release" : "relaxed";
 }
 
-bool acquireOnSuccessOnly(const MemoryOp &Access) {
-  return Access.Compare && isAcquireOrStronger(Access.Success) &&
-         !isAcquireOrStronger(Access.Failure);
+bool conditionalAcquire(const MemoryOp &Access) {
+  return Access.Compare &&
+         (isAcquireOrStronger(Access.Success) != isAcquireOrStronger(Access.Failure));
 }
 
 std::string sharedCasLoop(const ScopedRmw &Op, StringRef Qualifiers) {
@@ -151,7 +151,7 @@ std::string assembly(const TargetOp &Target) {
   const auto &Access = Target.Access;
   const auto TypeBits = std::to_string(Access.Type->getBitWidth());
   bool Acquire = isAcquireOrStronger(Access.Success) &&
-                 !isa<StoreInst>(Access.IR) && !acquireOnSuccessOnly(Access);
+                 !isa<StoreInst>(Access.IR) && !conditionalAcquire(Access);
   bool Release =
       isReleaseOrStronger(Access.Success) && !isa<LoadInst>(Access.IR);
   const std::string Qualifiers = (Twine(".") + ordering(Acquire, Release) +
@@ -170,9 +170,11 @@ std::string assembly(const TargetOp &Target) {
     return rmwAssembly(Target, Qualifiers, Code);
 
   Code += "atom" + Qualifiers + ".cas.b" + TypeBits + " $0, [$1], $2, $3;";
-  if (acquireOnSuccessOnly(Access))
-    Code += "{ .reg .pred p; setp.eq.u" + TypeBits +
+  if (conditionalAcquire(Access)) {
+    const char *Comparison = isAcquireOrStronger(Access.Success) ? "eq" : "ne";
+    Code += std::string("{ .reg .pred p; setp.") + Comparison + ".u" + TypeBits +
             " p, $0, $2; @p fence.acq_rel." + Target.Scope.str() + "; }";
+  }
   return Code;
 }
 

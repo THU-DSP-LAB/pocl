@@ -28,7 +28,7 @@ protected:
 
     explicit ControlEmitter(ControlFlow plan);
     ~ControlEmitter() = default;
-    void emit_predicated_fence(std::string_view fence);
+    void emit_predicated_fence(std::string_view fence, bool on_success);
     void emit_cfg();
 };
 

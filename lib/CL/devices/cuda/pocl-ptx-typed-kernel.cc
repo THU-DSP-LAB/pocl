@@ -301,8 +301,11 @@ class Lowering : private ControlEmitter {
             << encodeRmw(*access, {address, packed_expected, old}, "cas");
         compare_equality(old, expected, true);
         const auto after = encodeFence(*access, access->after);
-        if (access->acquire_on_success) emit_predicated_fence(after);
-        else out << after;
+        switch (access->after_predicate) {
+        case pocl::cuda::FencePredicate::Always: out << after; break;
+        case pocl::cuda::FencePredicate::CasSuccess: emit_predicated_fence(after, true); break;
+        case pocl::cuda::FencePredicate::CasFailure: emit_predicated_fence(after, false); break;
+        }
         return {old, predicate_value()};
     }
 

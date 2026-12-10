@@ -71,19 +71,20 @@ bool legal_order(AtomicOrdering order)
 struct Ordering {
     TypedFence before;
     TypedFence after;
-    bool acquire_on_success;
+    FencePredicate after_predicate;
 };
 
 Ordering fence_order(const AtomicInstruction& op)
 {
     const bool acquire = op.read && isAcquireOrStronger(op.order);
+    const bool acquire_on_failure = isAcquireOrStronger(op.failure);
     const bool release = op.write && isReleaseOrStronger(op.order);
     const auto before = op.order == AtomicOrdering::SequentiallyConsistent
         ? TypedFence::Sequential : (release ? TypedFence::AcqRel : TypedFence::None);
-    const auto after = acquire ? TypedFence::AcqRel : TypedFence::None;
-    const bool success = acquire && op.failure != AtomicOrdering::NotAtomic &&
-                         !isAcquireOrStronger(op.failure);
-    return {before, after, success};
+    const auto after = acquire || acquire_on_failure ? TypedFence::AcqRel : TypedFence::None;
+    if (op.failure == AtomicOrdering::NotAtomic || acquire == acquire_on_failure)
+        return {before, after, FencePredicate::Always};
+    return {before, after, acquire ? FencePredicate::CasSuccess : FencePredicate::CasFailure};
 }
 
 TypedAtomicOperation operation(const AtomicInstruction& access, AtomicScope scope)
@@ -92,10 +93,10 @@ TypedAtomicOperation operation(const AtomicInstruction& access, AtomicScope scop
     const auto space = access.address->getType()->getPointerAddressSpace();
     const unsigned bits = access.word->getIntegerBitWidth();
     if (space == TypedSharedSpace || scope == AtomicScope::WorkGroup)
-        return {space, bits, 0, "sm", fences.before, fences.after, fences.acquire_on_success};
+        return {space, bits, 0, "sm", fences.before, fences.after, fences.after_predicate};
     const bool system = scope == AtomicScope::System;
     return {space, bits, system ? 1u : 0u, system ? "sys" : "gpu",
-            fences.before, fences.after, fences.acquire_on_success};
+            fences.before, fences.after, fences.after_predicate};
 }
 
 bool valid(const AtomicInstruction& access)
