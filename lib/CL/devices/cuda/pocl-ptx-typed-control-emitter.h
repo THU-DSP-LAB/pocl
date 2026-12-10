@@ -12,6 +12,8 @@ class Value;
 namespace pocl::cuda::typed {
 
 class ControlEmitter : protected ScalarEmitter {
+    unsigned next_fence_label = 0;
+
     void emit_block(const llvm::BasicBlock& block);
     void await_group(const std::string& token, unsigned index);
     void emit_branch(const llvm::BranchInst& instruction);

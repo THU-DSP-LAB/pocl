@@ -27,8 +27,12 @@ ControlEmitter::ControlEmitter(ControlFlow plan) : flow(std::move(plan)) {}
 void ControlEmitter::emit_predicated_fence(std::string_view fence, bool on_success)
 {
     // P0 is the CAS result. UR0 is only live as edge scratch between blocks.
+    // Uniform fences still execute with EXEC=0, so branch around an empty cohort.
+    const auto done = "cas_fence_done_" + std::to_string(next_fence_label++);
     out << "    mset___x_p dst=UR0, src0=P0, mod.mask_op="
-        << (on_success ? "and" : "andn1") << '\n' << fence
+        << (on_success ? "and" : "andn1") << '\n'
+        << "    mbz__i target=" << done << '\n' << fence
+        << done << ":\n"
         << "    mset___x_x dst=URZ, src0=UR0, mod.mask_op=nop\n";
 }
 
