@@ -21,6 +21,7 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
 #include "pocl_cl.h"
 #include "pocl_debug.h"
 #include "pocl_util.h"
@@ -233,6 +234,9 @@ POname (clCreateCommandBufferKHR) (
     }
   if (errcode_ret != NULL)
     *errcode_ret = status;
+  POCL_WITNESS ("count=%u queues=%d props=%u flags=0x%llx status=%d",
+                num_queues, queues != NULL, parsed.count,
+                (unsigned long long)parsed.flags, status);
   return buffer;
 }
 POsym (clCreateCommandBufferKHR)

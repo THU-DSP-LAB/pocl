@@ -21,6 +21,7 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
 #include "pocl.h"
 #include "pocl_cl.h"
 #include "pocl_cmdbuf.h"
@@ -57,7 +58,10 @@ POname (clEnqueueCommandBufferKHR) (cl_uint num_queues,
                        .events = event_wait_list },
         .output = event_p,
       };
-      return pocl_enqueue_command_buffer_replay (command_buffer, &submission);
+      errcode = pocl_enqueue_command_buffer_replay (command_buffer, &submission);
+      POCL_WITNESS ("count=%u queues=%d events=%u status=%d", num_queues,
+                    queues != NULL, num_events_in_wait_list, errcode);
+      return errcode;
     }
 
   cl_uint num_used_queues = command_buffer->num_queues;

@@ -21,6 +21,10 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
+#define POCL_GETINFO_RESULT(status)                                           \
+  POCL_WITNESS_INFO (param_name, status, "props=%u",                          \
+                     command_buffer->num_properties)
 #include "pocl_cl.h"
 #include "pocl_util.h"
 
@@ -100,6 +104,7 @@ POname (clGetCommandBufferInfoKHR) (
 #undef PARAM_SIZE
 #undef PARAM_VALUE
 
+  POCL_GETINFO_RESULT (CL_SUCCESS);
   return CL_SUCCESS;
 }
 POsym (clGetCommandBufferInfoKHR)

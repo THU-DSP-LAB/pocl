@@ -21,6 +21,7 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
 #include "pocl_util.h"
 
 CL_API_ENTRY cl_int CL_API_ENTRY POname (clGetHostTimer) (
@@ -34,8 +35,12 @@ CL_API_ENTRY cl_int CL_API_ENTRY POname (clGetHostTimer) (
   POCL_RETURN_ERROR_COND (host_timestamp == NULL, CL_INVALID_VALUE);
 
   if (device->ops->get_synchronized_timestamps)
-    return device->ops->get_synchronized_timestamps (device, NULL,
-                                                     host_timestamp);
+    {
+      cl_int status = device->ops->get_synchronized_timestamps (
+          device, NULL, host_timestamp);
+      POCL_WITNESS ("status=%d", status);
+      return status;
+    }
   POCL_RETURN_ERROR (CL_INVALID_OPERATION,
                      "Selected device "
                      "does not support timestamp synchronization\n");

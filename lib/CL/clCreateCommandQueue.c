@@ -21,6 +21,7 @@
    THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
 #include "pocl_cl.h"
 #include "pocl_cq_profiling.h"
 #include "pocl_util.h"
@@ -125,6 +126,8 @@ create_queue (cl_context context, cl_device_id device,
   return command_queue;
 
 ERROR:
+    POCL_WITNESS ("properties=0x%llx status=%d",
+                  (unsigned long long)properties, errcode);
     if(errcode_ret)
     {
         *errcode_ret = errcode;

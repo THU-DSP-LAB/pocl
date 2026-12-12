@@ -21,6 +21,9 @@
    THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
+#define POCL_GETINFO_RESULT(status)                                           \
+  POCL_WITNESS_INFO (param_name, status, "capacity=%zu", param_value_size)
 #include "pocl_util.h"
 #include "devices.h"
 #include "utlist.h"

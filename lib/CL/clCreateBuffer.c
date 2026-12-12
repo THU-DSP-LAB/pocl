@@ -23,6 +23,7 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
 #include "pocl_cl.h"
 #include "common.h"
 #include "devices.h"
@@ -430,7 +431,11 @@ create_buffer (const memobject_create_info *description, cl_int *errcode_ret)
         {
           const size_t offset = (uintptr_t)host_ptr - (uintptr_t)item->vm_ptr;
           if (size > item->size - offset)
-            errcode = CL_INVALID_BUFFER_SIZE;
+            {
+              errcode = CL_INVALID_BUFFER_SIZE;
+              POCL_WITNESS ("size=%zu available=%zu status=%d", size,
+                            item->size - offset, errcode);
+            }
           else
             {
               host_ptr_is_svm = CL_TRUE;

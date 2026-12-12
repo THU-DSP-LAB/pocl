@@ -449,19 +449,28 @@ const char *pocl_str_append (const char **dst, const char *src);
  * code can be shared.
  */
 
+#ifndef POCL_GETINFO_RESULT
+#define POCL_GETINFO_RESULT(status) ((void)0)
+#endif
+
 #define POCL_RETURN_GETINFO_INNER(__SIZE__, MEMASSIGN)                        \
   do                                                                          \
     {                                                                         \
       if (param_value)                                                        \
         {                                                                     \
-          POCL_RETURN_ERROR_ON (                                              \
-              (param_value_size < __SIZE__), CL_INVALID_VALUE,                \
-              "param_value_size (%zu) smaller than actual size (%zu)\n",      \
-              param_value_size, (size_t)(__SIZE__));                          \
+          if (param_value_size < __SIZE__)                                    \
+            {                                                                 \
+              POCL_GETINFO_RESULT (CL_INVALID_VALUE);                         \
+              POCL_RETURN_ERROR (                                             \
+                  CL_INVALID_VALUE,                                           \
+                  "param_value_size (%zu) smaller than actual size (%zu)\n",  \
+                  param_value_size, (size_t)(__SIZE__));                      \
+            }                                                                 \
           MEMASSIGN;                                                          \
         }                                                                     \
       if (param_value_size_ret)                                               \
         *param_value_size_ret = __SIZE__;                                     \
+      POCL_GETINFO_RESULT (CL_SUCCESS);                                       \
       return CL_SUCCESS;                                                      \
     }                                                                         \
   while (0)

@@ -22,6 +22,7 @@
    THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
 #include "pocl_cl.h"
 #include "pocl_util.h"
 #include <string.h>
@@ -149,6 +150,8 @@ POname(clCreateProgramWithSource)(cl_context context,
 
   if (errcode_ret != NULL)
     *errcode_ret = CL_SUCCESS;
+  POCL_WITNESS ("strings=%u lengths=%d status=%d", count, lengths != NULL,
+                CL_SUCCESS);
   return program;
 
 ERROR:

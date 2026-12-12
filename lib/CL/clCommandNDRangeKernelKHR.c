@@ -21,6 +21,7 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
 #include "pocl_cl.h"
 #include "pocl_cmdbuf.h"
 #include "pocl_mutable_dispatch.h"
@@ -52,7 +53,9 @@ POname (clCommandNDRangeKernelKHR) (
         properties, num_sync_points_in_wait_list, sync_point_wait_list,
         sync_point, mutable_handle
       };
-      return pocl_record_mutable_dispatch (command_buffer, kernel, &request);
+      errcode = pocl_record_mutable_dispatch (command_buffer, kernel, &request);
+      POCL_WITNESS ("properties=%d status=%d", properties != NULL, errcode);
+      return errcode;
     }
 
   _cl_command_node *recorded = NULL;

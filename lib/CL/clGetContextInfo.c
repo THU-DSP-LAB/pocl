@@ -21,6 +21,10 @@
    THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
+#define POCL_GETINFO_RESULT(status)                                           \
+  POCL_WITNESS_INFO (param_name, status, "devices=%u",                        \
+                     context->num_create_devices)
 #include <assert.h>
 #include "pocl_util.h"
 

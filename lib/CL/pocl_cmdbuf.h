@@ -25,6 +25,7 @@
 #ifndef POCL_CMDBUF_H
 #define POCL_CMDBUF_H
 
+#include "pocl_host_witness.h"
 #include "pocl_cl.h"
 
 #ifdef __cplusplus
@@ -79,6 +80,21 @@ cl_int pocl_cmdbuf_validate_non_dispatch_properties (
 #ifdef __cplusplus
 }
 #endif
+
+/* Keep the identity of the recording API that rejected the handle. */
+#define POCL_VALIDATE_COMMAND_PROPERTIES(buffer, props, handle)                \
+  do                                                                          \
+    {                                                                         \
+      cl_int status = pocl_cmdbuf_validate_non_dispatch_properties (           \
+          buffer, props, handle);                                             \
+      if (status != CL_SUCCESS)                                               \
+        {                                                                     \
+          POCL_WITNESS ("mutable=%d properties=%d status=%d",                 \
+                        (handle) != NULL, (props) != NULL, status);            \
+          return status;                                                      \
+        }                                                                     \
+    }                                                                         \
+  while (0)
 
 #define SETUP_MUTABLE_HANDLE                                                  \
   _cl_command_node *cmd_temp = NULL;                                          \

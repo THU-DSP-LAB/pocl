@@ -22,6 +22,7 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
 #include "pocl_mem_management.h"
 #include "pocl_util.h"
 #include "utlist.h"
@@ -232,6 +233,8 @@ pocl_cmdbuf_record_command (cl_command_buffer_khr command_buffer,
                           && cmd->mutable_dispatch->has_handle)))
         pocl_register_mutable_handle (cmd);
     }
+  POCL_WITNESS ("type=0x%x state=%u status=%d", cmd->type,
+                command_buffer->state, status);
   POCL_UNLOCK (command_buffer->mutex);
   return status;
 }

@@ -22,6 +22,7 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
 #include "devices.h"
 #include "pocl_cl.h"
 #include "pocl_shared.h"
@@ -156,6 +157,8 @@ POname(clSVMAlloc)(cl_context context,
 
   POCL_ATOMIC_INC (svm_buffer_c);
 
+  POCL_WITNESS ("size=%zu flags=0x%llx allocated=1", size,
+                (unsigned long long)flags);
   return ptr;
 }
 POsym(clSVMAlloc)

@@ -21,6 +21,10 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
+#define POCL_GETINFO_RESULT(status)                                           \
+  POCL_WITNESS_INFO (param_name, status, "props=%u",                          \
+                     (unsigned)command_queue->num_queue_properties)
 #include "pocl_util.h"
 
 

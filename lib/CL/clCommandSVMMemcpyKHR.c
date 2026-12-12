@@ -40,10 +40,8 @@ POname (clCommandSVMMemcpyKHR) (
     command_buffer, &command_queue, mutable_handle);
   if (errcode != CL_SUCCESS)
     return errcode;
-  errcode = pocl_cmdbuf_validate_non_dispatch_properties (
-      command_buffer, properties, mutable_handle);
-  if (errcode != CL_SUCCESS)
-    return errcode;
+  POCL_VALIDATE_COMMAND_PROPERTIES (command_buffer, properties,
+                                    mutable_handle);
   SETUP_MUTABLE_HANDLE;
 
   return pocl_svm_memcpy_common (

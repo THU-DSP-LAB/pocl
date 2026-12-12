@@ -42,10 +42,8 @@ POname (clCommandFillBufferKHR) (
     command_buffer, &command_queue, mutable_handle);
   if (errcode != CL_SUCCESS)
     return errcode;
-  errcode = pocl_cmdbuf_validate_non_dispatch_properties (
-      command_buffer, properties, mutable_handle);
-  if (errcode != CL_SUCCESS)
-    return errcode;
+  POCL_VALIDATE_COMMAND_PROPERTIES (command_buffer, properties,
+                                    mutable_handle);
   const pocl_buffer_fill_request request = {
     .command_buffer = command_buffer, .queue = command_queue, .buffer = buffer,
     .pattern = pattern, .pattern_size = pattern_size, .offset = offset,

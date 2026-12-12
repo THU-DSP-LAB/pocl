@@ -21,6 +21,7 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
 #include "pocl_mutable_dispatch.h"
 
 CL_API_ENTRY cl_int CL_API_CALL
@@ -47,6 +48,7 @@ POname (clFinalizeCommandBufferKHR) (cl_command_buffer_khr command_buffer)
               ? CL_COMMAND_BUFFER_STATE_FINALIZED_KHR
               : CL_COMMAND_BUFFER_STATE_EXECUTABLE_KHR;
     }
+  POCL_WITNESS ("state=%u status=%d", command_buffer->state, status);
   POCL_UNLOCK (command_buffer->mutex);
   return status;
 }

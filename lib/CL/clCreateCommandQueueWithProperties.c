@@ -21,6 +21,7 @@
    THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
 #include "pocl_util.h"
 
 CL_API_ENTRY cl_command_queue CL_API_CALL
@@ -204,6 +205,9 @@ POsym (clCreateCommandQueueWithProperties)
   POCL_UNLOCK_OBJ (command_queue);
   if (old_properties)
     *old_properties = previous;
+  POCL_WITNESS ("before=%llu after=%llu enable=%u status=%d",
+                (unsigned long long)previous, (unsigned long long)current,
+                enable, CL_SUCCESS);
   return CL_SUCCESS;
 }
 POsym (clSetCommandQueueProperty)

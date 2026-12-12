@@ -23,11 +23,22 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
 #include "pocl_runtime_config.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Sample the opt-in once at library load, before any API can run. */
+int pocl_host_witness_enabled;
+
+static void __attribute__ ((constructor))
+init_host_witness (void)
+{
+  const char *value = getenv ("YANG_POCL_HOST_WITNESS_TRACE");
+  pocl_host_witness_enabled = value != NULL && strcmp (value, "1") == 0;
+}
 
 #ifdef _WIN32
 

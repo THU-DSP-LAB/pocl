@@ -1,3 +1,6 @@
+#include "pocl_host_witness.h"
+#define POCL_GETINFO_RESULT(status)                                           \
+  POCL_WITNESS_INFO (param_name, status, "type=0x%x", image->type)
 #include "pocl_util.h"
 #include "pocl_image_util.h"
 

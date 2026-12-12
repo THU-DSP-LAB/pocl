@@ -22,6 +22,7 @@
    THE SOFTWARE.
 */
 
+#include "pocl_host_witness.h"
 #include "pocl_cl.h"
 #include "pocl_util.h"
 #include "pocl_file_util.h"
@@ -87,7 +88,10 @@ POname(clGetProgramBuildInfo)(cl_program            program,
     {
       cl_program_binary_type type = state->status == CL_BUILD_SUCCESS
                                         ? state->output_type : state->input_type;
-      POCL_RETURN_GETINFO (cl_program_binary_type, type);
+      POCL_RETURN_GETINFO_INNER (sizeof (type), {
+        *(cl_program_binary_type *)param_value = type;
+        POCL_WITNESS_INFO (param_name, CL_SUCCESS, "binary=%u", type);
+      });
     }
 
   case CL_PROGRAM_BUILD_GLOBAL_VARIABLE_TOTAL_SIZE:

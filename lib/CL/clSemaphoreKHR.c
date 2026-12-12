@@ -1,3 +1,8 @@
+#include "pocl_host_witness.h"
+#define POCL_GETINFO_RESULT(status)                                           \
+  POCL_WITNESS_INFO (param_name, status, "devices=%u props=%zu",              \
+                     semaphore->context->num_create_devices,                  \
+                     semaphore->properties_size)
 #include "pocl_semaphore.h"
 #include "pocl_mem_management.h"
 #include "pocl_util.h"
@@ -325,7 +330,12 @@ validate_enqueue (cl_command_queue queue, const semaphore_request *request)
       const cl_int event_status = event->status;
       POCL_UNLOCK_OBJ (event);
       if (event_status < CL_COMPLETE)
-        return CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST;
+        {
+          status = CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST;
+          POCL_WITNESS ("type=0x%x event=%d status=%d", request->type,
+                        event_status, status);
+          return status;
+        }
     }
   return CL_SUCCESS;
 }

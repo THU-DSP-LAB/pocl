@@ -1,3 +1,4 @@
+#include "pocl_host_witness.h"
 #include "pocl_cl.h"
 
 CL_API_ENTRY cl_int CL_API_CALL
@@ -23,6 +24,7 @@ POname (clSetMemObjectDestructorCallback) (
   mem->destructor_callbacks = callback;
   POCL_UNLOCK_OBJ (mem);
 
+  POCL_WITNESS ("registered=1 status=%d", CL_SUCCESS);
   return CL_SUCCESS;
 }
 POsym(clSetMemObjectDestructorCallback)

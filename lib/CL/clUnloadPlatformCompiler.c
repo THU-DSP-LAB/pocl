@@ -21,6 +21,7 @@
  *    THE SOFTWARE.
  **/
 
+#include "pocl_host_witness.h"
 #include "pocl_cl.h"
 #include "pocl_llvm.h"
 #include "pocl_shared.h"
@@ -40,6 +41,7 @@ CL_API_SUFFIX__VERSION_1_2
     }
 #endif
   pocl_check_uninit_devices ();
+  POCL_WITNESS ("status=%d", CL_SUCCESS);
   return CL_SUCCESS;
 }
 POsym(clUnloadPlatformCompiler)
