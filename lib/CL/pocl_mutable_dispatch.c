@@ -1,9 +1,26 @@
 /* SPDX-License-Identifier: MIT */
 #include "pocl_mutable_dispatch.h"
 #include "pocl_cmdbuf.h"
+#include "pocl_host_witness.h"
 #include "pocl_mem_management.h"
 #include "pocl_shared.h"
 #include "pocl_util.h"
+
+static cl_int
+validate_dispatch_fields (const cl_command_properties_khr *property,
+                          cl_mutable_dispatch_fields_khr supported)
+{
+  if (!supported)
+    return CL_INVALID_VALUE;
+  if (property[1] & ~POCL_MUTABLE_DISPATCH_ALL_FIELDS)
+    {
+      POCL_WITNESS ("reason=invalid_fields property=0x%llx fields=0x%llx status=%d",
+                    (unsigned long long)property[0],
+                    (unsigned long long)property[1], CL_INVALID_VALUE);
+      return CL_INVALID_VALUE;
+    }
+  return (property[1] & ~supported) ? CL_INVALID_OPERATION : CL_SUCCESS;
+}
 
 static cl_int
 record_property (pocl_mutable_dispatch *dispatch,
@@ -19,18 +36,21 @@ record_property (pocl_mutable_dispatch *dispatch,
   switch (property[0])
     {
     case CL_MUTABLE_DISPATCH_UPDATABLE_FIELDS_KHR:
-      if (!supported || (property[1] & ~POCL_MUTABLE_DISPATCH_ALL_FIELDS))
-        return CL_INVALID_VALUE;
-      if (property[1] & ~supported)
-        return CL_INVALID_OPERATION;
-      dispatch->fields = property[1];
-      break;
+      {
+        cl_int status = validate_dispatch_fields (property, supported);
+        if (status != CL_SUCCESS)
+          return status;
+        dispatch->fields = property[1];
+        break;
+      }
     case CL_MUTABLE_DISPATCH_ASSERTS_KHR:
       if (!supported || (property[1] & ~no_groups))
         return CL_INVALID_VALUE;
       dispatch->assert_no_more_groups |= (property[1] & no_groups) != 0;
       break;
     default:
+      POCL_WITNESS ("reason=unknown_property property=0x%llx status=%d",
+                    (unsigned long long)property[0], CL_INVALID_VALUE);
       return CL_INVALID_VALUE;
     }
   dispatch->properties[dispatch->property_count++] = property[0];

@@ -20,16 +20,12 @@
    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
    IN THE SOFTWARE.
 */
-#include "pocl_host_witness.h"
 #include "pocl_cl.h"
 
 CL_API_ENTRY cl_int CL_API_CALL POname (clSetDefaultDeviceCommandQueue) (
     cl_context context, cl_device_id device,
     cl_command_queue command_queue) CL_API_SUFFIX__VERSION_2_1
 {
-  const cl_int status = CL_INVALID_OPERATION;
-  POCL_WITNESS ("context=%d device=%d queue=%d status=%d", context != NULL,
-                device != NULL, command_queue != NULL, status);
-  return status;
+  return CL_INVALID_OPERATION;
 }
 POsym (clSetDefaultDeviceCommandQueue)
