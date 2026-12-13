@@ -53970,12 +53970,7 @@ double16 convert_double16_rtn(uchar16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtz(short x)
 {
-  half r = convert_half(x);
-  short y = convert_short(r);
-  ushort abs_x = abs(x);
-  ushort abs_y = abs(y);
-  half res = select(r, nextafter(r, sign(r) * (half)-INFINITY), convert_short(abs_y > abs_x));
-  return res;
+  return convert_half_rtz(convert_float(x));
 }
 #endif
 
@@ -53991,10 +53986,7 @@ half convert_half_rte(short x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtp(short x)
 {
-  half r = convert_half(x);
-  short y = convert_short(r);
-  half res = select(r, nextafter(r, (half)INFINITY), convert_short(y < x));
-  return res;
+  return convert_half_rtp(convert_float(x));
 }
 #endif
 
@@ -54002,10 +53994,7 @@ half convert_half_rtp(short x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtn(short x)
 {
-  half r = convert_half(x);
-  short y = convert_short(r);
-  half res = select(r, nextafter(r, (half)-INFINITY), convert_short(y > x));
-  return res;
+  return convert_half_rtn(convert_float(x));
 }
 #endif
 
@@ -54013,12 +54002,7 @@ half convert_half_rtn(short x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtz(short2 x)
 {
-  half2 r = convert_half2(x);
-  short2 y = convert_short2(r);
-  ushort2 abs_x = abs(x);
-  ushort2 abs_y = abs(y);
-  half2 res = select(r, nextafter(r, sign(r) * (half2)-INFINITY), convert_short2(abs_y > abs_x));
-  return res;
+  return convert_half2_rtz(convert_float2(x));
 }
 #endif
 
@@ -54034,10 +54018,7 @@ half2 convert_half2_rte(short2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtp(short2 x)
 {
-  half2 r = convert_half2(x);
-  short2 y = convert_short2(r);
-  half2 res = select(r, nextafter(r, (half2)INFINITY), convert_short2(y < x));
-  return res;
+  return convert_half2_rtp(convert_float2(x));
 }
 #endif
 
@@ -54045,10 +54026,7 @@ half2 convert_half2_rtp(short2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtn(short2 x)
 {
-  half2 r = convert_half2(x);
-  short2 y = convert_short2(r);
-  half2 res = select(r, nextafter(r, (half2)-INFINITY), convert_short2(y > x));
-  return res;
+  return convert_half2_rtn(convert_float2(x));
 }
 #endif
 
@@ -54056,12 +54034,7 @@ half2 convert_half2_rtn(short2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtz(short3 x)
 {
-  half3 r = convert_half3(x);
-  short3 y = convert_short3(r);
-  ushort3 abs_x = abs(x);
-  ushort3 abs_y = abs(y);
-  half3 res = select(r, nextafter(r, sign(r) * (half3)-INFINITY), convert_short3(abs_y > abs_x));
-  return res;
+  return convert_half3_rtz(convert_float3(x));
 }
 #endif
 
@@ -54077,10 +54050,7 @@ half3 convert_half3_rte(short3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtp(short3 x)
 {
-  half3 r = convert_half3(x);
-  short3 y = convert_short3(r);
-  half3 res = select(r, nextafter(r, (half3)INFINITY), convert_short3(y < x));
-  return res;
+  return convert_half3_rtp(convert_float3(x));
 }
 #endif
 
@@ -54088,10 +54058,7 @@ half3 convert_half3_rtp(short3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtn(short3 x)
 {
-  half3 r = convert_half3(x);
-  short3 y = convert_short3(r);
-  half3 res = select(r, nextafter(r, (half3)-INFINITY), convert_short3(y > x));
-  return res;
+  return convert_half3_rtn(convert_float3(x));
 }
 #endif
 
@@ -54099,12 +54066,7 @@ half3 convert_half3_rtn(short3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtz(short4 x)
 {
-  half4 r = convert_half4(x);
-  short4 y = convert_short4(r);
-  ushort4 abs_x = abs(x);
-  ushort4 abs_y = abs(y);
-  half4 res = select(r, nextafter(r, sign(r) * (half4)-INFINITY), convert_short4(abs_y > abs_x));
-  return res;
+  return convert_half4_rtz(convert_float4(x));
 }
 #endif
 
@@ -54120,10 +54082,7 @@ half4 convert_half4_rte(short4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtp(short4 x)
 {
-  half4 r = convert_half4(x);
-  short4 y = convert_short4(r);
-  half4 res = select(r, nextafter(r, (half4)INFINITY), convert_short4(y < x));
-  return res;
+  return convert_half4_rtp(convert_float4(x));
 }
 #endif
 
@@ -54131,10 +54090,7 @@ half4 convert_half4_rtp(short4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtn(short4 x)
 {
-  half4 r = convert_half4(x);
-  short4 y = convert_short4(r);
-  half4 res = select(r, nextafter(r, (half4)-INFINITY), convert_short4(y > x));
-  return res;
+  return convert_half4_rtn(convert_float4(x));
 }
 #endif
 
@@ -54142,12 +54098,7 @@ half4 convert_half4_rtn(short4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtz(short8 x)
 {
-  half8 r = convert_half8(x);
-  short8 y = convert_short8(r);
-  ushort8 abs_x = abs(x);
-  ushort8 abs_y = abs(y);
-  half8 res = select(r, nextafter(r, sign(r) * (half8)-INFINITY), convert_short8(abs_y > abs_x));
-  return res;
+  return convert_half8_rtz(convert_float8(x));
 }
 #endif
 
@@ -54163,10 +54114,7 @@ half8 convert_half8_rte(short8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtp(short8 x)
 {
-  half8 r = convert_half8(x);
-  short8 y = convert_short8(r);
-  half8 res = select(r, nextafter(r, (half8)INFINITY), convert_short8(y < x));
-  return res;
+  return convert_half8_rtp(convert_float8(x));
 }
 #endif
 
@@ -54174,10 +54122,7 @@ half8 convert_half8_rtp(short8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtn(short8 x)
 {
-  half8 r = convert_half8(x);
-  short8 y = convert_short8(r);
-  half8 res = select(r, nextafter(r, (half8)-INFINITY), convert_short8(y > x));
-  return res;
+  return convert_half8_rtn(convert_float8(x));
 }
 #endif
 
@@ -54185,12 +54130,7 @@ half8 convert_half8_rtn(short8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtz(short16 x)
 {
-  half16 r = convert_half16(x);
-  short16 y = convert_short16(r);
-  ushort16 abs_x = abs(x);
-  ushort16 abs_y = abs(y);
-  half16 res = select(r, nextafter(r, sign(r) * (half16)-INFINITY), convert_short16(abs_y > abs_x));
-  return res;
+  return convert_half16_rtz(convert_float16(x));
 }
 #endif
 
@@ -54206,10 +54146,7 @@ half16 convert_half16_rte(short16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtp(short16 x)
 {
-  half16 r = convert_half16(x);
-  short16 y = convert_short16(r);
-  half16 res = select(r, nextafter(r, (half16)INFINITY), convert_short16(y < x));
-  return res;
+  return convert_half16_rtp(convert_float16(x));
 }
 #endif
 
@@ -54217,10 +54154,7 @@ half16 convert_half16_rtp(short16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtn(short16 x)
 {
-  half16 r = convert_half16(x);
-  short16 y = convert_short16(r);
-  half16 res = select(r, nextafter(r, (half16)-INFINITY), convert_short16(y > x));
-  return res;
+  return convert_half16_rtn(convert_float16(x));
 }
 #endif
 
@@ -54564,12 +54498,7 @@ double16 convert_double16_rtn(short16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtz(ushort x)
 {
-  half r = convert_half(x);
-  ushort y = convert_ushort(r);
-  ushort abs_x = abs(x);
-  ushort abs_y = abs(y);
-  half res = select(r, nextafter(r, sign(r) * (half)-INFINITY), convert_short(abs_y > abs_x));
-  return res;
+  return convert_half_rtz(convert_float(x));
 }
 #endif
 
@@ -54585,10 +54514,7 @@ half convert_half_rte(ushort x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtp(ushort x)
 {
-  half r = convert_half(x);
-  ushort y = convert_ushort(r);
-  half res = select(r, nextafter(r, (half)INFINITY), convert_short(y < x));
-  return res;
+  return convert_half_rtp(convert_float(x));
 }
 #endif
 
@@ -54596,10 +54522,7 @@ half convert_half_rtp(ushort x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtn(ushort x)
 {
-  half r = convert_half(x);
-  ushort y = convert_ushort(r);
-  half res = select(r, nextafter(r, (half)-INFINITY), convert_short(y > x));
-  return res;
+  return convert_half_rtn(convert_float(x));
 }
 #endif
 
@@ -54607,12 +54530,7 @@ half convert_half_rtn(ushort x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtz(ushort2 x)
 {
-  half2 r = convert_half2(x);
-  ushort2 y = convert_ushort2(r);
-  ushort2 abs_x = abs(x);
-  ushort2 abs_y = abs(y);
-  half2 res = select(r, nextafter(r, sign(r) * (half2)-INFINITY), convert_short2(abs_y > abs_x));
-  return res;
+  return convert_half2_rtz(convert_float2(x));
 }
 #endif
 
@@ -54628,10 +54546,7 @@ half2 convert_half2_rte(ushort2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtp(ushort2 x)
 {
-  half2 r = convert_half2(x);
-  ushort2 y = convert_ushort2(r);
-  half2 res = select(r, nextafter(r, (half2)INFINITY), convert_short2(y < x));
-  return res;
+  return convert_half2_rtp(convert_float2(x));
 }
 #endif
 
@@ -54639,10 +54554,7 @@ half2 convert_half2_rtp(ushort2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtn(ushort2 x)
 {
-  half2 r = convert_half2(x);
-  ushort2 y = convert_ushort2(r);
-  half2 res = select(r, nextafter(r, (half2)-INFINITY), convert_short2(y > x));
-  return res;
+  return convert_half2_rtn(convert_float2(x));
 }
 #endif
 
@@ -54650,12 +54562,7 @@ half2 convert_half2_rtn(ushort2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtz(ushort3 x)
 {
-  half3 r = convert_half3(x);
-  ushort3 y = convert_ushort3(r);
-  ushort3 abs_x = abs(x);
-  ushort3 abs_y = abs(y);
-  half3 res = select(r, nextafter(r, sign(r) * (half3)-INFINITY), convert_short3(abs_y > abs_x));
-  return res;
+  return convert_half3_rtz(convert_float3(x));
 }
 #endif
 
@@ -54671,10 +54578,7 @@ half3 convert_half3_rte(ushort3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtp(ushort3 x)
 {
-  half3 r = convert_half3(x);
-  ushort3 y = convert_ushort3(r);
-  half3 res = select(r, nextafter(r, (half3)INFINITY), convert_short3(y < x));
-  return res;
+  return convert_half3_rtp(convert_float3(x));
 }
 #endif
 
@@ -54682,10 +54586,7 @@ half3 convert_half3_rtp(ushort3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtn(ushort3 x)
 {
-  half3 r = convert_half3(x);
-  ushort3 y = convert_ushort3(r);
-  half3 res = select(r, nextafter(r, (half3)-INFINITY), convert_short3(y > x));
-  return res;
+  return convert_half3_rtn(convert_float3(x));
 }
 #endif
 
@@ -54693,12 +54594,7 @@ half3 convert_half3_rtn(ushort3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtz(ushort4 x)
 {
-  half4 r = convert_half4(x);
-  ushort4 y = convert_ushort4(r);
-  ushort4 abs_x = abs(x);
-  ushort4 abs_y = abs(y);
-  half4 res = select(r, nextafter(r, sign(r) * (half4)-INFINITY), convert_short4(abs_y > abs_x));
-  return res;
+  return convert_half4_rtz(convert_float4(x));
 }
 #endif
 
@@ -54714,10 +54610,7 @@ half4 convert_half4_rte(ushort4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtp(ushort4 x)
 {
-  half4 r = convert_half4(x);
-  ushort4 y = convert_ushort4(r);
-  half4 res = select(r, nextafter(r, (half4)INFINITY), convert_short4(y < x));
-  return res;
+  return convert_half4_rtp(convert_float4(x));
 }
 #endif
 
@@ -54725,10 +54618,7 @@ half4 convert_half4_rtp(ushort4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtn(ushort4 x)
 {
-  half4 r = convert_half4(x);
-  ushort4 y = convert_ushort4(r);
-  half4 res = select(r, nextafter(r, (half4)-INFINITY), convert_short4(y > x));
-  return res;
+  return convert_half4_rtn(convert_float4(x));
 }
 #endif
 
@@ -54736,12 +54626,7 @@ half4 convert_half4_rtn(ushort4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtz(ushort8 x)
 {
-  half8 r = convert_half8(x);
-  ushort8 y = convert_ushort8(r);
-  ushort8 abs_x = abs(x);
-  ushort8 abs_y = abs(y);
-  half8 res = select(r, nextafter(r, sign(r) * (half8)-INFINITY), convert_short8(abs_y > abs_x));
-  return res;
+  return convert_half8_rtz(convert_float8(x));
 }
 #endif
 
@@ -54757,10 +54642,7 @@ half8 convert_half8_rte(ushort8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtp(ushort8 x)
 {
-  half8 r = convert_half8(x);
-  ushort8 y = convert_ushort8(r);
-  half8 res = select(r, nextafter(r, (half8)INFINITY), convert_short8(y < x));
-  return res;
+  return convert_half8_rtp(convert_float8(x));
 }
 #endif
 
@@ -54768,10 +54650,7 @@ half8 convert_half8_rtp(ushort8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtn(ushort8 x)
 {
-  half8 r = convert_half8(x);
-  ushort8 y = convert_ushort8(r);
-  half8 res = select(r, nextafter(r, (half8)-INFINITY), convert_short8(y > x));
-  return res;
+  return convert_half8_rtn(convert_float8(x));
 }
 #endif
 
@@ -54779,12 +54658,7 @@ half8 convert_half8_rtn(ushort8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtz(ushort16 x)
 {
-  half16 r = convert_half16(x);
-  ushort16 y = convert_ushort16(r);
-  ushort16 abs_x = abs(x);
-  ushort16 abs_y = abs(y);
-  half16 res = select(r, nextafter(r, sign(r) * (half16)-INFINITY), convert_short16(abs_y > abs_x));
-  return res;
+  return convert_half16_rtz(convert_float16(x));
 }
 #endif
 
@@ -54800,10 +54674,7 @@ half16 convert_half16_rte(ushort16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtp(ushort16 x)
 {
-  half16 r = convert_half16(x);
-  ushort16 y = convert_ushort16(r);
-  half16 res = select(r, nextafter(r, (half16)INFINITY), convert_short16(y < x));
-  return res;
+  return convert_half16_rtp(convert_float16(x));
 }
 #endif
 
@@ -54811,10 +54682,7 @@ half16 convert_half16_rtp(ushort16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtn(ushort16 x)
 {
-  half16 r = convert_half16(x);
-  ushort16 y = convert_ushort16(r);
-  half16 res = select(r, nextafter(r, (half16)-INFINITY), convert_short16(y > x));
-  return res;
+  return convert_half16_rtn(convert_float16(x));
 }
 #endif
 
@@ -55158,14 +55026,7 @@ double16 convert_double16_rtn(ushort16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtz(int x)
 {
-  half r = convert_half(x);
-  int y = convert_int(r);
-  uint abs_x = abs(x);
-  uint abs_y = abs(y);
-  half res = select(r, nextafter(r, sign(r) * (half)-INFINITY), convert_short(abs_y > abs_x));
-  res = select(res, (half)(0x1.ffcp+15f), convert_short(x > (int)(65504)));
-  res = select(res, -(half)(0x1.ffcp+15f), convert_short(x < (int)(-65504)));
-  return res;
+  return convert_half_rtz(convert_float(x));
 }
 #endif
 
@@ -55181,11 +55042,7 @@ half convert_half_rte(int x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtp(int x)
 {
-  half r = convert_half(x);
-  int y = convert_int(r);
-  half res = select(r, nextafter(r, (half)INFINITY), convert_short(y < x));
-  res = select(res, -(half)(0x1.ffcp+15f), convert_short(x < (int)(-65504)));
-  return res;
+  return convert_half_rtp(convert_float(x));
 }
 #endif
 
@@ -55193,11 +55050,7 @@ half convert_half_rtp(int x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtn(int x)
 {
-  half r = convert_half(x);
-  int y = convert_int(r);
-  half res = select(r, nextafter(r, (half)-INFINITY), convert_short(y > x));
-  res = select(res, (half)(0x1.ffcp+15f), convert_short(x > (int)(65504)));
-  return res;
+  return convert_half_rtn(convert_float(x));
 }
 #endif
 
@@ -55205,14 +55058,7 @@ half convert_half_rtn(int x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtz(int2 x)
 {
-  half2 r = convert_half2(x);
-  int2 y = convert_int2(r);
-  uint2 abs_x = abs(x);
-  uint2 abs_y = abs(y);
-  half2 res = select(r, nextafter(r, sign(r) * (half2)-INFINITY), convert_short2(abs_y > abs_x));
-  res = select(res, (half2)(0x1.ffcp+15f), convert_short2(x > (int2)(65504)));
-  res = select(res, -(half2)(0x1.ffcp+15f), convert_short2(x < (int2)(-65504)));
-  return res;
+  return convert_half2_rtz(convert_float2(x));
 }
 #endif
 
@@ -55228,11 +55074,7 @@ half2 convert_half2_rte(int2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtp(int2 x)
 {
-  half2 r = convert_half2(x);
-  int2 y = convert_int2(r);
-  half2 res = select(r, nextafter(r, (half2)INFINITY), convert_short2(y < x));
-  res = select(res, -(half2)(0x1.ffcp+15f), convert_short2(x < (int2)(-65504)));
-  return res;
+  return convert_half2_rtp(convert_float2(x));
 }
 #endif
 
@@ -55240,11 +55082,7 @@ half2 convert_half2_rtp(int2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtn(int2 x)
 {
-  half2 r = convert_half2(x);
-  int2 y = convert_int2(r);
-  half2 res = select(r, nextafter(r, (half2)-INFINITY), convert_short2(y > x));
-  res = select(res, (half2)(0x1.ffcp+15f), convert_short2(x > (int2)(65504)));
-  return res;
+  return convert_half2_rtn(convert_float2(x));
 }
 #endif
 
@@ -55252,14 +55090,7 @@ half2 convert_half2_rtn(int2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtz(int3 x)
 {
-  half3 r = convert_half3(x);
-  int3 y = convert_int3(r);
-  uint3 abs_x = abs(x);
-  uint3 abs_y = abs(y);
-  half3 res = select(r, nextafter(r, sign(r) * (half3)-INFINITY), convert_short3(abs_y > abs_x));
-  res = select(res, (half3)(0x1.ffcp+15f), convert_short3(x > (int3)(65504)));
-  res = select(res, -(half3)(0x1.ffcp+15f), convert_short3(x < (int3)(-65504)));
-  return res;
+  return convert_half3_rtz(convert_float3(x));
 }
 #endif
 
@@ -55275,11 +55106,7 @@ half3 convert_half3_rte(int3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtp(int3 x)
 {
-  half3 r = convert_half3(x);
-  int3 y = convert_int3(r);
-  half3 res = select(r, nextafter(r, (half3)INFINITY), convert_short3(y < x));
-  res = select(res, -(half3)(0x1.ffcp+15f), convert_short3(x < (int3)(-65504)));
-  return res;
+  return convert_half3_rtp(convert_float3(x));
 }
 #endif
 
@@ -55287,11 +55114,7 @@ half3 convert_half3_rtp(int3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtn(int3 x)
 {
-  half3 r = convert_half3(x);
-  int3 y = convert_int3(r);
-  half3 res = select(r, nextafter(r, (half3)-INFINITY), convert_short3(y > x));
-  res = select(res, (half3)(0x1.ffcp+15f), convert_short3(x > (int3)(65504)));
-  return res;
+  return convert_half3_rtn(convert_float3(x));
 }
 #endif
 
@@ -55299,14 +55122,7 @@ half3 convert_half3_rtn(int3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtz(int4 x)
 {
-  half4 r = convert_half4(x);
-  int4 y = convert_int4(r);
-  uint4 abs_x = abs(x);
-  uint4 abs_y = abs(y);
-  half4 res = select(r, nextafter(r, sign(r) * (half4)-INFINITY), convert_short4(abs_y > abs_x));
-  res = select(res, (half4)(0x1.ffcp+15f), convert_short4(x > (int4)(65504)));
-  res = select(res, -(half4)(0x1.ffcp+15f), convert_short4(x < (int4)(-65504)));
-  return res;
+  return convert_half4_rtz(convert_float4(x));
 }
 #endif
 
@@ -55322,11 +55138,7 @@ half4 convert_half4_rte(int4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtp(int4 x)
 {
-  half4 r = convert_half4(x);
-  int4 y = convert_int4(r);
-  half4 res = select(r, nextafter(r, (half4)INFINITY), convert_short4(y < x));
-  res = select(res, -(half4)(0x1.ffcp+15f), convert_short4(x < (int4)(-65504)));
-  return res;
+  return convert_half4_rtp(convert_float4(x));
 }
 #endif
 
@@ -55334,11 +55146,7 @@ half4 convert_half4_rtp(int4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtn(int4 x)
 {
-  half4 r = convert_half4(x);
-  int4 y = convert_int4(r);
-  half4 res = select(r, nextafter(r, (half4)-INFINITY), convert_short4(y > x));
-  res = select(res, (half4)(0x1.ffcp+15f), convert_short4(x > (int4)(65504)));
-  return res;
+  return convert_half4_rtn(convert_float4(x));
 }
 #endif
 
@@ -55346,14 +55154,7 @@ half4 convert_half4_rtn(int4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtz(int8 x)
 {
-  half8 r = convert_half8(x);
-  int8 y = convert_int8(r);
-  uint8 abs_x = abs(x);
-  uint8 abs_y = abs(y);
-  half8 res = select(r, nextafter(r, sign(r) * (half8)-INFINITY), convert_short8(abs_y > abs_x));
-  res = select(res, (half8)(0x1.ffcp+15f), convert_short8(x > (int8)(65504)));
-  res = select(res, -(half8)(0x1.ffcp+15f), convert_short8(x < (int8)(-65504)));
-  return res;
+  return convert_half8_rtz(convert_float8(x));
 }
 #endif
 
@@ -55369,11 +55170,7 @@ half8 convert_half8_rte(int8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtp(int8 x)
 {
-  half8 r = convert_half8(x);
-  int8 y = convert_int8(r);
-  half8 res = select(r, nextafter(r, (half8)INFINITY), convert_short8(y < x));
-  res = select(res, -(half8)(0x1.ffcp+15f), convert_short8(x < (int8)(-65504)));
-  return res;
+  return convert_half8_rtp(convert_float8(x));
 }
 #endif
 
@@ -55381,11 +55178,7 @@ half8 convert_half8_rtp(int8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtn(int8 x)
 {
-  half8 r = convert_half8(x);
-  int8 y = convert_int8(r);
-  half8 res = select(r, nextafter(r, (half8)-INFINITY), convert_short8(y > x));
-  res = select(res, (half8)(0x1.ffcp+15f), convert_short8(x > (int8)(65504)));
-  return res;
+  return convert_half8_rtn(convert_float8(x));
 }
 #endif
 
@@ -55393,14 +55186,7 @@ half8 convert_half8_rtn(int8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtz(int16 x)
 {
-  half16 r = convert_half16(x);
-  int16 y = convert_int16(r);
-  uint16 abs_x = abs(x);
-  uint16 abs_y = abs(y);
-  half16 res = select(r, nextafter(r, sign(r) * (half16)-INFINITY), convert_short16(abs_y > abs_x));
-  res = select(res, (half16)(0x1.ffcp+15f), convert_short16(x > (int16)(65504)));
-  res = select(res, -(half16)(0x1.ffcp+15f), convert_short16(x < (int16)(-65504)));
-  return res;
+  return convert_half16_rtz(convert_float16(x));
 }
 #endif
 
@@ -55416,11 +55202,7 @@ half16 convert_half16_rte(int16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtp(int16 x)
 {
-  half16 r = convert_half16(x);
-  int16 y = convert_int16(r);
-  half16 res = select(r, nextafter(r, (half16)INFINITY), convert_short16(y < x));
-  res = select(res, -(half16)(0x1.ffcp+15f), convert_short16(x < (int16)(-65504)));
-  return res;
+  return convert_half16_rtp(convert_float16(x));
 }
 #endif
 
@@ -55428,11 +55210,7 @@ half16 convert_half16_rtp(int16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtn(int16 x)
 {
-  half16 r = convert_half16(x);
-  int16 y = convert_int16(r);
-  half16 res = select(r, nextafter(r, (half16)-INFINITY), convert_short16(y > x));
-  res = select(res, (half16)(0x1.ffcp+15f), convert_short16(x > (int16)(65504)));
-  return res;
+  return convert_half16_rtn(convert_float16(x));
 }
 #endif
 
@@ -55842,13 +55620,7 @@ double16 convert_double16_rtn(int16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtz(uint x)
 {
-  half r = convert_half(x);
-  uint y = convert_uint(r);
-  uint abs_x = abs(x);
-  uint abs_y = abs(y);
-  half res = select(r, nextafter(r, sign(r) * (half)-INFINITY), convert_short(abs_y > abs_x));
-  res = select(res, (half)(0x1.ffcp+15f), convert_short(x > (uint)(65504)));
-  return res;
+  return convert_half_rtz(convert_float(x));
 }
 #endif
 
@@ -55864,10 +55636,7 @@ half convert_half_rte(uint x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtp(uint x)
 {
-  half r = convert_half(x);
-  uint y = convert_uint(r);
-  half res = select(r, nextafter(r, (half)INFINITY), convert_short(y < x));
-  return res;
+  return convert_half_rtp(convert_float(x));
 }
 #endif
 
@@ -55875,11 +55644,7 @@ half convert_half_rtp(uint x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtn(uint x)
 {
-  half r = convert_half(x);
-  uint y = convert_uint(r);
-  half res = select(r, nextafter(r, (half)-INFINITY), convert_short(y > x));
-  res = select(res, (half)(0x1.ffcp+15f), convert_short(x > (uint)(65504)));
-  return res;
+  return convert_half_rtn(convert_float(x));
 }
 #endif
 
@@ -55887,13 +55652,7 @@ half convert_half_rtn(uint x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtz(uint2 x)
 {
-  half2 r = convert_half2(x);
-  uint2 y = convert_uint2(r);
-  uint2 abs_x = abs(x);
-  uint2 abs_y = abs(y);
-  half2 res = select(r, nextafter(r, sign(r) * (half2)-INFINITY), convert_short2(abs_y > abs_x));
-  res = select(res, (half2)(0x1.ffcp+15f), convert_short2(x > (uint2)(65504)));
-  return res;
+  return convert_half2_rtz(convert_float2(x));
 }
 #endif
 
@@ -55909,10 +55668,7 @@ half2 convert_half2_rte(uint2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtp(uint2 x)
 {
-  half2 r = convert_half2(x);
-  uint2 y = convert_uint2(r);
-  half2 res = select(r, nextafter(r, (half2)INFINITY), convert_short2(y < x));
-  return res;
+  return convert_half2_rtp(convert_float2(x));
 }
 #endif
 
@@ -55920,11 +55676,7 @@ half2 convert_half2_rtp(uint2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtn(uint2 x)
 {
-  half2 r = convert_half2(x);
-  uint2 y = convert_uint2(r);
-  half2 res = select(r, nextafter(r, (half2)-INFINITY), convert_short2(y > x));
-  res = select(res, (half2)(0x1.ffcp+15f), convert_short2(x > (uint2)(65504)));
-  return res;
+  return convert_half2_rtn(convert_float2(x));
 }
 #endif
 
@@ -55932,13 +55684,7 @@ half2 convert_half2_rtn(uint2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtz(uint3 x)
 {
-  half3 r = convert_half3(x);
-  uint3 y = convert_uint3(r);
-  uint3 abs_x = abs(x);
-  uint3 abs_y = abs(y);
-  half3 res = select(r, nextafter(r, sign(r) * (half3)-INFINITY), convert_short3(abs_y > abs_x));
-  res = select(res, (half3)(0x1.ffcp+15f), convert_short3(x > (uint3)(65504)));
-  return res;
+  return convert_half3_rtz(convert_float3(x));
 }
 #endif
 
@@ -55954,10 +55700,7 @@ half3 convert_half3_rte(uint3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtp(uint3 x)
 {
-  half3 r = convert_half3(x);
-  uint3 y = convert_uint3(r);
-  half3 res = select(r, nextafter(r, (half3)INFINITY), convert_short3(y < x));
-  return res;
+  return convert_half3_rtp(convert_float3(x));
 }
 #endif
 
@@ -55965,11 +55708,7 @@ half3 convert_half3_rtp(uint3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtn(uint3 x)
 {
-  half3 r = convert_half3(x);
-  uint3 y = convert_uint3(r);
-  half3 res = select(r, nextafter(r, (half3)-INFINITY), convert_short3(y > x));
-  res = select(res, (half3)(0x1.ffcp+15f), convert_short3(x > (uint3)(65504)));
-  return res;
+  return convert_half3_rtn(convert_float3(x));
 }
 #endif
 
@@ -55977,13 +55716,7 @@ half3 convert_half3_rtn(uint3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtz(uint4 x)
 {
-  half4 r = convert_half4(x);
-  uint4 y = convert_uint4(r);
-  uint4 abs_x = abs(x);
-  uint4 abs_y = abs(y);
-  half4 res = select(r, nextafter(r, sign(r) * (half4)-INFINITY), convert_short4(abs_y > abs_x));
-  res = select(res, (half4)(0x1.ffcp+15f), convert_short4(x > (uint4)(65504)));
-  return res;
+  return convert_half4_rtz(convert_float4(x));
 }
 #endif
 
@@ -55999,10 +55732,7 @@ half4 convert_half4_rte(uint4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtp(uint4 x)
 {
-  half4 r = convert_half4(x);
-  uint4 y = convert_uint4(r);
-  half4 res = select(r, nextafter(r, (half4)INFINITY), convert_short4(y < x));
-  return res;
+  return convert_half4_rtp(convert_float4(x));
 }
 #endif
 
@@ -56010,11 +55740,7 @@ half4 convert_half4_rtp(uint4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtn(uint4 x)
 {
-  half4 r = convert_half4(x);
-  uint4 y = convert_uint4(r);
-  half4 res = select(r, nextafter(r, (half4)-INFINITY), convert_short4(y > x));
-  res = select(res, (half4)(0x1.ffcp+15f), convert_short4(x > (uint4)(65504)));
-  return res;
+  return convert_half4_rtn(convert_float4(x));
 }
 #endif
 
@@ -56022,13 +55748,7 @@ half4 convert_half4_rtn(uint4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtz(uint8 x)
 {
-  half8 r = convert_half8(x);
-  uint8 y = convert_uint8(r);
-  uint8 abs_x = abs(x);
-  uint8 abs_y = abs(y);
-  half8 res = select(r, nextafter(r, sign(r) * (half8)-INFINITY), convert_short8(abs_y > abs_x));
-  res = select(res, (half8)(0x1.ffcp+15f), convert_short8(x > (uint8)(65504)));
-  return res;
+  return convert_half8_rtz(convert_float8(x));
 }
 #endif
 
@@ -56044,10 +55764,7 @@ half8 convert_half8_rte(uint8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtp(uint8 x)
 {
-  half8 r = convert_half8(x);
-  uint8 y = convert_uint8(r);
-  half8 res = select(r, nextafter(r, (half8)INFINITY), convert_short8(y < x));
-  return res;
+  return convert_half8_rtp(convert_float8(x));
 }
 #endif
 
@@ -56055,11 +55772,7 @@ half8 convert_half8_rtp(uint8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtn(uint8 x)
 {
-  half8 r = convert_half8(x);
-  uint8 y = convert_uint8(r);
-  half8 res = select(r, nextafter(r, (half8)-INFINITY), convert_short8(y > x));
-  res = select(res, (half8)(0x1.ffcp+15f), convert_short8(x > (uint8)(65504)));
-  return res;
+  return convert_half8_rtn(convert_float8(x));
 }
 #endif
 
@@ -56067,13 +55780,7 @@ half8 convert_half8_rtn(uint8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtz(uint16 x)
 {
-  half16 r = convert_half16(x);
-  uint16 y = convert_uint16(r);
-  uint16 abs_x = abs(x);
-  uint16 abs_y = abs(y);
-  half16 res = select(r, nextafter(r, sign(r) * (half16)-INFINITY), convert_short16(abs_y > abs_x));
-  res = select(res, (half16)(0x1.ffcp+15f), convert_short16(x > (uint16)(65504)));
-  return res;
+  return convert_half16_rtz(convert_float16(x));
 }
 #endif
 
@@ -56089,10 +55796,7 @@ half16 convert_half16_rte(uint16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtp(uint16 x)
 {
-  half16 r = convert_half16(x);
-  uint16 y = convert_uint16(r);
-  half16 res = select(r, nextafter(r, (half16)INFINITY), convert_short16(y < x));
-  return res;
+  return convert_half16_rtp(convert_float16(x));
 }
 #endif
 
@@ -56100,11 +55804,7 @@ half16 convert_half16_rtp(uint16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtn(uint16 x)
 {
-  half16 r = convert_half16(x);
-  uint16 y = convert_uint16(r);
-  half16 res = select(r, nextafter(r, (half16)-INFINITY), convert_short16(y > x));
-  res = select(res, (half16)(0x1.ffcp+15f), convert_short16(x > (uint16)(65504)));
-  return res;
+  return convert_half16_rtn(convert_float16(x));
 }
 #endif
 
@@ -56514,14 +56214,7 @@ double16 convert_double16_rtn(uint16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtz(long x)
 {
-  half r = convert_half(x);
-  long y = convert_long(r);
-  ulong abs_x = abs(x);
-  ulong abs_y = abs(y);
-  half res = select(r, nextafter(r, sign(r) * (half)-INFINITY), convert_short(abs_y > abs_x));
-  res = select(res, (half)(0x1.ffcp+15f), convert_short(x > (long)(65504)));
-  res = select(res, -(half)(0x1.ffcp+15f), convert_short(x < (long)(-65504)));
-  return res;
+  return convert_half_rtz(convert_float(x));
 }
 #endif
 
@@ -56537,11 +56230,7 @@ half convert_half_rte(long x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtp(long x)
 {
-  half r = convert_half(x);
-  long y = convert_long(r);
-  half res = select(r, nextafter(r, (half)INFINITY), convert_short(y < x));
-  res = select(res, -(half)(0x1.ffcp+15f), convert_short(x < (long)(-65504)));
-  return res;
+  return convert_half_rtp(convert_float(x));
 }
 #endif
 
@@ -56549,11 +56238,7 @@ half convert_half_rtp(long x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtn(long x)
 {
-  half r = convert_half(x);
-  long y = convert_long(r);
-  half res = select(r, nextafter(r, (half)-INFINITY), convert_short(y > x));
-  res = select(res, (half)(0x1.ffcp+15f), convert_short(x > (long)(65504)));
-  return res;
+  return convert_half_rtn(convert_float(x));
 }
 #endif
 
@@ -56561,14 +56246,7 @@ half convert_half_rtn(long x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtz(long2 x)
 {
-  half2 r = convert_half2(x);
-  long2 y = convert_long2(r);
-  ulong2 abs_x = abs(x);
-  ulong2 abs_y = abs(y);
-  half2 res = select(r, nextafter(r, sign(r) * (half2)-INFINITY), convert_short2(abs_y > abs_x));
-  res = select(res, (half2)(0x1.ffcp+15f), convert_short2(x > (long2)(65504)));
-  res = select(res, -(half2)(0x1.ffcp+15f), convert_short2(x < (long2)(-65504)));
-  return res;
+  return convert_half2_rtz(convert_float2(x));
 }
 #endif
 
@@ -56584,11 +56262,7 @@ half2 convert_half2_rte(long2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtp(long2 x)
 {
-  half2 r = convert_half2(x);
-  long2 y = convert_long2(r);
-  half2 res = select(r, nextafter(r, (half2)INFINITY), convert_short2(y < x));
-  res = select(res, -(half2)(0x1.ffcp+15f), convert_short2(x < (long2)(-65504)));
-  return res;
+  return convert_half2_rtp(convert_float2(x));
 }
 #endif
 
@@ -56596,11 +56270,7 @@ half2 convert_half2_rtp(long2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtn(long2 x)
 {
-  half2 r = convert_half2(x);
-  long2 y = convert_long2(r);
-  half2 res = select(r, nextafter(r, (half2)-INFINITY), convert_short2(y > x));
-  res = select(res, (half2)(0x1.ffcp+15f), convert_short2(x > (long2)(65504)));
-  return res;
+  return convert_half2_rtn(convert_float2(x));
 }
 #endif
 
@@ -56608,14 +56278,7 @@ half2 convert_half2_rtn(long2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtz(long3 x)
 {
-  half3 r = convert_half3(x);
-  long3 y = convert_long3(r);
-  ulong3 abs_x = abs(x);
-  ulong3 abs_y = abs(y);
-  half3 res = select(r, nextafter(r, sign(r) * (half3)-INFINITY), convert_short3(abs_y > abs_x));
-  res = select(res, (half3)(0x1.ffcp+15f), convert_short3(x > (long3)(65504)));
-  res = select(res, -(half3)(0x1.ffcp+15f), convert_short3(x < (long3)(-65504)));
-  return res;
+  return convert_half3_rtz(convert_float3(x));
 }
 #endif
 
@@ -56631,11 +56294,7 @@ half3 convert_half3_rte(long3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtp(long3 x)
 {
-  half3 r = convert_half3(x);
-  long3 y = convert_long3(r);
-  half3 res = select(r, nextafter(r, (half3)INFINITY), convert_short3(y < x));
-  res = select(res, -(half3)(0x1.ffcp+15f), convert_short3(x < (long3)(-65504)));
-  return res;
+  return convert_half3_rtp(convert_float3(x));
 }
 #endif
 
@@ -56643,11 +56302,7 @@ half3 convert_half3_rtp(long3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtn(long3 x)
 {
-  half3 r = convert_half3(x);
-  long3 y = convert_long3(r);
-  half3 res = select(r, nextafter(r, (half3)-INFINITY), convert_short3(y > x));
-  res = select(res, (half3)(0x1.ffcp+15f), convert_short3(x > (long3)(65504)));
-  return res;
+  return convert_half3_rtn(convert_float3(x));
 }
 #endif
 
@@ -56655,14 +56310,7 @@ half3 convert_half3_rtn(long3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtz(long4 x)
 {
-  half4 r = convert_half4(x);
-  long4 y = convert_long4(r);
-  ulong4 abs_x = abs(x);
-  ulong4 abs_y = abs(y);
-  half4 res = select(r, nextafter(r, sign(r) * (half4)-INFINITY), convert_short4(abs_y > abs_x));
-  res = select(res, (half4)(0x1.ffcp+15f), convert_short4(x > (long4)(65504)));
-  res = select(res, -(half4)(0x1.ffcp+15f), convert_short4(x < (long4)(-65504)));
-  return res;
+  return convert_half4_rtz(convert_float4(x));
 }
 #endif
 
@@ -56678,11 +56326,7 @@ half4 convert_half4_rte(long4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtp(long4 x)
 {
-  half4 r = convert_half4(x);
-  long4 y = convert_long4(r);
-  half4 res = select(r, nextafter(r, (half4)INFINITY), convert_short4(y < x));
-  res = select(res, -(half4)(0x1.ffcp+15f), convert_short4(x < (long4)(-65504)));
-  return res;
+  return convert_half4_rtp(convert_float4(x));
 }
 #endif
 
@@ -56690,11 +56334,7 @@ half4 convert_half4_rtp(long4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtn(long4 x)
 {
-  half4 r = convert_half4(x);
-  long4 y = convert_long4(r);
-  half4 res = select(r, nextafter(r, (half4)-INFINITY), convert_short4(y > x));
-  res = select(res, (half4)(0x1.ffcp+15f), convert_short4(x > (long4)(65504)));
-  return res;
+  return convert_half4_rtn(convert_float4(x));
 }
 #endif
 
@@ -56702,14 +56342,7 @@ half4 convert_half4_rtn(long4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtz(long8 x)
 {
-  half8 r = convert_half8(x);
-  long8 y = convert_long8(r);
-  ulong8 abs_x = abs(x);
-  ulong8 abs_y = abs(y);
-  half8 res = select(r, nextafter(r, sign(r) * (half8)-INFINITY), convert_short8(abs_y > abs_x));
-  res = select(res, (half8)(0x1.ffcp+15f), convert_short8(x > (long8)(65504)));
-  res = select(res, -(half8)(0x1.ffcp+15f), convert_short8(x < (long8)(-65504)));
-  return res;
+  return convert_half8_rtz(convert_float8(x));
 }
 #endif
 
@@ -56725,11 +56358,7 @@ half8 convert_half8_rte(long8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtp(long8 x)
 {
-  half8 r = convert_half8(x);
-  long8 y = convert_long8(r);
-  half8 res = select(r, nextafter(r, (half8)INFINITY), convert_short8(y < x));
-  res = select(res, -(half8)(0x1.ffcp+15f), convert_short8(x < (long8)(-65504)));
-  return res;
+  return convert_half8_rtp(convert_float8(x));
 }
 #endif
 
@@ -56737,11 +56366,7 @@ half8 convert_half8_rtp(long8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtn(long8 x)
 {
-  half8 r = convert_half8(x);
-  long8 y = convert_long8(r);
-  half8 res = select(r, nextafter(r, (half8)-INFINITY), convert_short8(y > x));
-  res = select(res, (half8)(0x1.ffcp+15f), convert_short8(x > (long8)(65504)));
-  return res;
+  return convert_half8_rtn(convert_float8(x));
 }
 #endif
 
@@ -56749,14 +56374,7 @@ half8 convert_half8_rtn(long8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtz(long16 x)
 {
-  half16 r = convert_half16(x);
-  long16 y = convert_long16(r);
-  ulong16 abs_x = abs(x);
-  ulong16 abs_y = abs(y);
-  half16 res = select(r, nextafter(r, sign(r) * (half16)-INFINITY), convert_short16(abs_y > abs_x));
-  res = select(res, (half16)(0x1.ffcp+15f), convert_short16(x > (long16)(65504)));
-  res = select(res, -(half16)(0x1.ffcp+15f), convert_short16(x < (long16)(-65504)));
-  return res;
+  return convert_half16_rtz(convert_float16(x));
 }
 #endif
 
@@ -56772,11 +56390,7 @@ half16 convert_half16_rte(long16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtp(long16 x)
 {
-  half16 r = convert_half16(x);
-  long16 y = convert_long16(r);
-  half16 res = select(r, nextafter(r, (half16)INFINITY), convert_short16(y < x));
-  res = select(res, -(half16)(0x1.ffcp+15f), convert_short16(x < (long16)(-65504)));
-  return res;
+  return convert_half16_rtp(convert_float16(x));
 }
 #endif
 
@@ -56784,11 +56398,7 @@ half16 convert_half16_rtp(long16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtn(long16 x)
 {
-  half16 r = convert_half16(x);
-  long16 y = convert_long16(r);
-  half16 res = select(r, nextafter(r, (half16)-INFINITY), convert_short16(y > x));
-  res = select(res, (half16)(0x1.ffcp+15f), convert_short16(x > (long16)(65504)));
-  return res;
+  return convert_half16_rtn(convert_float16(x));
 }
 #endif
 
@@ -57312,13 +56922,7 @@ double16 convert_double16_rtn(long16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtz(ulong x)
 {
-  half r = convert_half(x);
-  ulong y = convert_ulong(r);
-  ulong abs_x = abs(x);
-  ulong abs_y = abs(y);
-  half res = select(r, nextafter(r, sign(r) * (half)-INFINITY), convert_short(abs_y > abs_x));
-  res = select(res, (half)(0x1.ffcp+15f), convert_short(x > (ulong)(65504)));
-  return res;
+  return convert_half_rtz(convert_float(x));
 }
 #endif
 
@@ -57334,10 +56938,7 @@ half convert_half_rte(ulong x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtp(ulong x)
 {
-  half r = convert_half(x);
-  ulong y = convert_ulong(r);
-  half res = select(r, nextafter(r, (half)INFINITY), convert_short(y < x));
-  return res;
+  return convert_half_rtp(convert_float(x));
 }
 #endif
 
@@ -57345,11 +56946,7 @@ half convert_half_rtp(ulong x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half convert_half_rtn(ulong x)
 {
-  half r = convert_half(x);
-  ulong y = convert_ulong(r);
-  half res = select(r, nextafter(r, (half)-INFINITY), convert_short(y > x));
-  res = select(res, (half)(0x1.ffcp+15f), convert_short(x > (ulong)(65504)));
-  return res;
+  return convert_half_rtn(convert_float(x));
 }
 #endif
 
@@ -57357,13 +56954,7 @@ half convert_half_rtn(ulong x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtz(ulong2 x)
 {
-  half2 r = convert_half2(x);
-  ulong2 y = convert_ulong2(r);
-  ulong2 abs_x = abs(x);
-  ulong2 abs_y = abs(y);
-  half2 res = select(r, nextafter(r, sign(r) * (half2)-INFINITY), convert_short2(abs_y > abs_x));
-  res = select(res, (half2)(0x1.ffcp+15f), convert_short2(x > (ulong2)(65504)));
-  return res;
+  return convert_half2_rtz(convert_float2(x));
 }
 #endif
 
@@ -57379,10 +56970,7 @@ half2 convert_half2_rte(ulong2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtp(ulong2 x)
 {
-  half2 r = convert_half2(x);
-  ulong2 y = convert_ulong2(r);
-  half2 res = select(r, nextafter(r, (half2)INFINITY), convert_short2(y < x));
-  return res;
+  return convert_half2_rtp(convert_float2(x));
 }
 #endif
 
@@ -57390,11 +56978,7 @@ half2 convert_half2_rtp(ulong2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half2 convert_half2_rtn(ulong2 x)
 {
-  half2 r = convert_half2(x);
-  ulong2 y = convert_ulong2(r);
-  half2 res = select(r, nextafter(r, (half2)-INFINITY), convert_short2(y > x));
-  res = select(res, (half2)(0x1.ffcp+15f), convert_short2(x > (ulong2)(65504)));
-  return res;
+  return convert_half2_rtn(convert_float2(x));
 }
 #endif
 
@@ -57402,13 +56986,7 @@ half2 convert_half2_rtn(ulong2 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtz(ulong3 x)
 {
-  half3 r = convert_half3(x);
-  ulong3 y = convert_ulong3(r);
-  ulong3 abs_x = abs(x);
-  ulong3 abs_y = abs(y);
-  half3 res = select(r, nextafter(r, sign(r) * (half3)-INFINITY), convert_short3(abs_y > abs_x));
-  res = select(res, (half3)(0x1.ffcp+15f), convert_short3(x > (ulong3)(65504)));
-  return res;
+  return convert_half3_rtz(convert_float3(x));
 }
 #endif
 
@@ -57424,10 +57002,7 @@ half3 convert_half3_rte(ulong3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtp(ulong3 x)
 {
-  half3 r = convert_half3(x);
-  ulong3 y = convert_ulong3(r);
-  half3 res = select(r, nextafter(r, (half3)INFINITY), convert_short3(y < x));
-  return res;
+  return convert_half3_rtp(convert_float3(x));
 }
 #endif
 
@@ -57435,11 +57010,7 @@ half3 convert_half3_rtp(ulong3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half3 convert_half3_rtn(ulong3 x)
 {
-  half3 r = convert_half3(x);
-  ulong3 y = convert_ulong3(r);
-  half3 res = select(r, nextafter(r, (half3)-INFINITY), convert_short3(y > x));
-  res = select(res, (half3)(0x1.ffcp+15f), convert_short3(x > (ulong3)(65504)));
-  return res;
+  return convert_half3_rtn(convert_float3(x));
 }
 #endif
 
@@ -57447,13 +57018,7 @@ half3 convert_half3_rtn(ulong3 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtz(ulong4 x)
 {
-  half4 r = convert_half4(x);
-  ulong4 y = convert_ulong4(r);
-  ulong4 abs_x = abs(x);
-  ulong4 abs_y = abs(y);
-  half4 res = select(r, nextafter(r, sign(r) * (half4)-INFINITY), convert_short4(abs_y > abs_x));
-  res = select(res, (half4)(0x1.ffcp+15f), convert_short4(x > (ulong4)(65504)));
-  return res;
+  return convert_half4_rtz(convert_float4(x));
 }
 #endif
 
@@ -57469,10 +57034,7 @@ half4 convert_half4_rte(ulong4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtp(ulong4 x)
 {
-  half4 r = convert_half4(x);
-  ulong4 y = convert_ulong4(r);
-  half4 res = select(r, nextafter(r, (half4)INFINITY), convert_short4(y < x));
-  return res;
+  return convert_half4_rtp(convert_float4(x));
 }
 #endif
 
@@ -57480,11 +57042,7 @@ half4 convert_half4_rtp(ulong4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half4 convert_half4_rtn(ulong4 x)
 {
-  half4 r = convert_half4(x);
-  ulong4 y = convert_ulong4(r);
-  half4 res = select(r, nextafter(r, (half4)-INFINITY), convert_short4(y > x));
-  res = select(res, (half4)(0x1.ffcp+15f), convert_short4(x > (ulong4)(65504)));
-  return res;
+  return convert_half4_rtn(convert_float4(x));
 }
 #endif
 
@@ -57492,13 +57050,7 @@ half4 convert_half4_rtn(ulong4 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtz(ulong8 x)
 {
-  half8 r = convert_half8(x);
-  ulong8 y = convert_ulong8(r);
-  ulong8 abs_x = abs(x);
-  ulong8 abs_y = abs(y);
-  half8 res = select(r, nextafter(r, sign(r) * (half8)-INFINITY), convert_short8(abs_y > abs_x));
-  res = select(res, (half8)(0x1.ffcp+15f), convert_short8(x > (ulong8)(65504)));
-  return res;
+  return convert_half8_rtz(convert_float8(x));
 }
 #endif
 
@@ -57514,10 +57066,7 @@ half8 convert_half8_rte(ulong8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtp(ulong8 x)
 {
-  half8 r = convert_half8(x);
-  ulong8 y = convert_ulong8(r);
-  half8 res = select(r, nextafter(r, (half8)INFINITY), convert_short8(y < x));
-  return res;
+  return convert_half8_rtp(convert_float8(x));
 }
 #endif
 
@@ -57525,11 +57074,7 @@ half8 convert_half8_rtp(ulong8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half8 convert_half8_rtn(ulong8 x)
 {
-  half8 r = convert_half8(x);
-  ulong8 y = convert_ulong8(r);
-  half8 res = select(r, nextafter(r, (half8)-INFINITY), convert_short8(y > x));
-  res = select(res, (half8)(0x1.ffcp+15f), convert_short8(x > (ulong8)(65504)));
-  return res;
+  return convert_half8_rtn(convert_float8(x));
 }
 #endif
 
@@ -57537,13 +57082,7 @@ half8 convert_half8_rtn(ulong8 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtz(ulong16 x)
 {
-  half16 r = convert_half16(x);
-  ulong16 y = convert_ulong16(r);
-  ulong16 abs_x = abs(x);
-  ulong16 abs_y = abs(y);
-  half16 res = select(r, nextafter(r, sign(r) * (half16)-INFINITY), convert_short16(abs_y > abs_x));
-  res = select(res, (half16)(0x1.ffcp+15f), convert_short16(x > (ulong16)(65504)));
-  return res;
+  return convert_half16_rtz(convert_float16(x));
 }
 #endif
 
@@ -57559,10 +57098,7 @@ half16 convert_half16_rte(ulong16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtp(ulong16 x)
 {
-  half16 r = convert_half16(x);
-  ulong16 y = convert_ulong16(r);
-  half16 res = select(r, nextafter(r, (half16)INFINITY), convert_short16(y < x));
-  return res;
+  return convert_half16_rtp(convert_float16(x));
 }
 #endif
 
@@ -57570,11 +57106,7 @@ half16 convert_half16_rtp(ulong16 x)
 _CL_ALWAYSINLINE _CL_OVERLOADABLE _CL_READNONE
 half16 convert_half16_rtn(ulong16 x)
 {
-  half16 r = convert_half16(x);
-  ulong16 y = convert_ulong16(r);
-  half16 res = select(r, nextafter(r, (half16)-INFINITY), convert_short16(y > x));
-  res = select(res, (half16)(0x1.ffcp+15f), convert_short16(x > (ulong16)(65504)));
-  return res;
+  return convert_half16_rtn(convert_float16(x));
 }
 #endif
 
