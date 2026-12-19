@@ -104,19 +104,6 @@ cl_int pocl_create_event (cl_event *event,
                           pocl_buffer_migration_info *migration_infos,
                           cl_context context);
 
-void *
-pocl_enqueue_map_buffer(cl_command_queue command_queue,
-                   cl_mem           buffer,
-                   cl_bool          blocking_map,
-                   cl_map_flags     map_flags,
-                   size_t           offset,
-                   size_t           size,
-                   cl_uint          num_events_in_wait_list,
-                   const cl_event * event_wait_list,
-                   cl_event *       event,
-                   cl_int *         errcode_ret,
-                   cl_command_type event_type);
-
 cl_int
 pocl_create_map_buffer_command (_cl_command_node **cmd,
                                 cl_command_queue command_queue,

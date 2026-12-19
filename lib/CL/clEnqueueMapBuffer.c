@@ -23,6 +23,7 @@
 */
 
 #include "pocl_buffer_aliases.h"
+#include "pocl_buffer_map.h"
 #include "pocl_cl.h"
 #include "pocl_image_layout.h"
 #include "pocl_image_util.h"
@@ -32,161 +33,179 @@
 #include "utlist.h"
 #include <assert.h>
 
-void *
-pocl_enqueue_map_buffer(cl_command_queue command_queue,
-                   cl_mem           buffer,
-                   cl_bool          blocking_map,
-                   cl_map_flags     map_flags,
-                   size_t           offset,
-                   size_t           size,
-                   cl_uint          num_events_in_wait_list,
-                   const cl_event * event_wait_list,
-                   cl_event *       event,
-                   cl_int *         errcode_ret,
-                   cl_command_type event_type)
+cl_int
+pocl_check_map_objects (cl_command_queue queue, cl_mem view)
 {
-  cl_int errcode = CL_SUCCESS;
-  cl_device_id device = NULL;
-  mem_mapping_t *mapping_info = NULL;
-  void *mapped_address = NULL;
-  cl_mem_flags buffer_flags = 0;
+  POCL_RETURN_ERROR_COND (!IS_CL_OBJECT_VALID (queue), CL_INVALID_COMMAND_QUEUE);
+  POCL_RETURN_ERROR_COND (*queue->device->available == CL_FALSE,
+                          CL_DEVICE_NOT_AVAILABLE);
+  POCL_RETURN_ERROR_COND (!IS_CL_OBJECT_VALID (view), CL_INVALID_MEM_OBJECT);
+  return CL_SUCCESS;
+}
+
+const char *
+pocl_map_access_error (cl_mem view, cl_map_flags flags)
+{
+  if ((flags & CL_MAP_READ)
+      && (view->flags & (CL_MEM_HOST_WRITE_ONLY | CL_MEM_HOST_NO_ACCESS)))
+    return "CL_MAP_READ conflicts with CL_MEM_HOST_WRITE_ONLY or CL_MEM_HOST_NO_ACCESS";
+  if (flags & (CL_MAP_WRITE | CL_MAP_WRITE_INVALIDATE_REGION))
+    {
+      if (view->flags & CL_MEM_IMMUTABLE_EXT)
+        return "Cannot map immutable storage for writing";
+      if (view->flags & (CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_NO_ACCESS))
+        return "Write mapping conflicts with CL_MEM_HOST_READ_ONLY or CL_MEM_HOST_NO_ACCESS";
+    }
+  return NULL;
+}
+
+/* Only publish a mapping after the backend has provided its host pointer.
+   Its storage reference survives the map command until unmap or rollback. */
+cl_int
+pocl_register_mapping (cl_device_id device, cl_mem backing,
+                       mem_mapping_t *mapping)
+{
+  pocl_mem_identifier *mem = &backing->device_ptrs[device->global_mem_id];
+  POCL_LOCK_OBJ (backing);
+  if (pocl_has_conflicting_mapping (backing, mapping))
+    {
+      POCL_UNLOCK_OBJ (backing);
+      return CL_INVALID_OPERATION;
+    }
+  cl_int status = CL_SUCCESS;
+  if (mem->mem_ptr == NULL)
+    status = device->ops->alloc_mem_obj (device, backing, NULL);
+  if (status == CL_SUCCESS)
+    status = device->ops->get_mapping_ptr (device->data, mem, backing, mapping);
+  if (status == CL_SUCCESS)
+    {
+      POCL_RETAIN_OBJECT_UNLOCKED (backing);
+      DL_APPEND (backing->mappings, mapping);
+      ++backing->map_count;
+    }
+  else if (mapping->host_ptr)
+    device->ops->free_mapping_ptr (device->data, mem, backing, mapping);
+  POCL_UNLOCK_OBJ (backing);
+  return status;
+}
+
+/* Command creation failed. The caller still owns the mapping record. */
+void
+pocl_rollback_mapping (cl_device_id device, cl_mem backing,
+                       mem_mapping_t *mapping)
+{
+  pocl_mem_identifier *mem = &backing->device_ptrs[device->global_mem_id];
+  POCL_LOCK_OBJ (backing);
+  if (mapping->host_ptr)
+    device->ops->free_mapping_ptr (device->data, mem, backing, mapping);
+  DL_DELETE (backing->mappings, mapping);
+  --backing->map_count;
+  POCL_UNLOCK_OBJ (backing);
+  POname (clReleaseMemObject) (backing);
+}
+
+static cl_int
+validate_buffer_map (const pocl_buffer_map_request *request)
+{
+  const cl_command_queue queue = request->queue;
+  const cl_mem buffer = request->buffer;
+  cl_int status = pocl_check_map_objects (queue, buffer);
+  if (status != CL_SUCCESS)
+    return status;
+  POCL_RETURN_ON_SUB_MISALIGN (buffer, queue);
+  POCL_RETURN_ERROR_COND (!request->size || !pocl_valid_map_flags (request->flags),
+                          CL_INVALID_VALUE);
+  POCL_RETURN_ERROR_ON (buffer->type != CL_MEM_OBJECT_BUFFER,
+                        CL_INVALID_MEM_OBJECT, "Expected a buffer object\n");
+  POCL_RETURN_ERROR_ON (queue->context != buffer->context, CL_INVALID_CONTEXT,
+                        "Buffer and queue contexts differ\n");
+  status = pocl_check_event_wait_list (queue, request->wait_count,
+                                       request->wait_list);
+  if (status == CL_SUCCESS)
+    status = pocl_buffer_boundcheck (buffer, request->offset, request->size);
+  return status;
+}
+
+static cl_int
+buffer_map_status (cl_int status, cl_mem_flags flags)
+{
+  /* Host-pointer buffers cannot report CL_MAP_FAILURE. */
+  if (status == CL_FAILED
+      || (status == CL_MAP_FAILURE
+          && (flags & (CL_MEM_USE_HOST_PTR | CL_MEM_ALLOC_HOST_PTR))))
+    return CL_OUT_OF_RESOURCES;
+  return status;
+}
+
+void *
+pocl_enqueue_map_buffer (const pocl_buffer_map_request *request,
+                         cl_event *event, cl_int *errcode_ret)
+{
+  const cl_command_queue command_queue = request->queue;
+  const cl_mem buffer = request->buffer;
+  cl_int errcode = validate_buffer_map (request);
+  cl_device_id device;
   unsigned i;
+  mem_mapping_t *mapping_info = NULL;
+  pocl_buffer_migration_info *usage = NULL;
+  cl_mem_flags buffer_flags = 0;
+  void *mapped_address = NULL;
   _cl_command_node *cmd = NULL;
   cl_event completion;
-  pocl_buffer_migration_info *usage = NULL;
-  /* need to release the memobject before returning? */
-  int must_release = 0;
-
-  POCL_GOTO_ERROR_COND ((!IS_CL_OBJECT_VALID (command_queue)),
-                        CL_INVALID_COMMAND_QUEUE);
-
-  POCL_GOTO_ERROR_COND ((*(command_queue->device->available) == CL_FALSE),
-                        CL_DEVICE_NOT_AVAILABLE);
-
-  POCL_GOTO_ERROR_COND ((!IS_CL_OBJECT_VALID (buffer)), CL_INVALID_MEM_OBJECT);
+  if (errcode != CL_SUCCESS)
+    goto ERROR;
+  const char *denied = pocl_map_access_error (buffer, request->flags);
+  POCL_GOTO_ERROR_ON (denied != NULL, CL_INVALID_OPERATION,
+                      "Cannot map buffer %p (flags %#llx): %s\n", buffer,
+                      (unsigned long long)request->flags, denied);
   buffer_flags = buffer->flags;
-
-  POCL_GOTO_ON_SUB_MISALIGN (buffer, command_queue);
-
-  POCL_GOTO_ERROR_COND (!size || !pocl_valid_map_flags (map_flags),
-                        CL_INVALID_VALUE);
-
-  POCL_GOTO_ERROR_ON((buffer->type != CL_MEM_OBJECT_BUFFER),
-      CL_INVALID_MEM_OBJECT, "buffer is not a CL_MEM_OBJECT_BUFFER\n");
-
-  POCL_GOTO_ERROR_ON((command_queue->context != buffer->context),
-    CL_INVALID_CONTEXT, "buffer and command_queue are not from the same context\n");
-
-  errcode = pocl_check_event_wait_list (command_queue, num_events_in_wait_list,
-                                        event_wait_list);
-  if (errcode != CL_SUCCESS)
-    goto ERROR;
-
-  errcode = pocl_buffer_boundcheck(buffer, offset, size);
-  if (errcode != CL_SUCCESS)
-    goto ERROR;
-
-  POCL_GOTO_ERROR_ON((buffer->flags & (CL_MEM_HOST_WRITE_ONLY | CL_MEM_HOST_NO_ACCESS) &&
-    map_flags & CL_MAP_READ), CL_INVALID_OPERATION, "buffer has been created with "
-    "CL_MEM_HOST_WRITE_ONLY or CL_MEM_HOST_NO_ACCESS and CL_MAP_READ is set in map_flags\n");
-
-  POCL_GOTO_ERROR_ON((buffer->flags & (CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_NO_ACCESS | CL_MEM_IMMUTABLE_EXT) &&
-      map_flags & (CL_MAP_WRITE | CL_MAP_WRITE_INVALIDATE_REGION)), CL_INVALID_OPERATION,
-      "buffer has been created with CL_MEM_HOST_READ_ONL or CL_MEM_HOST_NO_ACCESS "
-      "and CL_MAP_WRITE or CL_MAP_WRITE_INVALIDATE_REGION is set in map_flags\n");
-
   POCL_CHECK_DEV_IN_CMDQ;
 
   POCL_GOTO_ERROR_ON((buffer->size > command_queue->device->max_mem_alloc_size),
                         CL_OUT_OF_RESOURCES,
                         "buffer is larger than device's MAX_MEM_ALLOC_SIZE\n");
 
-  mapping_info = (mem_mapping_t*) calloc (1, sizeof (mem_mapping_t));
+  mapping_info = pocl_new_mapping (buffer);
   POCL_GOTO_ERROR_COND ((mapping_info == NULL), CL_OUT_OF_HOST_MEMORY);
-  pocl_mem_identifier *mem_id = &buffer->device_ptrs[device->global_mem_id];
 
-  mapping_info->map_flags = map_flags;
-  mapping_info->offset = offset;
-  mapping_info->size = size;
-  POCL_LOCK_OBJ (buffer);
-  if (pocl_has_conflicting_mapping (buffer, mapping_info))
-    {
-      POCL_UNLOCK_OBJ (buffer);
-      errcode = CL_INVALID_OPERATION;
-      goto ERROR;
-    }
-  /* Increment refcount, actually twice (one happens in pocl_create_command):
-     one is for duration of Map command, and is implicitly decreased
-     after EnqueueMap is finished; the other one is for the duration
-     of mapping, and is decreased by UnMap. */
-  POCL_RETAIN_OBJECT_UNLOCKED (buffer);
-  must_release = 1;
-
-  mapping_info->map_pending = blocking_map || buffer->mem_host_ptr_is_svm;
-
-  /* Because cl_mems are per-context, PoCL delays allocation of
-   * cl_mem backing memory until it knows which device will need it,
-   * so the cl_mem might not yet be allocated on this device. However,
-   * some drivers can avoid unnecessary host memory usage if we
-   * allocate it now. We can assume it will be used on this device. */
-  pocl_mem_identifier *p = &buffer->device_ptrs[device->global_mem_id];
-  if (p->mem_ptr == NULL)
-    errcode = device->ops->alloc_mem_obj (device, buffer, NULL);
-
-  if (errcode == CL_SUCCESS)
-    errcode = device->ops->get_mapping_ptr (device->data, mem_id, buffer,
-                                          mapping_info);
-  DL_APPEND (buffer->mappings, mapping_info);
-
-  ++buffer->map_count;
-  POCL_UNLOCK_OBJ (buffer);
-
+  mapping_info->map_flags = request->flags;
+  mapping_info->offset = request->offset;
+  mapping_info->size = request->size;
+  mapping_info->map_pending = request->blocking || buffer->mem_host_ptr_is_svm;
+  errcode = pocl_register_mapping (device, buffer, mapping_info);
   if (errcode != CL_SUCCESS)
     goto ERROR;
 
-  char rdonly = (map_flags == CL_MAP_READ);
-
-  errcode = pocl_append_buffer_usage (&usage, buffer, rdonly);
+  errcode = pocl_append_buffer_usage (&usage, buffer,
+                                      request->flags == CL_MAP_READ);
   if (errcode == CL_SUCCESS)
     errcode = pocl_create_map_buffer_command (
-        &cmd, command_queue, event_type, blocking_map ? &completion : event,
-        num_events_in_wait_list, event_wait_list, usage);
+        &cmd, command_queue, request->event_type,
+        request->blocking ? &completion : event, request->wait_count,
+        request->wait_list, usage);
   if (errcode != CL_SUCCESS)
-    goto ERROR;
+    {
+      pocl_rollback_mapping (device, buffer, mapping_info);
+      goto ERROR;
+    }
 
   cmd->command.map.mapping = mapping_info;
   cmd->command.map.buffer = buffer;
-  cmd->command.map.blocking = blocking_map;
+  cmd->command.map.blocking = request->blocking;
 
   POCL_MSG_PRINT_MEMORY ("Buffer %p New Mapping: host_ptr %p offset %zu\n",
                          buffer, mapping_info->host_ptr, mapping_info->offset);
 
   mapped_address = mapping_info->host_ptr;
-  errcode = pocl_enqueue_command_with_wait (cmd, blocking_map, event);
+  errcode = pocl_enqueue_command_with_wait (cmd, request->blocking, event);
   goto FINISH;
 
 ERROR:
-  if (must_release)
-    {
-      POCL_LOCK_OBJ (buffer);
-      assert (mapping_info);
-      if (mapping_info->host_ptr)
-        device->ops->free_mapping_ptr (device->data, mem_id, buffer,
-                                       mapping_info);
-      DL_DELETE (buffer->mappings, mapping_info);
-      --buffer->map_count;
-      POCL_UNLOCK_OBJ (buffer);
-      POname (clReleaseMemObject) (buffer);
-    }
   POCL_MEM_FREE (mapping_info);
   pocl_discard_alias_migrations (usage);
 
 FINISH:
-  /* Host-pointer buffers cannot report CL_MAP_FAILURE. */
-  if (errcode == CL_FAILED
-      || (errcode == CL_MAP_FAILURE
-          && (buffer_flags & (CL_MEM_USE_HOST_PTR | CL_MEM_ALLOC_HOST_PTR))))
-    errcode = CL_OUT_OF_RESOURCES;
+  errcode = buffer_map_status (errcode, buffer_flags);
   if (errcode_ret)
     *errcode_ret = errcode;
 
@@ -204,9 +223,12 @@ POname(clEnqueueMapBuffer)(cl_command_queue command_queue,
                    cl_event *       event,
                    cl_int *         errcode_ret) CL_API_SUFFIX__VERSION_1_0
 {
-  return pocl_enqueue_map_buffer (
-    command_queue, buffer, blocking_map, map_flags, offset, size,
-    num_events_in_wait_list, event_wait_list, event, errcode_ret,
-    CL_COMMAND_MAP_BUFFER);
+  const pocl_buffer_map_request request = {
+    .queue = command_queue, .buffer = buffer, .blocking = blocking_map,
+    .flags = map_flags, .offset = offset, .size = size,
+    .wait_count = num_events_in_wait_list, .wait_list = event_wait_list,
+    .event_type = CL_COMMAND_MAP_BUFFER
+  };
+  return pocl_enqueue_map_buffer (&request, event, errcode_ret);
 }
 POsym(clEnqueueMapBuffer)

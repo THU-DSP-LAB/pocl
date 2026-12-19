@@ -153,6 +153,7 @@ static void pocl_free_event_node (_cl_command_node *node, cl_int status)
 
     case CL_COMMAND_MAP_BUFFER:
       if (!node->command.map.blocking
+          && node->sync.event.event->command_type != CL_COMMAND_MAP_IMAGE
           && !node->command.map.buffer->mem_host_ptr_is_svm)
         break;
       POCL_FALLTHROUGH;

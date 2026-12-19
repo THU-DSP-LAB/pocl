@@ -21,14 +21,126 @@
    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
    IN THE SOFTWARE.
 */
+#include "pocl_buffer_map.h"
 #include "pocl_cl.h"
+#include "pocl_command_create.h"
 #include "pocl_image_util.h"
 #include "pocl_image_layout.h"
 #include "pocl_mem_management.h"
 #include "pocl_util.h"
-#include "utlist.h"
 #include <stdlib.h>
 #include <string.h>
+
+static cl_int
+validate_image_object (cl_command_queue queue, cl_mem image)
+{
+  cl_int status = pocl_check_map_objects (queue, image);
+  if (status != CL_SUCCESS)
+    return status;
+  POCL_RETURN_ERROR_ON (queue->context != image->context, CL_INVALID_CONTEXT,
+                        "Image and queue contexts differ\n");
+  POCL_RETURN_ERROR_ON (!image->is_image, CL_INVALID_MEM_OBJECT,
+                        "Expected an image object\n");
+  POCL_RETURN_ERROR_ON (image->is_gl_texture, CL_INVALID_MEM_OBJECT,
+                        "Image is a GL texture\n");
+  POCL_RETURN_ON_UNSUPPORTED_IMAGE (image, queue->device);
+  return CL_SUCCESS;
+}
+
+typedef struct
+{
+  cl_mem image;
+  cl_map_flags flags;
+  pocl_image_box box;
+  size_t *row_pitch, *slice_pitch;
+  cl_uint wait_count;
+  const cl_event *wait_list;
+} image_map_request;
+
+static cl_int
+validate_image_layout (const image_map_request *request, pocl_image_rect *rect)
+{
+  const cl_mem image = request->image;
+  POCL_RETURN_ERROR_COND (!request->row_pitch
+                              || !pocl_valid_map_flags (request->flags),
+                          CL_INVALID_VALUE);
+  POCL_RETURN_ERROR_ON (!pocl_image_device_rect (image, request->box, rect),
+                        CL_INVALID_VALUE, "Invalid image mapping region\n");
+  POCL_RETURN_ERROR_ON (!request->slice_pitch
+                            && pocl_image_has_slice_pitch (image->type),
+                        CL_INVALID_VALUE, "Missing image slice pitch output\n");
+  return CL_SUCCESS;
+}
+
+static cl_int
+validate_image_target (cl_command_queue queue, cl_mem image)
+{
+  cl_device_id device = pocl_real_dev (queue->device);
+  cl_mem target = pocl_mapping_target (image, device);
+  if (target != image)
+    {
+      POCL_RETURN_ON_SUB_MISALIGN (target, queue);
+      POCL_RETURN_ERROR_COND (target->size > device->max_mem_alloc_size,
+                              CL_OUT_OF_RESOURCES);
+    }
+  return CL_SUCCESS;
+}
+
+typedef struct
+{
+  cl_int status;
+  const char *denied;
+  pocl_image_rect rect;
+} image_map_validation;
+
+static image_map_validation
+validate_image_map (cl_command_queue queue, const image_map_request *request)
+{
+  const cl_mem image = request->image;
+  cl_int status = validate_image_object (queue, image);
+  if (status == CL_SUCCESS)
+    status = pocl_check_event_wait_list (queue, request->wait_count,
+                                         request->wait_list);
+  if (status != CL_SUCCESS)
+    return (image_map_validation){ .status = status };
+
+  const cl_map_flags writes = CL_MAP_WRITE | CL_MAP_WRITE_INVALIDATE_REGION;
+  if ((request->flags & writes)
+      && ((image->flags | POCL_MEM_BS (image)->flags) & CL_MEM_IMMUTABLE_EXT))
+    return (image_map_validation){
+      .status = CL_INVALID_OPERATION,
+      .denied = "Cannot map immutable image for writing"
+    };
+
+  pocl_image_rect rect;
+  status = validate_image_layout (request, &rect);
+  if (status != CL_SUCCESS)
+    return (image_map_validation){ .status = status };
+  const char *denied = pocl_map_access_error (image, request->flags);
+  if (denied)
+    return (image_map_validation){ .status = CL_INVALID_OPERATION,
+                                   .denied = denied };
+  return (image_map_validation){ .status = validate_image_target (queue, image),
+                                 .rect = rect };
+}
+
+static mem_mapping_t *
+create_image_mapping (const image_map_request *request, pocl_image_rect rect)
+{
+  const cl_mem image = request->image;
+  mem_mapping_t *mapping = pocl_new_mapping (image);
+  if (!mapping)
+    return NULL;
+  mapping->map_flags = request->flags;
+  mapping->map_pending = CL_TRUE;
+  memcpy (mapping->origin, request->box.origin, sizeof (mapping->origin));
+  memcpy (mapping->region, request->box.region, sizeof (mapping->region));
+  mapping->row_pitch = image->image_row_pitch;
+  mapping->slice_pitch = image->image_slice_pitch;
+  mapping->offset = rect.offset;
+  mapping->size = rect.span;
+  return mapping;
+}
 
 CL_API_ENTRY void * CL_API_CALL
 POname(clEnqueueMapImage)(cl_command_queue   command_queue,
@@ -45,156 +157,58 @@ POname(clEnqueueMapImage)(cl_command_queue   command_queue,
                           cl_int *           errcode_ret ) 
 CL_API_SUFFIX__VERSION_1_0
 {
-  cl_int errcode = CL_SUCCESS;
-  cl_device_id device = NULL;
-  _cl_command_node *cmd = NULL;
+  const image_map_request request = {
+    .image = image, .flags = map_flags, .box = { origin, region },
+    .row_pitch = image_row_pitch, .slice_pitch = image_slice_pitch,
+    .wait_count = num_events_in_wait_list, .wait_list = event_wait_list
+  };
+  cl_device_id device;
   unsigned i;
+  void *mapped = NULL;
   mem_mapping_t *mapping_info = NULL;
-  /* need to release the memobject before returning? */
-  int must_release = 0;
   cl_event blocking_event = NULL;
-  cl_mem backing = NULL;
-
-  POCL_GOTO_ERROR_COND ((!IS_CL_OBJECT_VALID (command_queue)),
-                        CL_INVALID_COMMAND_QUEUE);
-
-  POCL_GOTO_ERROR_COND ((*(command_queue->device->available) == CL_FALSE),
-                        CL_DEVICE_NOT_AVAILABLE);
-
-  POCL_GOTO_ERROR_COND ((!IS_CL_OBJECT_VALID (image)), CL_INVALID_MEM_OBJECT);
-
-  device = command_queue->device;
-
-  POCL_GOTO_ERROR_ON((command_queue->context != image->context),
-    CL_INVALID_CONTEXT, "image and command_queue are not from the same context\n");
-
-  POCL_GOTO_ERROR_ON ((!image->is_image), CL_INVALID_MEM_OBJECT,
-                      "image argument is not an image\n");
-  POCL_GOTO_ERROR_ON ((image->is_gl_texture), CL_INVALID_MEM_OBJECT,
-                      "image is a GL texture\n");
-
-  POCL_GOTO_ON_UNSUPPORTED_IMAGE (image, command_queue->device);
-
-  errcode = pocl_check_event_wait_list (command_queue, num_events_in_wait_list,
-                                        event_wait_list);
+  const image_map_validation validation = validate_image_map (command_queue, &request);
+  cl_int errcode = validation.status;
+  POCL_GOTO_ERROR_ON (validation.denied != NULL, CL_INVALID_OPERATION,
+                      "Cannot map image %p (flags %#llx): %s\n", image,
+                      (unsigned long long)map_flags, validation.denied);
   if (errcode != CL_SUCCESS)
     goto ERROR;
-
-  POCL_GOTO_ERROR_ON (
-      (map_flags & (CL_MAP_WRITE | CL_MAP_WRITE_INVALIDATE_REGION))
-      && ((image->flags | POCL_MEM_BS (image)->flags) & CL_MEM_IMMUTABLE_EXT),
-      CL_INVALID_OPERATION, "Cannot map immutable image for writing\n");
-
-  POCL_GOTO_ERROR_COND (!image_row_pitch || !pocl_valid_map_flags (map_flags),
-                        CL_INVALID_VALUE);
-
-  pocl_image_rect rect;
-  POCL_GOTO_ERROR_ON (
-      !pocl_image_device_rect (image, (pocl_image_box){ origin, region }, &rect),
-      CL_INVALID_VALUE, "Invalid image mapping region\n");
-
-  POCL_GOTO_ERROR_ON((image_slice_pitch == NULL &&
-      (image->type == CL_MEM_OBJECT_IMAGE3D || 
-       image->type == CL_MEM_OBJECT_IMAGE1D_ARRAY ||
-       image->type == CL_MEM_OBJECT_IMAGE2D_ARRAY)), CL_INVALID_VALUE,
-       "For a 3D image, 1D, and 2D image array, "
-       "image_slice_pitch must be a non-NULL value\n");
 
   POCL_CHECK_DEV_IN_CMDQ;
-
-  /* CL_INVALID_OPERATION if buffer has been created with
-   * CL_MEM_HOST_WRITE_ONLY
-   * or CL_MEM_HOST_NO_ACCESS and CL_MAP_READ is set in map_flags or
-   *
-   * if buffer has been created with CL_MEM_HOST_READ_ONL or
-   * CL_MEM_HOST_NO_ACCESS
-   * and CL_MAP_WRITE or CL_MAP_WRITE_INVALIDATE_REGION is set in map_flags.
-   */
-  POCL_GOTO_ERROR_COND (
-      ((map_flags & CL_MAP_READ)
-       && (image->flags & (CL_MEM_HOST_WRITE_ONLY | CL_MEM_HOST_NO_ACCESS))),
-      CL_INVALID_OPERATION);
-
-  POCL_GOTO_ERROR_COND (
-      ((map_flags & (CL_MAP_WRITE | CL_MAP_WRITE_INVALIDATE_REGION))
-       && (image->flags & (CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_NO_ACCESS))),
-      CL_INVALID_OPERATION);
-
-  if (IS_IMAGE1D_BUFFER (image) && !device->ops->image_buffer_commands)
-    {
-      void *mapped = POname (clEnqueueMapBuffer) (
-          command_queue, image->buffer, blocking_map, map_flags, rect.offset,
-          rect.span, num_events_in_wait_list, event_wait_list, event,
-          errcode_ret);
-      if (mapped)
-        {
-          *image_row_pitch = image->image_row_pitch;
-          if (image_slice_pitch)
-            *image_slice_pitch = 0;
-        }
-      return mapped;
-    }
-
-  backing = POCL_MEM_BS (image);
-  mapping_info = calloc (1, sizeof (*mapping_info));
+  cl_mem backing = POCL_MEM_BS (image);
+  cl_mem target = pocl_mapping_target (image, device);
+  mapping_info = create_image_mapping (&request, validation.rect);
   POCL_GOTO_ERROR_COND (!mapping_info, CL_OUT_OF_HOST_MEMORY);
-  pocl_mem_identifier *mem_id = &backing->device_ptrs[device->global_mem_id];
+  errcode = pocl_register_mapping (device, backing, mapping_info);
+  if (errcode != CL_SUCCESS)
+    goto ERROR;
 
-  mapping_info->map_flags = map_flags;
-  mapping_info->map_pending = CL_TRUE;
-  memcpy (mapping_info->origin, origin, sizeof (mapping_info->origin));
-  memcpy (mapping_info->region, region, sizeof (mapping_info->region));
-  mapping_info->row_pitch = image->image_row_pitch;
-  mapping_info->slice_pitch = image->image_slice_pitch;
-  mapping_info->offset = rect.offset;
-  mapping_info->size = rect.span;
-
-  POCL_LOCK_OBJ (backing);
-  if (pocl_has_conflicting_mapping (backing, mapping_info))
+  const pocl_buffer_command_request command = {
+    .queue = command_queue, .buffer = backing,
+    .node_type = target == image ? CL_COMMAND_MAP_IMAGE : CL_COMMAND_MAP_BUFFER,
+    .event_type = CL_COMMAND_MAP_IMAGE, .read_only = map_flags == CL_MAP_READ,
+    .wait_count = num_events_in_wait_list, .wait_list = event_wait_list
+  };
+  pocl_buffer_command_result result = pocl_create_buffer_command (
+      command, blocking_map ? &blocking_event : event);
+  errcode = result.status;
+  if (errcode != CL_SUCCESS)
     {
-      POCL_UNLOCK_OBJ (backing);
-      errcode = CL_INVALID_OPERATION;
+      pocl_rollback_mapping (device, backing, mapping_info);
       goto ERROR;
     }
-  /* The mapping outlives its command and retains the storage until unmap. */
-  POCL_RETAIN_OBJECT_UNLOCKED (backing);
-  must_release = 1;
 
-  /* because cl_mems are per-context, PoCL delays allocation of
-   * cl_mem backing memory until it knows which device will need it,
-   * so the cl_mem might not yet be allocated on this device. However,
-   * some drivers can avoid unnecessary host memory usage if we
-   * allocate it now. We can assume it will be used on this device. */
-  if (mem_id->mem_ptr == NULL)
-    errcode = device->ops->alloc_mem_obj (device, backing, NULL);
-
-  if (errcode == CL_SUCCESS)
-    errcode = device->ops->get_mapping_ptr (device->data, mem_id, backing,
-                                            mapping_info);
-  DL_APPEND (backing->mappings, mapping_info);
-  ++backing->map_count;
-  POCL_UNLOCK_OBJ (backing);
-
-  if (errcode != CL_SUCCESS)
-    goto ERROR;
-
-  char rdonly = map_flags == CL_MAP_READ;
-
-  errcode = pocl_create_command (
-    &cmd, command_queue, CL_COMMAND_MAP_IMAGE,
-    blocking_map ? &blocking_event : event, num_events_in_wait_list,
-    event_wait_list, pocl_append_unique_migration_info (NULL, backing, rdonly));
-  if (errcode != CL_SUCCESS)
-    goto ERROR;
-
+  _cl_command_node *cmd = result.node;
   cmd->command.map.mapping = mapping_info;
-  cmd->command.map.buffer = image;
+  cmd->command.map.buffer = target;
+  cmd->command.map.blocking = blocking_map;
 
   POCL_MSG_PRINT_MEMORY (
     "MapImage %p, Mapping: host_ptr %p offset %zu | FLAGS: %zu\n",
     image, mapping_info->host_ptr, mapping_info->offset, map_flags);
 
-  void *mapped = mapping_info->host_ptr;
+  mapped = mapping_info->host_ptr;
   *image_row_pitch = mapping_info->row_pitch;
   if (image_slice_pitch)
     *image_slice_pitch = mapping_info->slice_pitch;
@@ -202,28 +216,13 @@ CL_API_SUFFIX__VERSION_1_0
   pocl_command_enqueue (command_queue, cmd);
   if (blocking_map)
     errcode = pocl_wait_image_command (blocking_event, event);
+  goto FINISH;
+
+ERROR:
+  POCL_MEM_FREE (mapping_info);
+FINISH:
   if (errcode_ret)
     *errcode_ret = errcode;
   return errcode == CL_SUCCESS ? mapped : NULL;
-
-ERROR:
-  if (must_release)
-    {
-      POCL_LOCK_OBJ (backing);
-      assert (mapping_info);
-      if (mapping_info->host_ptr)
-        device->ops->free_mapping_ptr (device->data, mem_id, backing,
-                                       mapping_info);
-      DL_DELETE (backing->mappings, mapping_info);
-      --backing->map_count;
-      POCL_UNLOCK_OBJ (backing);
-      POname (clReleaseMemObject) (backing);
-    }
-  POCL_MEM_FREE (mapping_info);
-  POCL_MEM_FREE (cmd);
-  if (errcode_ret)
-    *errcode_ret = errcode;
-
-  return NULL;
 }
 POsym(clEnqueueMapImage)

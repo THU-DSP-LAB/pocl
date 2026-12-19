@@ -2,6 +2,7 @@
 #define POCL_IMAGE_LAYOUT_H
 
 #include "pocl_cl.h"
+#include <stdlib.h>
 
 enum
 {
@@ -105,6 +106,42 @@ pocl_image_device_formats (cl_device_id dev, cl_uint index, cl_mem_flags flags)
     }
   return (pocl_image_formats){ dev->image_formats[index],
                                dev->num_image_formats[index] };
+}
+
+/* Aliased images share the storage's mapping list, but each pointer must be
+   unmapped through its original view. Keep this identity out of the device
+   mapping ABI. The first member is also the address freed at retirement. */
+typedef struct
+{
+  mem_mapping_t mapping;
+  uint64_t view_id;
+} pocl_mapping_record;
+
+static inline mem_mapping_t *
+pocl_new_mapping (cl_mem view)
+{
+  pocl_mapping_record *record = calloc (1, sizeof (*record));
+  if (!record)
+    return NULL;
+  record->view_id = view->id;
+  return &record->mapping;
+}
+
+static inline int
+pocl_mapping_matches (const mem_mapping_t *mapping, cl_mem view)
+{
+  return ((const pocl_mapping_record *)mapping)->view_id == view->id;
+}
+
+/* Both command paths record the image box. Only the transfer operation
+   depends on the queue's device, which can change between map and unmap. */
+static inline cl_mem
+pocl_mapping_target (cl_mem view, cl_device_id device)
+{
+  if (view->type == CL_MEM_OBJECT_IMAGE1D_BUFFER
+      && !device->ops->image_buffer_commands)
+    return view->buffer;
+  return view;
 }
 
 static inline int

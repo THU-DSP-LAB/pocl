@@ -33,7 +33,7 @@ pocl_cuda_require_launch_arguments (const pocl_cuda_argument_context *context,
     pocl_cuda_launch_layout_error (status);
 }
 
-static void
+static cl_int
 pocl_cuda_launch_regions (const pocl_cuda_argument_context *context,
                           pocl_cuda_launch_arguments *frame)
 {
@@ -48,8 +48,10 @@ pocl_cuda_launch_regions (const pocl_cuda_argument_context *context,
           regions[i].grid[2], regions[i].block[0], regions[i].block[1],
           regions[i].block[2], frame->local_bytes, context->stream,
           frame->params, NULL);
-      CUDA_CHECK_ABORT (result, "cuLaunchKernel");
+      if (CUDA_CHECK_ERROR (result, "cuLaunchKernel"))
+        return CL_OUT_OF_RESOURCES;
     }
+  return CL_SUCCESS;
 }
 
 static int
@@ -64,7 +66,6 @@ pocl_cuda_read_printf (const pocl_cuda_argument_context *context)
 {
   const pocl_cuda_program_data_t *program = context->target.program;
   pocl_cuda_printf_header header;
-  CUDA_CHECK_ABORT (cuStreamSynchronize (context->stream), "cuStreamSynchronize printf");
   CUDA_CHECK_ABORT (cuMemcpyDtoH (&header, program->printf_buffer, sizeof (header)),
                     "cuMemcpyDtoH printf header");
   if (header.cutoff > program->printf_buffer_size - sizeof (header))
@@ -83,7 +84,7 @@ pocl_cuda_read_printf (const pocl_cuda_argument_context *context)
     POCL_ABORT ("[CUDA] invalid buffered printf data\n");
 }
 
-static void
+static cl_int
 pocl_cuda_launch_with_printf (const pocl_cuda_argument_context *context,
                               pocl_cuda_launch_arguments *frame)
 {
@@ -95,9 +96,16 @@ pocl_cuda_launch_with_printf (const pocl_cuda_argument_context *context,
       program->printf_buffer + offsetof (pocl_cuda_printf_header, cutoff),
       (unsigned)(program->printf_buffer_size - sizeof (pocl_cuda_printf_header)),
       1, context->stream), "cuMemsetD32Async printf cutoff");
-  pocl_cuda_launch_regions (context, frame);
-  pocl_cuda_read_printf (context);
+  cl_int status = pocl_cuda_launch_regions (context, frame);
+  /* A failed region may follow queued writes to the shared printf buffer.
+     Drain them before another queue can reuse it, without printing partial output. */
+  if (CUDA_CHECK_ERROR (cuStreamSynchronize (context->stream),
+                        "cuStreamSynchronize printf"))
+    status = CL_OUT_OF_RESOURCES;
+  if (status == CL_SUCCESS)
+    pocl_cuda_read_printf (context);
   POCL_UNLOCK (program->printf_lock);
+  return status;
 }
 
 static cl_int
@@ -133,8 +141,6 @@ pocl_cuda_launch (const pocl_cuda_launch_inputs *input)
     return status;
   pocl_cuda_require_launch_arguments (&context, &layout, &frame);
   if (target.program && target.program->printf_buffer)
-    pocl_cuda_launch_with_printf (&context, &frame);
-  else
-    pocl_cuda_launch_regions (&context, &frame);
-  return CL_SUCCESS;
+    return pocl_cuda_launch_with_printf (&context, &frame);
+  return pocl_cuda_launch_regions (&context, &frame);
 }

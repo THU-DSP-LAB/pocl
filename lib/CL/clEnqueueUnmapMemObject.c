@@ -26,6 +26,8 @@
 #include "pocl_buffer_unmap.h"
 #include "pocl_command_create.h"
 #include "pocl_compiler_macros.h"
+#include "pocl_image_layout.h"
+#include "pocl_image_util.h"
 #include "pocl_mem_management.h"
 #include "pocl_util.h"
 #include "utlist.h"
@@ -57,8 +59,9 @@ validate_buffer_unmap (const pocl_buffer_unmap_request *request)
 
 /* The buffer owner holds its object lock while selecting a live mapping. */
 static mem_mapping_t *
-find_unmap_mapping (cl_mem buffer, const void *mapped_ptr)
+find_unmap_mapping (cl_mem view, const void *mapped_ptr)
 {
+  cl_mem buffer = POCL_MEM_BS (view);
   mem_mapping_t *mapping = NULL;
   DL_FOREACH (buffer->mappings, mapping)
     {
@@ -66,7 +69,8 @@ find_unmap_mapping (cl_mem buffer, const void *mapped_ptr)
                              "requested: %i flags: %zu\n",
                              mapped_ptr, mapping->host_ptr, mapping->offset,
                              mapping->unmap_requested, mapping->map_flags);
-      if (mapping->host_ptr == mapped_ptr && mapping->unmap_requested == 0)
+      if (mapping->host_ptr == mapped_ptr && mapping->unmap_requested == 0
+          && pocl_mapping_matches (mapping, view))
         return mapping;
     }
   return NULL;
@@ -85,8 +89,9 @@ pocl_enqueue_unmap_buffer (pocl_buffer_unmap_request request, cl_event *event)
   POCL_CHECK_DEV_IN_CMDQ;
 
   cl_mem backing = POCL_MEM_BS (request.buffer);
+  cl_mem view = request.buffer;
   POCL_LOCK_OBJ (backing);
-  mem_mapping_t *mapping = find_unmap_mapping (backing, request.mapped_ptr);
+  mem_mapping_t *mapping = find_unmap_mapping (view, request.mapped_ptr);
   if (mapping != NULL)
     mapping->unmap_requested = 1;
   POCL_UNLOCK_OBJ (backing);
@@ -111,7 +116,9 @@ pocl_enqueue_unmap_buffer (pocl_buffer_unmap_request request, cl_event *event)
   POCL_UNUSED int newrefc;
   POCL_RELEASE_OBJECT (backing, newrefc);
   result.node->command.unmap.mapping = mapping;
-  result.node->command.unmap.buffer = backing;
+  /* Migration and retirement use the backing, transfers need the view. */
+  result.node->command.unmap.buffer = pocl_mapping_target (view, device);
+  pocl_hold_image_wrappers (result.node, view, NULL);
   pocl_command_enqueue (command_queue, result.node);
   return CL_SUCCESS;
 }

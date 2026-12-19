@@ -270,7 +270,7 @@ pocl_cuda_enqueue_unmap_image (const pocl_cuda_image_command *command, cl_mem im
                        const mem_mapping_t *mapping)
 {
   pocl_mem_identifier *mem
-      = &image->device_ptrs[command->device->global_mem_id];
+      = &POCL_MEM_BS (image)->device_ptrs[command->device->global_mem_id];
   if (mapping->map_flags == CL_MAP_READ
       || (mem->extra_ptr && mapping->host_ptr == (char *)mem->extra_ptr
                                                  + mapping->offset))

@@ -22,9 +22,20 @@
    IN THE SOFTWARE.
 */
 
+#include "pocl_buffer_map.h"
 #include "pocl_cl.h"
 #include "pocl_image_layout.h"
 #include "pocl_util.h"
+
+static cl_int
+finish_svm_map (cl_int status, cl_event *wait_for, cl_event temporary)
+{
+  const cl_int result = status == CL_SUCCESS && wait_for
+                            ? POname (clWaitForEvents) (1, wait_for) : status;
+  if (temporary != NULL)
+    POname (clReleaseEvent) (temporary);
+  return result;
+}
 
 CL_API_ENTRY cl_int CL_API_CALL
 POname(clEnqueueSVMMap) (cl_command_queue command_queue,
@@ -72,11 +83,14 @@ POname(clEnqueueSVMMap) (cl_command_queue command_queue,
   if (svm_ptr_pocl != NULL)
     {
       assert (svm_ptr_pocl->shadow_cl_mem != NULL);
-      pocl_enqueue_map_buffer (
-        command_queue, svm_ptr_pocl->shadow_cl_mem, CL_FALSE, map_flags,
-        (char *)svm_ptr - (char *)svm_ptr_pocl->vm_ptr, size,
-        num_events_in_wait_list, event_wait_list, completion, &errcode,
-        CL_COMMAND_SVM_MAP);
+      const pocl_buffer_map_request request = {
+        .queue = command_queue, .buffer = svm_ptr_pocl->shadow_cl_mem,
+        .blocking = CL_FALSE, .flags = map_flags,
+        .offset = (char *)svm_ptr - (char *)svm_ptr_pocl->vm_ptr, .size = size,
+        .wait_count = num_events_in_wait_list, .wait_list = event_wait_list,
+        .event_type = CL_COMMAND_SVM_MAP
+      };
+      pocl_enqueue_map_buffer (&request, completion, &errcode);
     }
   else
     {
@@ -92,10 +106,7 @@ POname(clEnqueueSVMMap) (cl_command_queue command_queue,
       pocl_command_enqueue (command_queue, cmd);
     }
 
-  if (errcode == CL_SUCCESS && blocking_map == CL_TRUE)
-    errcode = POname (clWaitForEvents) (1, completion);
-  if (temporary != NULL)
-    POname (clReleaseEvent) (temporary);
-  return errcode;
+  return finish_svm_map (errcode, blocking_map == CL_TRUE ? completion : NULL,
+                         temporary);
 }
 POsym(clEnqueueSVMMap)

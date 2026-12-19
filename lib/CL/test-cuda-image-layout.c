@@ -109,6 +109,29 @@ check_host_rects (void)
 }
 
 static void
+check_buffer_mapping_targets (void)
+{
+  struct pocl_device_ops native_ops = { .image_buffer_commands = CL_TRUE };
+  struct pocl_device_ops linear_ops = { .image_buffer_commands = CL_FALSE };
+  struct _cl_device_id native = { .ops = &native_ops };
+  struct _cl_device_id linear = { .ops = &linear_ops };
+  struct _cl_mem storage = { .type = CL_MEM_OBJECT_BUFFER, .id = 1 };
+  struct _cl_mem image = {
+    .type = CL_MEM_OBJECT_IMAGE1D_BUFFER, .id = 2, .buffer = &storage
+  };
+  mem_mapping_t *mapping = pocl_new_mapping (&image);
+  require (mapping != NULL, "mapping allocation");
+  require (pocl_mapping_target (&image, &native) == &image,
+           "native 1D transfer needs the image");
+  require (pocl_mapping_target (&image, &linear) == &storage,
+           "linear 1D transfer needs the backing");
+  require (pocl_mapping_matches (mapping, &image)
+               && !pocl_mapping_matches (mapping, &storage),
+           "mapping identity must be independent of transfer device");
+  free (mapping);
+}
+
+static void
 check_packed_rect (cl_channel_type type, size_t group_pixels, size_t group_bytes)
 {
   struct _cl_mem mem = {
@@ -136,6 +159,7 @@ main (void)
     check_image_rect (&fixtures[i]);
   check_invalid_boxes ();
   check_host_rects ();
+  check_buffer_mapping_targets ();
   check_packed_rect (CL_UNSIGNED_INT_RAW10_EXT, 4, 5);
   check_packed_rect (CL_UNSIGNED_INT_RAW12_EXT, 2, 3);
   return EXIT_SUCCESS;
