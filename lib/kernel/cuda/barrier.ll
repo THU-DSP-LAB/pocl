@@ -71,7 +71,8 @@ entry:
 
 define void @_Z13_cl_mem_fencej(i32) noduplicate {
 entry:
-  call void @llvm.nvvm.membar.cta()
+  ; OpenCL mem_fence orders work-group accesses without an SC total order.
+  call void asm sideeffect "fence.acq_rel.cta;", "~{memory}"()
   ret void
 }
 
