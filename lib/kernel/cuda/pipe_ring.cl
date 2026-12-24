@@ -45,7 +45,9 @@ pipe_valid_token (ulong token)
 static inline void
 pipe_fence (void)
 {
-  __asm__ volatile ("membar.gl;" ::: "memory");
+  // Publish packet data before marking its slot done, and acquire the
+  // preceding owner's writes after observing a completed reservation.
+  __asm__ volatile ("fence.acq_rel.gpu;" ::: "memory");
 }
 
 static inline ulong
